@@ -10,3 +10,6 @@ build/
 local.properties
 .gradle/
 .idea/
+
+# Local-only notes (key locations etc.). Never publish.
+AGENTS.md

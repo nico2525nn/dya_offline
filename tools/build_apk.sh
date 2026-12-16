@@ -3,6 +3,7 @@
 # Build a signed APK without Gradle.
 #   tools/build_apk.sh          -> release-style, non-debuggable APK
 #   DYA_DEBUG=1 tools/build_apk.sh -> debuggable APK with WebView devtools enabled
+#   DYA_VERSION_CODE / DYA_VERSION_NAME set the version (see AGENTS.md for releases)
 # The APK contains no files from the original site; the app fetches them itself.
 set -euo pipefail
 
@@ -17,7 +18,8 @@ OUT="build/apk"
 DIST="build/DYAOffline.apk"
 DEBUG="${DYA_DEBUG:-0}"
 
-VERSION_CODE="${DYA_VERSION_CODE:-1}"
+VERSION_CODE="${DYA_VERSION_CODE:-1}"   # raise on every release: updaters compare this
+VERSION_NAME="${DYA_VERSION_NAME:-0.1.0}"
 
 for tool in "$BUILD_TOOLS/aapt2" "$BUILD_TOOLS/d8" "$BUILD_TOOLS/zipalign" "$BUILD_TOOLS/apksigner"; do
   [ -x "$tool" ] || { echo "not found: $tool (install build-tools 36.0.0)" >&2; exit 1; }
@@ -53,7 +55,7 @@ fi
   --min-sdk-version 26 \
   --target-sdk-version 36 \
   --version-code "$VERSION_CODE" \
-  --version-name 1.0 \
+  --version-name "$VERSION_NAME" \
   ${LINK_DEBUG[@]+"${LINK_DEBUG[@]}"}
 
 echo "== java"
