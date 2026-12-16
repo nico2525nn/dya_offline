@@ -109,8 +109,9 @@ public class MainActivity extends Activity {
             WebView.setWebContentsDebuggingEnabled(true);
         }
 
+        // No background on the root: the window background (black) is the only layer under the
+        // WebView, and hideSetup() drops that too (see there).
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.BLACK);
@@ -259,6 +260,10 @@ public class MainActivity extends Activity {
 
     private void hideSetup() {
         setupPanel.setVisibility(View.GONE);
+        // The WebView now covers the whole window with an opaque black background of its own, so
+        // the window background would only be painted underneath it on every frame (a full-screen
+        // fill that is never seen). The setup panel brings its own black background when shown.
+        getWindow().setBackgroundDrawable(null);
     }
 
     private int dp(int value) {
