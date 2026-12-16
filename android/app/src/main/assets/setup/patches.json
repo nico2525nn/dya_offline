@@ -1,5 +1,5 @@
 {
-  "patchVersion": 4,
+  "patchVersion": 5,
   "files": {
     "m.html": [
       {
@@ -34,12 +34,6 @@
       }
     ],
     "dya.js": [
-      {
-        "label": "batting cursor follows the finger 1:1 (was 1:2)",
-        "type": "literal",
-        "from": "bat_x+=(tchx-bat_stx)/2;bat_y+=(tchy-bat_sty)/2;",
-        "to": "bat_x+=(tchx-bat_stx);bat_y+=(tchy-bat_sty);"
-      },
       {
         "label": "twitter share via navigation (routed to native share)",
         "type": "literal",
