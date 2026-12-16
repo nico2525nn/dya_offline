@@ -63,6 +63,12 @@
         "type": "literal",
         "from": "function sendRequest(mode){var xhr=new XMLHttpRequest();",
         "to": "function sendRequest(mode){if(!navigator.onLine){return};var xhr=new XMLHttpRequest();"
+      },
+      {
+        "label": "draw the stadium after the players (depth test then skips hidden stadium pixels)",
+        "type": "literal",
+        "from": "game_stadium=chpt;var bl_siz=30;",
+        "to": "game_stadium=chpt;/* dya-offline: draw the opaque stadium after the players so the depth test skips the stadium pixels they cover; the picture is the same */game_stadium.renderOrder=1;var bl_siz=30;"
       }
     ]
   }
