@@ -5,19 +5,19 @@
       {
         "label": "remove AdSense loader",
         "type": "regex",
-        "pattern": "<script\\s+async\\s+data-ad-channel=\"[\\s\\S]*?<\\/script>\\s*",
+        "pattern": "<script[ \\t\\n\\r\\f\\x0B]+async[ \\t\\n\\r\\f\\x0B]+data-ad-channel=\"[\\s\\S]*?<\\/script>[ \\t\\n\\r\\f\\x0B]*",
         "to": ""
       },
       {
         "label": "remove gtag",
         "type": "regex",
-        "pattern": "<!-- Google tag \\(gtag\\.js\\) -->[\\s\\S]*?gtag\\('config', 'G-0XQBNY1BEF'\\);\\s*<\\/script>\\s*",
+        "pattern": "<!-- Google tag \\(gtag\\.js\\) -->[\\s\\S]*?gtag\\('config', 'G-0XQBNY1BEF'\\);[ \\t\\n\\r\\f\\x0B]*<\\/script>[ \\t\\n\\r\\f\\x0B]*",
         "to": ""
       },
       {
         "label": "remove touch icon",
         "type": "regex",
-        "pattern": "<link rel=\"apple-touch-icon-precomposed\"[^>]*>\\s*",
+        "pattern": "<link rel=\"apple-touch-icon-precomposed\"[^>]*>[ \\t\\n\\r\\f\\x0B]*",
         "to": ""
       },
       {

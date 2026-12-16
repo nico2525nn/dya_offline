@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * Download the in-game manual (操作説明, https://dya.jp/manual/) into
  * src/original/manual/ so it can be read offline.

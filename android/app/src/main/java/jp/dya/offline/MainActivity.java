@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package jp.dya.offline;
 
 import android.app.Activity;
@@ -17,6 +18,8 @@ import android.os.Looper;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -37,6 +40,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.window.OnBackInvokedDispatcher;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -44,6 +48,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -54,14 +59,28 @@ import java.util.concurrent.Executors;
  * On first start the game and the manual are downloaded from dya.jp and
  * patched on the device (see SiteSync / PatchEngine). After that everything is
  * served from app storage under the real https://dya.jp origin, so the CPU mode
- * runs without a network while the online mode keeps working when connected.
+ * runs without a network. Only online play and accounts reach the network.
  */
 public class MainActivity extends Activity {
 
     private static final String TAG = "DYAOffline";
     private static final String START_URL = "https://dya.jp/d11/m.html";
-    /** The only hosts outside dya.jp the game may reach: online play and accounts. */
+    private static final String SITE_HOST = "dya.jp";
+    /** Hosts outside dya.jp the game may reach: online play and accounts only. */
     private static final String[] ONLINE_HOSTS = {"db.dya.jp", "sv2.splaxserver.net"};
+    /**
+     * Content-Security-Policy for the game's HTML. 'unsafe-inline' and 'unsafe-eval'
+     * are needed because the original code uses inline handlers and string timers.
+     */
+    private static final String CONTENT_SECURITY_POLICY =
+            "default-src 'none'; "
+            + "script-src https://dya.jp 'unsafe-inline' 'unsafe-eval'; "
+            + "style-src https://dya.jp 'unsafe-inline'; "
+            + "img-src https://dya.jp data: blob:; "
+            + "media-src https://dya.jp data: blob:; "
+            + "font-src https://dya.jp data:; "
+            + "connect-src https://dya.jp https://db.dya.jp https://sv2.splaxserver.net wss://sv2.splaxserver.net; "
+            + "frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'";
 
     private WebView webView;
     private LinearLayout setupPanel;
@@ -73,15 +92,20 @@ public class MainActivity extends Activity {
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private boolean syncing = false;
+    /** True from the moment this Activity is created until onDestroy. */
+    private boolean alive = true;
+    /** A fetch or install is running (or about to) for this Activity. */
+    private boolean busy = false;
+    private boolean debuggable = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setBackgroundDrawableResource(android.R.color.black);
-        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+        if (debuggable) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
 
@@ -110,17 +134,30 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(new GameWebViewClient());
         webView.setWebChromeClient(new GameChromeClient());
 
-        if (SiteSync.isReady(this)) {
-            webView.loadUrl(START_URL);
-        } else {
-            startSync();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Predictive back: the callback gets the system back gesture on API 33+.
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
+
+        // Shows the panel only while something is actually being fetched or patched.
+        startSync(false);
     }
 
     @Override
     protected void onDestroy() {
+        alive = false;
         worker.shutdownNow();
+        if (exitDialog != null) {
+            exitDialog.dismiss();
+            exitDialog = null;
+        }
         if (webView != null) {
+            ViewParent parent = webView.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(webView);
+            }
+            webView.stopLoading();
             webView.setWebChromeClient(null);
             webView.setWebViewClient(null);
             webView.destroy();
@@ -155,7 +192,7 @@ public class MainActivity extends Activity {
 
         setupRetry = new Button(this);
         setupRetry.setText("再試行");
-        setupRetry.setOnClickListener(v -> startSync());
+        setupRetry.setOnClickListener(v -> startSync(false));
         setupRetry.setVisibility(View.GONE);
         setupPanel.addView(setupRetry);
 
@@ -168,33 +205,35 @@ public class MainActivity extends Activity {
         setupContinue.setVisibility(View.GONE);
         setupPanel.addView(setupContinue);
 
-        setupPanel.setVisibility(View.GONE);
+        setupPanel.setVisibility(View.VISIBLE);
     }
 
-    private void startSync() {
-        if (syncing) {
+    /** Runs the prepare step off the UI thread; force re-fetches even when the data is current. */
+    private void startSync(boolean force) {
+        if (busy) {
             return;
         }
-        syncing = true;
+        busy = true;
         showSetupProgress();
         worker.execute(() -> {
             try {
-                SiteSync.sync(MainActivity.this, (done, total) -> ui.post(() -> {
+                SiteSync.prepare(MainActivity.this, force, (done, total) -> ui.post(() -> {
+                    if (!alive) return;
                     setupBar.setProgress(total > 0 ? done * 100 / total : 0);
                     setupText.setText("データを取得・パッチ適用中…\n" + done + " / " + total);
                 }));
                 ui.post(() -> {
-                    syncing = false;
+                    if (!alive) return;
+                    busy = false;
                     hideSetup();
-                    if (webView != null) {
-                        webView.loadUrl(START_URL);
-                    }
+                    webView.loadUrl(START_URL);
                 });
             } catch (Exception e) {
                 Log.w(TAG, "site sync failed", e);
                 String reason = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
                 ui.post(() -> {
-                    syncing = false;
+                    if (!alive) return;
+                    busy = false;
                     showSetupError(reason);
                 });
             }
@@ -214,7 +253,7 @@ public class MainActivity extends Activity {
         setupText.setText("データの取得に失敗しました。\nインターネット接続を確認して再試行してください。\n\n" + reason);
         setupBar.setVisibility(View.GONE);
         setupRetry.setVisibility(View.VISIBLE);
-        setupContinue.setVisibility(SiteSync.isReady(this) ? View.VISIBLE : View.GONE);
+        setupContinue.setVisibility(SiteSync.hasData(this) ? View.VISIBLE : View.GONE);
         setupPanel.setVisibility(View.VISIBLE);
     }
 
@@ -232,7 +271,6 @@ public class MainActivity extends Activity {
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
-        s.setDatabaseEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setMediaPlaybackRequiresUserGesture(false);
@@ -298,11 +336,12 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        // API 33+ goes through the registered OnBackInvokedCallback instead.
         handleBack();
     }
 
     private void handleBack() {
-        if (exitDialog != null && exitDialog.isShowing()) {
+        if (!alive || (exitDialog != null && exitDialog.isShowing())) {
             return;
         }
         if (webView != null && webView.canGoBack() && isManualUrl(webView.getUrl())) {
@@ -326,15 +365,18 @@ public class MainActivity extends Activity {
         if (webView != null) {
             webView.loadUrl("about:blank");
         }
-        startSync();
+        startSync(true);
     }
 
     // ------------------------------------------------------------ URL routing
 
     /** Maps an https://dya.jp/... path to a stored folder ("game" or "manual") and a relative path. */
     private static String[] localRoute(Uri uri) {
-        if (uri == null || !"dya.jp".equals(uri.getHost()) || uri.getPath() == null) return null;
+        if (uri == null || !"https".equals(uri.getScheme())) return null;
+        String host = uri.getHost();
+        if (host == null || !SITE_HOST.equals(host.toLowerCase(Locale.ROOT))) return null;
         String path = uri.getPath();
+        if (path == null) return null;
         if (path.startsWith("/d11/")) return new String[] {"game", path.substring("/d11/".length())};
         if (path.equals("/manual") || path.startsWith("/manual/")) {
             return new String[] {"manual", path.length() > "/manual/".length() ? path.substring("/manual/".length()) : ""};
@@ -346,10 +388,24 @@ public class MainActivity extends Activity {
         return localRoute(uri) != null;
     }
 
+    private static boolean isPdf(Uri uri) {
+        String path = uri.getPath();
+        return path != null && path.toLowerCase(Locale.ROOT).endsWith(".pdf");
+    }
+
     private static boolean isManualUrl(String url) {
         if (url == null) return false;
         String[] route = localRoute(Uri.parse(url));
         return route != null && "manual".equals(route[0]);
+    }
+
+    private static boolean isOnlineHost(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase(Locale.ROOT);
+        for (String allowed : ONLINE_HOSTS) {
+            if (allowed.equals(h)) return true;
+        }
+        return false;
     }
 
     private boolean isOnline() {
@@ -362,7 +418,7 @@ public class MainActivity extends Activity {
     }
 
     private static String mimeTypeFor(String path) {
-        String p = path.toLowerCase();
+        String p = path.toLowerCase(Locale.ROOT);
         if (p.endsWith(".html") || p.endsWith(".htm")) return "text/html";
         if (p.endsWith(".js")) return "application/javascript";
         if (p.endsWith(".css")) return "text/css";
@@ -398,23 +454,36 @@ public class MainActivity extends Activity {
                 new ByteArrayInputStream(new byte[0]));
     }
 
+    private static WebResourceResponse blocked(Uri uri) {
+        // Host only: request paths can carry room IDs and must not reach the log.
+        Log.d(TAG, "blocked request to " + uri.getHost());
+        return emptyResponse(204);
+    }
+
+    /** The file for a relative path, or null if it resolves outside base. */
+    private static File resolveInside(File base, String rel) {
+        try {
+            File candidate = new File(base, rel).getCanonicalFile();
+            String root = base.getCanonicalPath() + File.separator;
+            return candidate.getPath().startsWith(root) ? candidate : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     /** Serves a stored file. Nothing under dya.jp is ever fetched over the network here. */
     private WebResourceResponse serveLocal(Uri uri) {
         String[] route = localRoute(uri);
-        if (route == null) return null;
+        if (route == null) return emptyResponse(404);
         boolean manual = "manual".equals(route[0]);
         String rel = route[1];
         if (rel.isEmpty() || rel.endsWith("/")) {
             rel = rel + "index.html";
         }
-        if (rel.contains("..")) {
-            return emptyResponse(404);
-        }
 
         File base = manual ? SiteSync.manualDir(this) : SiteSync.gameDir(this);
-        File file = new File(base, rel);
-        if (!file.isFile()) {
-            Log.w(TAG, "not stored: " + route[0] + "/" + rel);
+        File file = resolveInside(base, rel);
+        if (file == null || !file.isFile()) {
             return emptyResponse(404);
         }
         try {
@@ -432,31 +501,21 @@ public class MainActivity extends Activity {
             Map<String, String> headers = new HashMap<>();
             headers.put("Access-Control-Allow-Origin", "https://dya.jp");
             headers.put("Cache-Control", "no-store");
+            if (mime.equals("text/html")) {
+                headers.put("Content-Security-Policy", CONTENT_SECURITY_POLICY);
+            }
             response.setResponseHeaders(headers);
             return response;
         } catch (IOException e) {
-            Log.w(TAG, "cannot read " + file, e);
+            Log.w(TAG, "cannot read a stored file");
             return emptyResponse(404);
         }
-    }
-
-    private static boolean isOnlineHost(String host) {
-        if (host == null) return false;
-        for (String allowed : ONLINE_HOSTS) {
-            if (allowed.equals(host)) return true;
-        }
-        return false;
-    }
-
-    private static WebResourceResponse blocked(Uri uri) {
-        Log.d(TAG, "blocked request to " + uri.getHost());
-        return emptyResponse(204);
     }
 
     /** Hands LINE / Twitter / mail sharing to the native share sheet or mail app. */
     private boolean openShare(Uri uri) {
         String scheme = uri.getScheme();
-        String host = uri.getHost();
+        String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.ROOT) : "";
         String path = uri.getPath() != null ? uri.getPath() : "";
         try {
             if ("mailto".equals(scheme)) {
@@ -487,25 +546,29 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    private boolean canShowDialog() {
+        return alive && !isFinishing() && !isDestroyed();
+    }
+
     private class GameWebViewClient extends WebViewClient {
 
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
             String scheme = uri.getScheme();
-            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            if (!"https".equals(scheme) && !"http".equals(scheme)) {
                 // data:, blob: and about: stay inside the WebView.
                 return null;
             }
             String host = uri.getHost();
-            if ("dya.jp".equals(host)) {
-                if (isLocalUrl(uri)) {
+            if (host != null && SITE_HOST.equals(host.toLowerCase(Locale.ROOT))) {
+                if ("https".equals(scheme) && isLocalUrl(uri)) {
                     return serveLocal(uri);
                 }
                 // Telemetry CGI and any other page on the site.
                 return blocked(uri);
             }
-            if (isOnlineHost(host)) {
+            if (isOnlineHost(host) && "https".equals(scheme)) {
                 return null;
             }
             // Ads, analytics and everything else: default deny.
@@ -515,22 +578,20 @@ public class MainActivity extends Activity {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
-            String path = uri.getPath() != null ? uri.getPath().toLowerCase() : "";
             // Game and manual pages stay in the WebView. PDFs cannot be shown here.
-            if (isLocalUrl(uri) && !path.endsWith(".pdf")) {
+            if (isLocalUrl(uri) && !isPdf(uri)) {
                 return false;
             }
             if (MainActivity.this.openShare(uri)) {
                 return true;
             }
             // No external browser: other sites are never opened from inside the game.
-            Toast.makeText(MainActivity.this, "アプリ内では開けません", Toast.LENGTH_SHORT).show();
+            String scheme = uri.getScheme();
+            boolean web = "http".equals(scheme) || "https".equals(scheme);
+            if (web && request.isForMainFrame() && canShowDialog()) {
+                Toast.makeText(MainActivity.this, "アプリ内では開けません", Toast.LENGTH_SHORT).show();
+            }
             return true;
-        }
-
-        @Override
-        public void onPageFinished(WebView view, String url) {
-            Log.i(TAG, "loaded " + url);
         }
     }
 
@@ -538,12 +599,18 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean onConsoleMessage(ConsoleMessage message) {
-            Log.d(TAG, message.message() + " @" + message.sourceId() + ":" + message.lineNumber());
+            if (debuggable) {
+                Log.d(TAG, message.message());
+            }
             return true;
         }
 
         @Override
         public boolean onJsAlert(WebView view, String url, String message, final JsResult result) {
+            if (!canShowDialog()) {
+                result.cancel();
+                return true;
+            }
             new AlertDialog.Builder(MainActivity.this)
                     .setMessage(message)
                     .setCancelable(false)
@@ -554,6 +621,10 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean onJsConfirm(WebView view, String url, String message, final JsResult result) {
+            if (!canShowDialog()) {
+                result.cancel();
+                return true;
+            }
             new AlertDialog.Builder(MainActivity.this)
                     .setMessage(message)
                     .setCancelable(false)
@@ -566,6 +637,10 @@ public class MainActivity extends Activity {
         @Override
         public boolean onJsPrompt(WebView view, String url, String message,
                                   String defaultValue, final JsPromptResult result) {
+            if (!canShowDialog()) {
+                result.cancel();
+                return true;
+            }
             final EditText input = new EditText(MainActivity.this);
             input.setText(defaultValue != null ? defaultValue : "");
             input.setSingleLine(false);

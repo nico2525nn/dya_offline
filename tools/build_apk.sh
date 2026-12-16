@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build a signed APK without Gradle.
 #   tools/build_apk.sh          -> release-style, non-debuggable APK
 #   DYA_DEBUG=1 tools/build_apk.sh -> debuggable APK with WebView devtools enabled
@@ -16,8 +17,15 @@ OUT="build/apk"
 DIST="build/DYAOffline.apk"
 DEBUG="${DYA_DEBUG:-0}"
 
-[ -x "$BUILD_TOOLS/aapt2" ] || { echo "aapt2 not found in $BUILD_TOOLS" >&2; exit 1; }
-[ -f "$PLATFORM" ] || { echo "android.jar not found: $PLATFORM" >&2; exit 1; }
+VERSION_CODE="${DYA_VERSION_CODE:-1}"
+
+for tool in "$BUILD_TOOLS/aapt2" "$BUILD_TOOLS/d8" "$BUILD_TOOLS/zipalign" "$BUILD_TOOLS/apksigner"; do
+  [ -x "$tool" ] || { echo "not found: $tool (install build-tools 36.0.0)" >&2; exit 1; }
+done
+[ -f "$PLATFORM" ] || { echo "android.jar not found: $PLATFORM (install platforms;android-36)" >&2; exit 1; }
+for cmd in javac keytool zip find; do
+  command -v "$cmd" >/dev/null || { echo "$cmd is required" >&2; exit 1; }
+done
 
 echo "== assets"
 # The game and the manual are NOT bundled: the app downloads and patches them
@@ -44,9 +52,9 @@ fi
   --java "$OUT/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 36 \
-  --version-code 1 \
+  --version-code "$VERSION_CODE" \
   --version-name 1.0 \
-  "${LINK_DEBUG[@]}"
+  ${LINK_DEBUG[@]+"${LINK_DEBUG[@]}"}
 
 echo "== java"
 find "$APP/java" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"

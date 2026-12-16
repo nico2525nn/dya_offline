@@ -17,7 +17,7 @@ Android 版ブラウザゲーム「ダイナマイト野球」（https://dya.jp/
 | 操作説明 | 取得時に端末へ保存。オフラインで閲覧可 |
 | オンライン対戦 | ネット接続時のみ（公式サーバー）。ロビー接続まで確認済み。ルーム共有は Android の共有画面、メールはメールアプリで行う |
 | 外部サイトへのリンク（ゲーム一覧、宣伝バナー、YouTube など） | 開かない。「アプリ内では開けません」と表示する |
-| 戻るキー | 操作説明からはゲームに戻る。それ以外は終了確認を表示 |
+| 戻るキー | 操作説明では 1 ページずつ戻る。それ以外は終了確認を表示（Android 13 以降は予測型の戻る操作に対応） |
 | データ更新 | 終了確認の「データ更新」で再取得（オンライン時のみ） |
 
 ## 通信の制限
@@ -27,7 +27,9 @@ WebView からの通信は既定で遮断します（許可リスト方式）。
 - `dya.jp`: 端末内に保存したファイルだけを返します。サイトへは出ません（テレメトリの送信も遮断）。
 - `db.dya.jp`、`sv2.splaxserver.net`: オンライン対戦とアカウントにだけ許可します。
 - それ以外（広告、解析、外部サイト）: すべて遮断します。
-- 外部ブラウザは起動しません。遮断した通信は logcat（タグ `DYAOffline`）に記録されます。
+- 外部ブラウザは起動しません。遮断した通信は logcat（タグ `DYAOffline`）に、ホスト名だけ記録されます。
+- 配信する HTML には Content-Security-Policy を付けます。許可するのは dya.jp の資源と、上の 2 つのオンラインホストだけです。
+- WebView の Safe Browsing と利用統計は manifest で無効にしています（Google への送信を止めるため）。
 
 ## 軽量化・パッチ内容
 
@@ -54,6 +56,7 @@ APK 本体は約 46KB です。初回取得で端末に約 14MB（ゲーム約 1
 ```sh
 ./tools/build_apk.sh              # build/DYAOffline.apk（通常版）
 DYA_DEBUG=1 ./tools/build_apk.sh  # デバッグ版（WebView の DevTools 有効）
+DYA_VERSION_CODE=2 ./tools/build_apk.sh  # 版番号を上げる場合（任意）
 adb install -r build/DYAOffline.apk
 ```
 
@@ -61,19 +64,21 @@ adb install -r build/DYAOffline.apk
 
 ## 開発用ツール（任意）
 
-- `tools/mirror.sh`、`tools/mirror_manual.js`: 原作ファイルを `src/original/` に取得します（このフォルダは `.gitignore` 済み）。
+- `tools/mirror.sh`、`tools/mirror_manual.js`: 原作ファイルを `src/original/` に取得します（このフォルダは `.gitignore` 済み）。取得する一覧は `setup/game-files.txt` と `setup/manual-files.txt` と同じです。
 - `node tools/check_patches.js`: `patches.json` の各操作が原作に対して1回だけ一致するかを検査します。サイト側の更新でパッチが外れた場合に使ってください。
 
 ## 構成
 
 - `android/app/src/main/java/jp/dya/offline/MainActivity.java`: WebView、取得画面、ローカルファイルの配信、通信の遮断、共有、戻るキー
-- `android/app/src/main/java/jp/dya/offline/SiteSync.java`: 取得・保存・パッチ適用（一時フォルダに書き、全件成功時のみ差し替え）
+- `android/app/src/main/java/jp/dya/offline/SiteSync.java`: 取得・保存・パッチ適用（一時フォルダに組み立て、旧データを残したまま差し替え、起動時に復旧）
 - `android/app/src/main/java/jp/dya/offline/PatchEngine.java`: `patches.json` の適用
 - `android/app/src/main/assets/setup/`: `patches.json`、取得するファイル一覧（ファイル名のみ）
 
 ## 既知の制限
 
-- 公式サイトの更新でパッチの対象箇所が変わると、取得はエラーになります（原作の動作を壊さないため、未適用では起動しません）。
+- 公式サイトの更新でパッチの対象箇所が変わると、取得はエラーになります（原作の動作を壊さないため、未適用では起動しません）。取得が途中で止まっても、既存のデータは壊れません（新旧を入れ替えるとき、古いデータを残してから差し替え、起動時に途中状態から復旧します）。
+- 取得の処理はプロセス内で 1 つずつしか動きません。取得中に画面を閉じても、取得は中断されます。
+- 大きい画面（タブレットなど）では、Android 16 以降の仕様で縦向きを固定できず、横向きでも表示されます。
 - オンライン対戦の実際の対戦（相手プレイヤーとの試合）は、1 人では確認できていません。
 - バットカーソルの追従は、入力処理の計測で 1:1 になることを確認しています。実機での体感は未確認です。
 - FPS は実機で未計測です。

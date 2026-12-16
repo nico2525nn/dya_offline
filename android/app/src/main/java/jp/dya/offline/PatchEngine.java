@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package jp.dya.offline;
 
 import org.json.JSONArray;
@@ -12,7 +13,8 @@ import java.util.regex.Pattern;
  *
  * Every operation must match exactly once. If the site changes and an anchor
  * is no longer found, the whole setup fails instead of silently running an
- * unpatched or half-patched game.
+ * unpatched or half-patched game. tools/check_patches.js applies the same spec
+ * with the same rules on the host; keep the two in step.
  */
 final class PatchEngine {
 
@@ -34,12 +36,18 @@ final class PatchEngine {
             String type = op.optString("type", "");
             if ("literal".equals(type)) {
                 String from = op.getString("from");
+                if (from.isEmpty()) {
+                    throw new PatchException("patch \"" + label + "\" has an empty anchor");
+                }
                 int count = countLiteral(text, from);
                 if (count != 1) {
                     throw failure(fileName, label, count);
                 }
                 text = text.replace(from, op.optString("to", ""));
             } else if ("regex".equals(type)) {
+                // Patterns spell out their whitespace classes instead of using the Unicode-aware
+                // flag (not supported on Android), so the same expression matches here and in
+                // tools/check_patches.js.
                 Pattern pattern = Pattern.compile(op.getString("pattern"));
                 int count = 0;
                 Matcher counter = pattern.matcher(text);
@@ -50,6 +58,7 @@ final class PatchEngine {
                     throw failure(fileName, label, count);
                 }
                 Matcher m = pattern.matcher(text);
+                // Replacement text is literal: no $1 or \ handling, in either implementation.
                 text = m.replaceFirst(Matcher.quoteReplacement(op.optString("to", "")));
             } else {
                 throw new PatchException("unknown patch type '" + type + "' in " + label);
@@ -63,10 +72,8 @@ final class PatchEngine {
                 + " matched " + count + " times (expected 1)");
     }
 
+    /** Non-overlapping occurrences, the same count String.split would give. */
     private static int countLiteral(String text, String needle) {
-        if (needle.isEmpty()) {
-            return 0;
-        }
         int count = 0;
         int from = 0;
         while (true) {

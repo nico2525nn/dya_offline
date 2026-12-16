@@ -1,10 +1,11 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * Dev check: apply android/app/src/main/assets/setup/patches.json to the
  * original files in src/original/ (kept out of git) and report, for every
  * operation, how many times its anchor matched. Each must match exactly once.
  *
- * The same spec is applied on the device by PatchEngine.java.
+ * The same spec, with the same rules, is applied on the device by PatchEngine.java.
  */
 'use strict';
 
@@ -23,12 +24,14 @@ for (const [file, ops] of Object.entries(spec.files)) {
   for (const op of ops) {
     let count;
     if (op.type === 'literal') {
+      if (!op.from) throw new Error(`empty anchor in "${op.label}"`);
       count = text.split(op.from).length - 1;
       if (count === 1) text = text.split(op.from).join(op.to);
     } else if (op.type === 'regex') {
       const re = new RegExp(op.pattern, 'g');
       count = (text.match(re) || []).length;
-      if (count === 1) text = text.replace(re, op.to);
+      // Function replacer: the replacement text is literal, like Matcher.quoteReplacement in Java.
+      if (count === 1) text = text.replace(re, () => op.to);
     } else {
       throw new Error(`unknown op type ${op.type}`);
     }
