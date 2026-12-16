@@ -2,6 +2,7 @@ package jp.dya.offline;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
@@ -59,6 +60,8 @@ public class MainActivity extends Activity {
 
     private static final String TAG = "DYAOffline";
     private static final String START_URL = "https://dya.jp/d11/m.html";
+    /** The only hosts outside dya.jp the game may reach: online play and accounts. */
+    private static final String[] ONLINE_HOSTS = {"db.dya.jp", "sv2.splaxserver.net"};
 
     private WebView webView;
     private LinearLayout setupPanel;
@@ -395,7 +398,7 @@ public class MainActivity extends Activity {
                 new ByteArrayInputStream(new byte[0]));
     }
 
-    /** Serves a stored file, or returns null to let the network handle it. */
+    /** Serves a stored file. Nothing under dya.jp is ever fetched over the network here. */
     private WebResourceResponse serveLocal(Uri uri) {
         String[] route = localRoute(uri);
         if (route == null) return null;
@@ -412,8 +415,7 @@ public class MainActivity extends Activity {
         File file = new File(base, rel);
         if (!file.isFile()) {
             Log.w(TAG, "not stored: " + route[0] + "/" + rel);
-            // Manual material that was not downloaded (e.g. PDFs) is left to the network.
-            return manual ? null : emptyResponse(404);
+            return emptyResponse(404);
         }
         try {
             InputStream in = new FileInputStream(file);
@@ -438,20 +440,51 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static boolean isBlockedHost(String host) {
+    private static boolean isOnlineHost(String host) {
         if (host == null) return false;
-        switch (host) {
-            case "pagead2.googlesyndication.com":
-            case "googleads.g.doubleclick.net":
-            case "tpc.googlesyndication.com":
-            case "www.googletagmanager.com":
-            case "www.google-analytics.com":
-            case "ssl.google-analytics.com":
-            case "play.splax.net":
-                return true;
-            default:
-                return false;
+        for (String allowed : ONLINE_HOSTS) {
+            if (allowed.equals(host)) return true;
         }
+        return false;
+    }
+
+    private static WebResourceResponse blocked(Uri uri) {
+        Log.d(TAG, "blocked request to " + uri.getHost());
+        return emptyResponse(204);
+    }
+
+    /** Hands LINE / Twitter / mail sharing to the native share sheet or mail app. */
+    private boolean openShare(Uri uri) {
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        String path = uri.getPath() != null ? uri.getPath() : "";
+        try {
+            if ("mailto".equals(scheme)) {
+                startActivity(new Intent(Intent.ACTION_SENDTO, uri));
+                return true;
+            }
+            String text = null;
+            if ("line.me".equals(host) && path.startsWith("/R/msg/text")) {
+                String raw = uri.toString();
+                int q = raw.indexOf('?');
+                text = q >= 0 ? Uri.decode(raw.substring(q + 1)) : null;
+            } else if (("twitter.com".equals(host) || "x.com".equals(host)) && "/share".equals(path)) {
+                String body = uri.getQueryParameter("text");
+                String link = uri.getQueryParameter("url");
+                text = (body != null ? body : "") + (link != null ? " " + link : "");
+            }
+            if (text != null) {
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("text/plain");
+                send.putExtra(Intent.EXTRA_TEXT, text);
+                startActivity(Intent.createChooser(send, "共有"));
+                return true;
+            }
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "共有できるアプリがありません", Toast.LENGTH_SHORT).show();
+            return true;
+        }
+        return false;
     }
 
     private class GameWebViewClient extends WebViewClient {
@@ -459,49 +492,39 @@ public class MainActivity extends Activity {
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
+            String scheme = uri.getScheme();
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                // data:, blob: and about: stay inside the WebView.
+                return null;
+            }
             String host = uri.getHost();
-
             if ("dya.jp".equals(host)) {
                 if (isLocalUrl(uri)) {
-                    WebResourceResponse local = serveLocal(uri);
-                    if (local != null) return local;
+                    return serveLocal(uri);
                 }
-                // Telemetry CGI and anything else on the site: never go online.
-                return emptyResponse(204);
+                // Telemetry CGI and any other page on the site.
+                return blocked(uri);
             }
-
-            if (isBlockedHost(host)) {
-                return emptyResponse(204);
+            if (isOnlineHost(host)) {
+                return null;
             }
-
-            // db.dya.jp (account data) and sv2.splaxserver.net (online play) pass through.
-            return null;
+            // Ads, analytics and everything else: default deny.
+            return blocked(uri);
         }
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
             String path = uri.getPath() != null ? uri.getPath().toLowerCase() : "";
-            // PDFs are not stored and WebView cannot show them: hand them to a browser.
-            boolean external = path.endsWith(".pdf") || !isLocalUrl(uri);
-            if (!external) {
+            // Game and manual pages stay in the WebView. PDFs cannot be shown here.
+            if (isLocalUrl(uri) && !path.endsWith(".pdf")) {
                 return false;
             }
-            String scheme = uri.getScheme();
-            if ("http".equals(scheme) || "https".equals(scheme)) {
-                if (!isOnline()) {
-                    Toast.makeText(MainActivity.this,
-                            "オフラインのため開けません", Toast.LENGTH_SHORT).show();
-                    return true;
-                }
-                try {
-                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(intent);
-                } catch (Exception e) {
-                    Log.w(TAG, "no browser for " + uri, e);
-                }
+            if (MainActivity.this.openShare(uri)) {
+                return true;
             }
+            // No external browser: other sites are never opened from inside the game.
+            Toast.makeText(MainActivity.this, "アプリ内では開けません", Toast.LENGTH_SHORT).show();
             return true;
         }
 

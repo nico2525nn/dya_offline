@@ -1,6 +1,5 @@
 {
-  "patchVersion": 3,
-  "pixelRatioCap": 1.5,
+  "patchVersion": 4,
   "files": {
     "m.html": [
       {
@@ -36,16 +35,16 @@
     ],
     "dya.js": [
       {
-        "label": "pixel ratio cap (fps)",
-        "type": "literal",
-        "from": "pixl_rt=window.devicePixelRatio;",
-        "to": "pixl_rt=Math.min(window.devicePixelRatio,1.5);"
-      },
-      {
         "label": "batting cursor follows the finger 1:1 (was 1:2)",
         "type": "literal",
         "from": "bat_x+=(tchx-bat_stx)/2;bat_y+=(tchy-bat_sty)/2;",
         "to": "bat_x+=(tchx-bat_stx);bat_y+=(tchy-bat_sty);"
+      },
+      {
+        "label": "twitter share via navigation (routed to native share)",
+        "type": "literal",
+        "from": "window.open(x_twitter,\"_blank\");",
+        "to": "location.href=x_twitter;"
       },
       {
         "label": "side ad iframes off",
