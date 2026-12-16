@@ -1,5 +1,5 @@
 {
-  "patchVersion": 6,
+  "patchVersion": 7,
   "files": {
     "m.html": [
       {
@@ -69,6 +69,12 @@
         "type": "literal",
         "from": "game_stadium=chpt;var bl_siz=30;",
         "to": "game_stadium=chpt;/* dya-offline: draw the opaque stadium after the players so the depth test skips the stadium pixels they cover; the picture is the same */game_stadium.renderOrder=1;var bl_siz=30;"
+      },
+      {
+        "label": "no page03 ad iframe (the CSP would show an error frame over the game)",
+        "type": "literal",
+        "from": "asp_ap(3,asp_aw-168,asp_ah+100,336,280)",
+        "to": "void 0 /* dya-offline: the ad iframe is not created */"
       }
     ]
   }
