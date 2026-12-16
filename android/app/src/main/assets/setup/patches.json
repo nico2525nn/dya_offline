@@ -1,0 +1,76 @@
+{
+  "patchVersion": 3,
+  "pixelRatioCap": 1.5,
+  "files": {
+    "m.html": [
+      {
+        "label": "remove AdSense loader",
+        "type": "regex",
+        "pattern": "<script\\s+async\\s+data-ad-channel=\"[\\s\\S]*?<\\/script>\\s*",
+        "to": ""
+      },
+      {
+        "label": "remove gtag",
+        "type": "regex",
+        "pattern": "<!-- Google tag \\(gtag\\.js\\) -->[\\s\\S]*?gtag\\('config', 'G-0XQBNY1BEF'\\);\\s*<\\/script>\\s*",
+        "to": ""
+      },
+      {
+        "label": "remove touch icon",
+        "type": "regex",
+        "pattern": "<link rel=\"apple-touch-icon-precomposed\"[^>]*>\\s*",
+        "to": ""
+      },
+      {
+        "label": "offline style",
+        "type": "literal",
+        "from": "</head>",
+        "to": "<style id=\"dya-offline-style\">\nhtml,body{width:100%;height:100%;margin:0;padding:0;overflow:hidden;background:#000;\n  overscroll-behavior:none;touch-action:none;-webkit-touch-callout:none;\n  -webkit-user-select:none;user-select:none;}\ncanvas{display:block;outline:none;}\n</style>\n</head>"
+      },
+      {
+        "label": "offline marker",
+        "type": "literal",
+        "from": "<script type=\"text/javascript\" src=\"dya.js?v=526\"",
+        "to": "<script>\nwindow.__DYA_OFFLINE__ = true;\nwindow.adsbygoogle = window.adsbygoogle || [];\n// Ads are never loaded in the offline bundle, but the game calls these.\nwindow.adBreak = window.adConfig = function(){};\ndocument.addEventListener('contextmenu', function(e){ e.preventDefault(); }, {passive:false});\ndocument.addEventListener('gesturestart', function(e){ e.preventDefault(); }, {passive:false});\n</script>\n<script type=\"text/javascript\" src=\"dya.js?v=526\""
+      }
+    ],
+    "dya.js": [
+      {
+        "label": "pixel ratio cap (fps)",
+        "type": "literal",
+        "from": "pixl_rt=window.devicePixelRatio;",
+        "to": "pixl_rt=Math.min(window.devicePixelRatio,1.5);"
+      },
+      {
+        "label": "batting cursor follows the finger 1:1 (was 1:2)",
+        "type": "literal",
+        "from": "bat_x+=(tchx-bat_stx)/2;bat_y+=(tchy-bat_sty)/2;",
+        "to": "bat_x+=(tchx-bat_stx);bat_y+=(tchy-bat_sty);"
+      },
+      {
+        "label": "side ad iframes off",
+        "type": "literal",
+        "from": "if(qw_ct!=2 && document.domain==\"dya.jp\"){",
+        "to": "if(false){"
+      },
+      {
+        "label": "online tab offline guard",
+        "type": "literal",
+        "from": "case 806:if(lgin_time!=-2){is_online=1;select_team_lr=0;sndf(1,.06)};break;",
+        "to": "case 806:if(lgin_time!=-2){if(navigator.onLine){is_online=1;select_team_lr=0;sndf(1,.06)}else{alert(\"オフラインです。\\nCPU対戦をご利用ください。\")}};break;"
+      },
+      {
+        "label": "login offline guard",
+        "type": "literal",
+        "from": "case 1005:if(sv_conf!=\"\"){sndf(6,.1);run_mode=2}else if(sv_psw==\"\"){run_mode=81;sndf(10,.3)}else{stt_time=+new Date();run_mode=82;senddb(1,sv_psw,\"\",0);sndf(6,.1)};break;",
+        "to": "case 1005:if(!navigator.onLine){alert(\"オフラインのためログインできません。\\nCPU対戦をご利用ください。\");break};if(sv_conf!=\"\"){sndf(6,.1);run_mode=2}else if(sv_psw==\"\"){run_mode=81;sndf(10,.3)}else{stt_time=+new Date();run_mode=82;senddb(1,sv_psw,\"\",0);sndf(6,.1)};break;"
+      },
+      {
+        "label": "no IP check while offline",
+        "type": "literal",
+        "from": "function sendRequest(mode){var xhr=new XMLHttpRequest();",
+        "to": "function sendRequest(mode){if(!navigator.onLine){return};var xhr=new XMLHttpRequest();"
+      }
+    ]
+  }
+}

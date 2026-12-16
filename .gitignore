@@ -1,0 +1,19 @@
+# Original game files and the manual (Splax / dya.jp copyright).
+# Re-download with tools/mirror.sh and tools/mirror_manual.js.
+src/original/
+
+# Generated from src/original by tools/build_web.js (contains original files)
+web/game/
+web/manual/
+web/build-manifest.json
+android/app/src/main/assets/game/
+android/app/src/main/assets/manual/
+
+# Build outputs and local keys
+build/
+*.apk
+*.keystore
+*.jks
+local.properties
+.gradle/
+.idea/
