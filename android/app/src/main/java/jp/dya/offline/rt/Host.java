@@ -109,7 +109,12 @@ public final class Host {
         return false;
     }
 
-    /** XHR to the online hosts (the same ones the WebView build lets through). */
+    /**
+     * XHR to the online hosts (the same ones the WebView build lets through). Like the WebView's
+     * cross-origin XHR from https://dya.jp: cookies (the WebView's own cookie store) are sent and
+     * stored only with withCredentials, Set-Cookie is not shown to the page, and redirects are
+     * followed while they stay on https and the allowed hosts.
+     */
     static void http(int id, String method, String url, String headers, byte[] body) {
         final NativeRuntime r = rt;
         if (r == null) return;
@@ -118,34 +123,62 @@ public final class Host {
             String respHeaders = "";
             byte[] resp = null;
             HttpsURLConnection c = null;
+            boolean credentials = false;
+            for (String line : headers.split("\n")) {
+                int i = line.indexOf(':');
+                if (i > 0 && line.substring(0, i).trim().equalsIgnoreCase("X-Dya-Credentials")) credentials = true;
+            }
             try {
+                String m = method;
+                byte[] sendBody = body;
                 URL u = new URL(url);
-                if (!"https".equals(u.getProtocol()) || !isOnlineHost(u.getHost())) throw new IOException("blocked");
-                c = (HttpsURLConnection) u.openConnection();
-                c.setInstanceFollowRedirects(false);
-                c.setConnectTimeout(30000);
-                c.setReadTimeout(60000);
-                c.setUseCaches(false);
-                c.setRequestMethod(method);
-                c.setRequestProperty("User-Agent", Boot.userAgent);
-                c.setRequestProperty("Accept-Language", Boot.acceptLanguage());
-                for (String line : headers.split("\n")) {
-                    int i = line.indexOf(':');
-                    if (i <= 0) continue;
-                    String k = line.substring(0, i).trim(), v = line.substring(i + 1).trim();
-                    if (k.equalsIgnoreCase("X-Dya-Credentials")) continue;
-                    c.setRequestProperty(k, v);
+                for (int hop = 0; ; hop++) {
+                    if (!"https".equals(u.getProtocol()) || !isOnlineHost(u.getHost())) throw new IOException("blocked");
+                    if (hop > 20) throw new IOException("too many redirects");
+                    c = (HttpsURLConnection) u.openConnection();
+                    c.setInstanceFollowRedirects(false);
+                    c.setConnectTimeout(30000);
+                    c.setReadTimeout(60000);
+                    c.setUseCaches(false);
+                    c.setRequestMethod(m);
+                    c.setRequestProperty("User-Agent", Boot.userAgent);
+                    c.setRequestProperty("Accept-Language", Boot.acceptLanguage());
+                    for (String line : headers.split("\n")) {
+                        int i = line.indexOf(':');
+                        if (i <= 0) continue;
+                        String k = line.substring(0, i).trim(), v = line.substring(i + 1).trim();
+                        if (k.equalsIgnoreCase("X-Dya-Credentials") || k.equalsIgnoreCase("Cookie")) continue;
+                        if (sendBody == null && k.equalsIgnoreCase("Content-Type")) continue;
+                        c.setRequestProperty(k, v);
+                    }
+                    if (credentials) {
+                        String ck = android.webkit.CookieManager.getInstance().getCookie(u.toString());
+                        if (ck != null && !ck.isEmpty()) c.setRequestProperty("Cookie", ck);
+                    }
+                    if (sendBody != null) {
+                        c.setDoOutput(true);
+                        c.setFixedLengthStreamingMode(sendBody.length);
+                        try (OutputStream out = c.getOutputStream()) { out.write(sendBody); }
+                    }
+                    status = c.getResponseCode();
+                    if (credentials) storeCookies(u, c.getHeaderFields());
+                    String loc = c.getHeaderField("Location");
+                    if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && loc != null) {
+                        URL next = new URL(u, loc);
+                        // 301/302/303 turn a POST into a GET without a body (as browsers do); 307/308 repeat it
+                        if (status == 303 || ((status == 301 || status == 302) && "POST".equals(m))) { m = "GET"; sendBody = null; }
+                        c.disconnect();
+                        c = null;
+                        u = next;
+                        continue;
+                    }
+                    break;
                 }
-                if (body != null) {
-                    c.setDoOutput(true);
-                    c.setFixedLengthStreamingMode(body.length);
-                    try (OutputStream out = c.getOutputStream()) { out.write(body); }
-                }
-                status = c.getResponseCode();
                 StringBuilder sb = new StringBuilder();
                 for (Map.Entry<String, List<String>> e : c.getHeaderFields().entrySet()) {
-                    if (e.getKey() == null) continue;
-                    for (String v : e.getValue()) sb.append(e.getKey()).append(": ").append(v).append("\r\n");
+                    String k = e.getKey();
+                    if (k == null || k.equalsIgnoreCase("Set-Cookie") || k.equalsIgnoreCase("Set-Cookie2")) continue;
+                    for (String v : e.getValue()) sb.append(k).append(": ").append(v).append("\r\n");
                 }
                 respHeaders = sb.toString();
                 InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
@@ -161,6 +194,16 @@ public final class Host {
             final byte[] b = resp;
             r.post(() -> NativeRuntime.nFileDone(id, st, h, b));
         });
+    }
+
+    private static void storeCookies(URL u, Map<String, List<String>> fields) {
+        android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+        boolean any = false;
+        for (Map.Entry<String, List<String>> e : fields.entrySet()) {
+            if (e.getKey() == null || !e.getKey().equalsIgnoreCase("Set-Cookie")) continue;
+            for (String v : e.getValue()) { cm.setCookie(u.toString(), v); any = true; }
+        }
+        if (any) cm.flush();
     }
 
     static String mimeTypeFor(String path) {
