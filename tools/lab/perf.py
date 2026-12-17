@@ -33,7 +33,9 @@ for mode in modes:
     st = stats(); t1 = threads()
     r = {'frames': n, 'state': state()}
     r['threads'] = {k: (t1.get(k, 0) - t0.get(k, 0)) / n for k in t1 if t1.get(k, 0) - t0.get(k, 0) > 0}
-    r['gc'] = {'allocKB/frame': (st.get('heapAllocated', 0) - s0.get('heapAllocated', 0)) / n / 1024, 'minor/frame': st['gcMinor'] / n, 'major': st['gcMajor'], 'gcMs/frame': st['gcMs'] / n, 'heapMB': st['heapUsed'] / 1048576}
+    if 'gcMinor' in st:   # builds before these counters have none
+        r['gc'] = {'allocKB/frame': (st.get('heapAllocated', 0) - s0.get('heapAllocated', 0)) / n / 1024, 'minor/frame': st['gcMinor'] / n,
+                   'major': st['gcMajor'], 'gcMs/frame': st['gcMs'] / n, 'heapMB': st['heapUsed'] / 1048576}
     if mode == 'cpu':
         r.update({k: st[k] / n for k in ('cpuJs', 'cpuFrame', 'cpuComposite', 'cpuMicro')}); r['statsFrames'] = st['frames']
     if mode == 'prof': r['prof'] = js('__host.profStop(120)')
