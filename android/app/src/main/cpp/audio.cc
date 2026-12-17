@@ -54,6 +54,7 @@ static aaudio_data_callback_result_t mix(AAudioStream*, void*, void* out, int32_
 }
 
 static void errorCb(AAudioStream*, void*, aaudio_result_t err);
+static std::atomic<bool> gReopen{false};
 
 static void openStream() {
   if (gStream) return;
@@ -73,14 +74,25 @@ static void openStream() {
   }
 }
 
-static std::atomic<bool> gReopen{false};
 static void errorCb(AAudioStream*, void*, aaudio_result_t err) {
   // e.g. the output device changed; reopen from the JS thread on the next play
   LOGW("AAudio error %d", err);
   gReopen = true;
 }
 
+// Decodes started by one runtime are dropped when they finish after it ended (buffer ids restart).
+std::atomic<int> gAudioGen{1};
+
+// The page ends: the output stream is closed (no silent playback afterwards) and decodes still
+// running for it are ignored when they finish.
 void audioReset() {
+  gAudioGen++;
+  if (gStream) {
+    AAudioStream_requestStop(gStream);
+    AAudioStream_close(gStream);   // waits for a running callback
+    gStream = nullptr;
+  }
+  gReopen = false;
   std::lock_guard<std::mutex> lk(gMu);
   gVoices.clear();
   gBuffers.clear();
@@ -176,8 +188,9 @@ void installAudio(v8::Isolate* iso, v8::Local<v8::Object> host) {
 }  // namespace rt
 
 // Decoded PCM from Java (Host.decodeAudio -> MediaCodec): interleaved 16-bit samples.
-extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nAudioPcm(JNIEnv* e, jclass, jint id, jshortArray pcm,
+extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nAudioPcm(JNIEnv* e, jclass, jint id, jint gen, jshortArray pcm,
                                                                                  jint rate, jint channels) {
+  if (gen != rt::gAudioGen) return;   // decoded for a page that has ended
   auto b = std::make_shared<rt::PcmBuffer>();
   b->rate = rate;
   b->channels = channels == 1 ? 1 : 2;
@@ -196,5 +209,6 @@ extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nAudioPcm
     b->frames = n / b->channels;
   }
   std::lock_guard<std::mutex> lk(rt::gMu);
+  if (gen != rt::gAudioGen) return;
   rt::gBuffers[id] = b;
 }

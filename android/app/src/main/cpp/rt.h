@@ -9,6 +9,7 @@
 #include <jni.h>
 #include <v8.h>
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <string>
@@ -125,6 +126,7 @@ Canvas* canvasById(int id);
 Image* imageById(int id);
 JNIEnv* env();
 jclass hostClass();
+extern std::atomic<int> gAudioGen;   // audio decodes carry it; results for an older page are dropped
 jstring jstr(JNIEnv* e, const std::string& s);   // UTF-8 -> Java string (not via modified UTF-8)
 std::string str(v8::Isolate* iso, v8::Local<v8::Value> v);
 double num(v8::Local<v8::Context> ctx, v8::Local<v8::Value> v, double def = 0);

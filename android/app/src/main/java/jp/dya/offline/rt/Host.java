@@ -299,7 +299,7 @@ public final class Host {
     // ------------------------------------------------------------ audio
 
     /** MP3 (or other) to 16-bit PCM with MediaCodec; the encoder delay and padding are trimmed. */
-    static void decodeAudio(int id, byte[] data) {
+    static void decodeAudio(int id, int gen, byte[] data) {
         final NativeRuntime r = rt;
         if (r == null) return;
         decode.execute(() -> {
@@ -375,7 +375,7 @@ public final class Host {
                 short[] samples = new short[end - start];
                 pcm.position(start);
                 pcm.get(samples, 0, samples.length);
-                NativeRuntime.nAudioPcm(id, samples, rate, channels);
+                NativeRuntime.nAudioPcm(id, gen, samples, rate, channels);
                 ok = true;
             } catch (Exception e) {
                 Log.w(TAG, "audio decode failed: " + e.getClass().getSimpleName());

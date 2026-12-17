@@ -489,7 +489,7 @@ static void H_decodeAudio(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
   jbyteArray b = bytesOf(e, iso, a[1]);
-  callStaticV("decodeAudio", "(I[B)V", (jint)num(iso->GetCurrentContext(), a[0]), b);
+  callStaticV("decodeAudio", "(II[B)V", (jint)num(iso->GetCurrentContext(), a[0]), (jint)gAudioGen.load(), b);
   if (b) e->DeleteLocalRef(b);
 }
 static void H_webglSetAlpha(const v8::FunctionCallbackInfo<v8::Value>& a) {

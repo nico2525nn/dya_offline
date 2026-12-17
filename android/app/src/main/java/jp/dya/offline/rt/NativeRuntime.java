@@ -304,7 +304,7 @@ public final class NativeRuntime {
     static native void nWsEvent(int id, int type, String data);
     static native void nEvent(String name, String payload);
     static native String nEval(String code);
-    static native void nAudioPcm(int id, short[] pcm, int rate, int channels);
+    static native void nAudioPcm(int id, int gen, short[] pcm, int rate, int channels);
     static native void nPause(boolean paused);
     static native int nCompositorTid();
     static native void nDestroy();
