@@ -7,7 +7,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/build/third_party/v8"
-VERSION="11.1000.4"   # package version; the engine inside is V8 10.0.139
+VERSION="11.1000.4"   # package version; the engine inside is V8 10.0.139.9
 URL="https://registry.npmjs.org/v8-android-jit-nointl/-/v8-android-jit-nointl-$VERSION.tgz"
 SHA256="46870658adfe0f6eaa4819226af37a25663bd54599304dd7d7c91ed1089dae9e"
 

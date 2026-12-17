@@ -51,7 +51,7 @@ online lobby). Only the members below were touched.
 
 ## Design
 
-- C++ host (`android/app/src/main/cpp`) embedding V8 10.0 with JIT (prebuilt from
+- C++ host (`android/app/src/main/cpp`) embedding V8 10.0.139.9 with JIT (prebuilt from
   v8-android-buildscripts, fetched by tools/fetch_v8.sh, not committed).
 - One JS/GL thread with a Looper; Choreographer drives requestAnimationFrame. Each canvas is a
   GL framebuffer; at the end of a frame the WebGL canvas and the 2D canvas are composited onto
