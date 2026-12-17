@@ -42,11 +42,17 @@ struct Canvas {
   GLuint depthStencil = 0;
   bool changed = false;   // drawn since the last composite
   bool opaque = false;    // WebGL with alpha:false
+  bool inLayers = false;  // shown by the compositor (drawing into it needs a new composite)
   void* ctx = nullptr;    // Canvas2D* or WebGL*
 };
 
 struct Runtime;
 Runtime* current();
+
+// Who set the GL state last: WebGL restores its shadow state, Canvas2D its own, when they
+// find another owner (anything else that touches GL sets GL_OWNER_NONE via webglRestoreState).
+enum { GL_OWNER_NONE = 0, GL_OWNER_WEBGL = 1, GL_OWNER_C2D = 2 };
+extern int gGLOwner;
 
 // gfx.cc
 bool gfxInitContext();                      // EGL context with a pbuffer surface
@@ -77,6 +83,7 @@ void installCanvas2D(v8::Isolate* iso, v8::Local<v8::Object> host);
 void* c2dCreate(Canvas* c);
 void c2dResetGLState();
 void c2dReset();
+void c2dFlush();                            // draws the pending batch (before a canvas is read)
 
 // audio.cc
 void installAudio(v8::Isolate* iso, v8::Local<v8::Object> host);

@@ -46,7 +46,6 @@ struct WebGL {
 static const GLenum kCaps[8] = {GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_SCISSOR_TEST, GL_POLYGON_OFFSET_FILL,
                                 GL_DITHER, GL_SAMPLE_ALPHA_TO_COVERAGE};
 static WebGL* gGL = nullptr;          // one WebGL context (the game has one)
-static bool gClobbered = true;
 static v8::Global<v8::FunctionTemplate> gCtxTpl;
 static v8::Global<v8::ObjectTemplate> gObjTpl;   // WebGLBuffer, WebGLTexture, ... (1 internal field)
 
@@ -54,12 +53,12 @@ static void applyFramebuffer(WebGL* g) {
   glBindFramebuffer(GL_FRAMEBUFFER, g->framebuffer ? g->framebuffer : g->canvas->fbo);
 }
 
-void webglRestoreState() { gClobbered = true; }
+void webglRestoreState() { gGLOwner = GL_OWNER_NONE; }
 
 void webglReset() {
   delete gGL;
   gGL = nullptr;
-  gClobbered = true;
+  gGLOwner = GL_OWNER_NONE;
   gCtxTpl.Reset();
   gObjTpl.Reset();
 }
@@ -70,8 +69,7 @@ static void restore(WebGL* g) {
   glUseProgram(g->program);
   glBindBuffer(GL_ARRAY_BUFFER, g->arrayBuffer);
   glBindRenderbuffer(GL_RENDERBUFFER, g->renderbuffer);
-  for (int i = 0; i < 32; i++) {
-    if (!g->tex2d[i] && !g->texCube[i] && i > 1) continue;
+  for (int i = 0; i < 2; i++) {   // the runtime's own drawing only uses units 0 and 1
     glActiveTexture(GL_TEXTURE0 + i);
     glBindTexture(GL_TEXTURE_2D, g->tex2d[i]);
     glBindTexture(GL_TEXTURE_CUBE_MAP, g->texCube[i]);
@@ -102,17 +100,16 @@ static void restore(WebGL* g) {
   glClearStencil(g->clearStencil);
   glPixelStorei(GL_UNPACK_ALIGNMENT, g->unpackAlignment);
   glPixelStorei(GL_PACK_ALIGNMENT, g->packAlignment);
-  gClobbered = false;
+  gGLOwner = GL_OWNER_WEBGL;
 }
 
-void webglBeginCanvasUse(Canvas* c) { gClobbered = true; }
+void webglBeginCanvasUse(Canvas* c) { gGLOwner = GL_OWNER_NONE; }
 
 // ---------------------------------------------------------------- helpers
 
 static inline WebGL* G(const FunctionCallbackInfo<Value>& a) {
   WebGL* g = gGL;
-  if (gClobbered && g) restore(g);
-  if (g) { g->canvas->changed = true; markDirty(); }
+  if (gGLOwner != GL_OWNER_WEBGL && g) restore(g);
   return g;
 }
 #define CTX auto ctx = a.GetIsolate()->GetCurrentContext()
@@ -194,7 +191,11 @@ static void bufferData(const FunctionCallbackInfo<Value>& a) {
 }
 static void bufferSubData(const FunctionCallbackInfo<Value>& a) { CTX; G(a); Bytes b; if (viewBytes(a[2], &b)) glBufferSubData(U(0), I(1), b.n, b.p); }
 static void checkFramebufferStatus(const FunctionCallbackInfo<Value>& a) { CTX; G(a); a.GetReturnValue().Set((uint32_t)glCheckFramebufferStatus(U(0))); }
-static void clear(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glClear(U(0)); }
+// Drawing into the drawing buffer (not into a framebuffer object) changes what is shown.
+static inline void drew(WebGL* g) {
+  if (g && !g->framebuffer) { g->canvas->changed = true; if (g->canvas->inLayers) markDirty(); }
+}
+static void clear(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); glClear(U(0)); drew(g); }
 static void clearColor(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); for (int i = 0; i < 4; i++) g->clearColor[i] = F(i); glClearColor(F(0), F(1), F(2), F(3)); }
 static void clearDepth(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->clearDepth = F(0); glClearDepthf(F(0)); }
 static void clearStencil(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->clearStencil = I(0); glClearStencil(I(0)); }
@@ -226,8 +227,8 @@ static void disable(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); 
 static void enable(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); int i = capIndex(U(0)); if (i >= 0) g->caps[i] = true; glEnable(U(0)); }
 static void disableVertexAttribArray(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glDisableVertexAttribArray(U(0)); }
 static void enableVertexAttribArray(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glEnableVertexAttribArray(U(0)); }
-static void drawArrays(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glDrawArrays(U(0), I(1), I(2)); }
-static void drawElements(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glDrawElements(U(0), I(1), U(2), (const void*)(intptr_t)num(ctx, a[3])); }
+static void drawArrays(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); glDrawArrays(U(0), I(1), I(2)); drew(g); }
+static void drawElements(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); glDrawElements(U(0), I(1), U(2), (const void*)(intptr_t)num(ctx, a[3])); drew(g); }
 static void finish(const FunctionCallbackInfo<Value>& a) { G(a); glFinish(); }
 static void flush(const FunctionCallbackInfo<Value>& a) { G(a); glFlush(); }
 static void framebufferRenderbuffer(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glFramebufferRenderbuffer(U(0), U(1), U(2), unwrap(a[3])); }
@@ -461,7 +462,7 @@ static bool sourcePixels(v8::Isolate* iso, Local<Value> src, WebGL* g, int* w, i
     glBindFramebuffer(GL_FRAMEBUFFER, c->fbo);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glReadPixels(0, 0, c->w, c->h, GL_RGBA, GL_UNSIGNED_BYTE, out->data());   // bottom row first, premultiplied
-    gClobbered = true;
+    gGLOwner = GL_OWNER_NONE;
     // to top row first
     size_t row = (size_t)c->w * 4;
     std::vector<uint8_t> tmp(row);
@@ -537,7 +538,7 @@ static void texImage2D(const FunctionCallbackInfo<Value>& a) {
   int w = 0, h = 0;
   std::vector<uint8_t> px;
   if (!sourcePixels(iso, a[5], g, &w, &h, &px)) return;
-  if (gClobbered) restore(g);
+  if (gGLOwner != GL_OWNER_WEBGL) restore(g);
   convertRGBA(&px, format, w, h);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   glTexImage2D(target, level, internalFormatFor(ifmt, format, type), w, h, 0, format, typeFor(type), px.data());
@@ -554,7 +555,7 @@ static void texSubImage2D(const FunctionCallbackInfo<Value>& a) {
   int w = 0, h = 0;
   std::vector<uint8_t> px;
   if (!sourcePixels(iso, a[6], g, &w, &h, &px)) return;
-  if (gClobbered) restore(g);
+  if (gGLOwner != GL_OWNER_WEBGL) restore(g);
   convertRGBA(&px, U(4), w, h);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   glTexSubImage2D(U(0), I(1), I(2), I(3), w, h, U(4), typeFor(U(5)), px.data());
@@ -663,7 +664,7 @@ void* webglCreate(Canvas* c) {
   gGL->viewport[2] = gGL->scissor[2] = c->w;
   gGL->viewport[3] = gGL->scissor[3] = c->h;
   gGL->caps[6] = true;   // DITHER is on by default
-  gClobbered = true;
+  gGLOwner = GL_OWNER_NONE;
   return gGL;
 }
 

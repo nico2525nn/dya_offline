@@ -3,10 +3,33 @@
 #include <android/native_window.h>
 
 #include <cmath>
+#include <cstring>
 
 #include "rt.h"
+#include <GLES2/gl2ext.h>
 
 namespace rt {
+
+int gGLOwner = GL_OWNER_NONE;
+
+// EXT_multisampled_render_to_texture: on tiling GPUs the samples stay in tile memory and are
+// resolved when the tile is written out, so there is no multisampled buffer or resolve blit.
+static int gMsrtt = -1;
+static PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC pFramebufferTexture2DMultisample = nullptr;
+static PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC pRenderbufferStorageMultisample = nullptr;
+static bool msrtt() {
+  if (gMsrtt < 0) {
+    const char* ext = (const char*)glGetString(GL_EXTENSIONS);
+    gMsrtt = ext && strstr(ext, "GL_EXT_multisampled_render_to_texture") ? 1 : 0;
+    if (gMsrtt) {
+      pFramebufferTexture2DMultisample = (PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC)eglGetProcAddress("glFramebufferTexture2DMultisampleEXT");
+      pRenderbufferStorageMultisample = (PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC)eglGetProcAddress("glRenderbufferStorageMultisampleEXT");
+      if (!pFramebufferTexture2DMultisample || !pRenderbufferStorageMultisample) gMsrtt = 0;
+    }
+    LOGI("2D canvases: %s", gMsrtt ? "multisampled render to texture" : "multisampled renderbuffer + resolve");
+  }
+  return gMsrtt == 1;
+}
 
 static EGLDisplay gDisplay = EGL_NO_DISPLAY;
 static EGLContext gContext = EGL_NO_CONTEXT;
@@ -74,6 +97,8 @@ void gfxDestroy() {
 // ---------------------------------------------------------------- canvases
 
 void canvasFree(Canvas* c) {
+  c2dFlush();
+  webglRestoreState();
   if (c->fbo) glDeleteFramebuffers(1, &c->fbo);
   if (c->tex) glDeleteTextures(1, &c->tex);
   if (c->msFbo) glDeleteFramebuffers(1, &c->msFbo);
@@ -84,6 +109,7 @@ void canvasFree(Canvas* c) {
 }
 
 void canvasAllocate(Canvas* c) {
+  c2dFlush();
   webglRestoreState();   // we change bindings below
   glActiveTexture(GL_TEXTURE0);
   canvasFree(c);
@@ -111,7 +137,21 @@ void canvasAllocate(Canvas* c) {
   glDisable(GL_SCISSOR_TEST);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glClear(GL_COLOR_BUFFER_BIT | (c->kind == CanvasKind::WebGL ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : 0));
-  if (c->kind == CanvasKind::C2D) {
+  if (c->kind == CanvasKind::C2D && msrtt()) {
+    // 4x multisampling for path edges, close to Skia's anti-aliasing; stencil for path fills.
+    glGenRenderbuffers(1, &c->msStencil);
+    glBindRenderbuffer(GL_RENDERBUFFER, c->msStencil);
+    pRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_DEPTH24_STENCIL8, w, h);
+    glGenFramebuffers(1, &c->msFbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, c->msFbo);
+    pFramebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->tex, 0, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, c->msStencil);
+    st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (st != GL_FRAMEBUFFER_COMPLETE) LOGE("canvas %d msrtt fbo incomplete 0x%x", c->id, st);
+    glClearStencil(0);
+    glStencilMask(0xff);
+    glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+  } else if (c->kind == CanvasKind::C2D) {
     // 4x multisampling for path edges, close to Skia's anti-aliasing; stencil for path fills.
     glGenRenderbuffers(1, &c->msColor);
     glBindRenderbuffer(GL_RENDERBUFFER, c->msColor);
@@ -134,7 +174,11 @@ void canvasAllocate(Canvas* c) {
 }
 
 void canvasResolve(Canvas* c) {
-  if (c->kind != CanvasKind::C2D || !c->msDirty) return;
+  if (c->kind != CanvasKind::C2D) return;
+  c2dFlush();
+  if (!c->msDirty) return;
+  if (!c->msColor) { c->msDirty = false; return; }   // render-to-texture: resolved by the GPU
+  webglRestoreState();
   glBindFramebuffer(GL_READ_FRAMEBUFFER, c->msFbo);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, c->fbo);
   glDisable(GL_SCISSOR_TEST);

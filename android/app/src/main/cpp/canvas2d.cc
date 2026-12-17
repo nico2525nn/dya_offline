@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <list>
 #include <unordered_map>
@@ -49,18 +50,10 @@ struct Canvas2D {
 static v8::Global<v8::FunctionTemplate> gTpl;
 static GLuint gSolidProg = 0, gSolidVao = 0, gSolidVbo = 0;
 static GLint uColor = -1;
-static GLuint gTextProg = 0;
-static GLint uTextColor = -1, uTextClamp = -1;
+static GLint uTextColor = -1;   // the solid program's uSize
 
 void c2dResetGLState() { webglRestoreState(); }
 
-static void textCacheClear();
-void c2dReset() {   // the GL context is going away with all its objects
-  gTpl.Reset();
-  gSolidProg = gSolidVao = gSolidVbo = 0;
-  gTextProg = 0;
-  textCacheClear();
-}
 
 // ---------------------------------------------------------------- colours
 
@@ -139,45 +132,105 @@ static void parseFont(State& s, const std::string& f) {
 }
 
 // ---------------------------------------------------------------- GL helpers
+//
+// Images, text and rectangles are textured/coloured quads collected into one vertex batch and drawn
+// with a single call when the state changes (target, image texture, compositing, filtering) or
+// when something reads the canvas. Text comes from an atlas of strings rasterized by the platform.
+// Paths are filled with stencil-then-cover outside the batch.
+
+struct Vtx { float x, y, u, v, r, g, b, a, c0, c1, c2, c3, mode; };
+static std::vector<Vtx> gBatch;
+static Canvas* gBatchTarget = nullptr;
+static GLuint gBatchTex = 0;
+static std::string gBatchComp;
+static bool gBatchSmooth = true;
+static Canvas* gBound = nullptr;       // target whose framebuffer/viewport our GL state is set for
+static GLuint gQuadProg = 0, gQuadVao = 0, gQuadVbo = 0;
+static GLint uQuadSize = -1;
+static GLuint gAtlas = 0;
+static const int kAtlas = 2048;
 
 static void ensurePrograms() {
   if (gSolidProg) return;
   gSolidProg = compileProgram(
-      "#version 300 es\nlayout(location=0) in vec2 aPos; void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }\n",
+      "#version 300 es\nlayout(location=0) in vec2 aPos; uniform vec2 uSize;\n"
+      "void main(){ gl_Position = vec4(aPos.x / uSize.x * 2.0 - 1.0, 1.0 - aPos.y / uSize.y * 2.0, 0.0, 1.0); }\n",
       "#version 300 es\nprecision highp float; uniform vec4 uColor; out vec4 o; void main(){ o = uColor; }\n");
   uColor = glGetUniformLocation(gSolidProg, "uColor");
-  gTextProg = compileProgram(
-      "#version 300 es\nlayout(location=0) in vec2 aPos; layout(location=1) in vec2 aUV; out vec2 vUV;\n"
-      "void main(){ vUV = aUV; gl_Position = vec4(aPos, 0.0, 1.0); }\n",
-      "#version 300 es\nprecision highp float; in vec2 vUV; uniform sampler2D uTex; uniform vec4 uColor; uniform vec4 uClamp; out vec4 o;\n"
-      "void main(){ float a = texture(uTex, clamp(vUV, uClamp.xy, uClamp.zw)).r; o = uColor * a; }\n");
-  uTextColor = glGetUniformLocation(gTextProg, "uColor");
-  uTextClamp = glGetUniformLocation(gTextProg, "uClamp");
+  uTextColor = glGetUniformLocation(gSolidProg, "uSize");   // reused slot: solid program's uSize
   glGenVertexArrays(1, &gSolidVao);
   glGenBuffers(1, &gSolidVbo);
   glBindVertexArray(gSolidVao);
   glBindBuffer(GL_ARRAY_BUFFER, gSolidVbo);
   glEnableVertexAttribArray(0);
   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+  gQuadProg = compileProgram(
+      "#version 300 es\nlayout(location=0) in vec2 aPos; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aColor;\n"
+      "layout(location=3) in vec4 aClamp; layout(location=4) in float aMode; uniform vec2 uSize;\n"
+      "out vec2 vUV; out vec4 vColor; out vec4 vClamp; flat out int vMode;\n"
+      "void main(){ vUV = aUV; vColor = aColor; vClamp = aClamp; vMode = int(aMode + 0.5);\n"
+      "  gl_Position = vec4(aPos.x / uSize.x * 2.0 - 1.0, 1.0 - aPos.y / uSize.y * 2.0, 0.0, 1.0); }\n",
+      "#version 300 es\nprecision highp float; in vec2 vUV; in vec4 vColor; in vec4 vClamp; flat in int vMode;\n"
+      "uniform sampler2D uImg; uniform sampler2D uAtlas; out vec4 o;\n"
+      "void main(){ vec2 uv = clamp(vUV, vClamp.xy, vClamp.zw);\n"
+      "  if (vMode == 0) o = texture(uImg, uv) * vColor;\n"
+      "  else if (vMode == 1) o = vColor * texture(uAtlas, uv).r;\n"
+      "  else o = vColor; }\n");
+  glUseProgram(gQuadProg);
+  glUniform1i(glGetUniformLocation(gQuadProg, "uImg"), 0);
+  glUniform1i(glGetUniformLocation(gQuadProg, "uAtlas"), 1);
+  uQuadSize = glGetUniformLocation(gQuadProg, "uSize");
+  glGenVertexArrays(1, &gQuadVao);
+  glGenBuffers(1, &gQuadVbo);
+  glBindVertexArray(gQuadVao);
+  glBindBuffer(GL_ARRAY_BUFFER, gQuadVbo);
+  const GLsizei st = sizeof(Vtx);
+  glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, st, (void*)offsetof(Vtx, x));
+  glEnableVertexAttribArray(1); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, st, (void*)offsetof(Vtx, u));
+  glEnableVertexAttribArray(2); glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, st, (void*)offsetof(Vtx, r));
+  glEnableVertexAttribArray(3); glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, st, (void*)offsetof(Vtx, c0));
+  glEnableVertexAttribArray(4); glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, st, (void*)offsetof(Vtx, mode));
   glBindVertexArray(0);
+  // text atlas (8-bit coverage)
+  glActiveTexture(GL_TEXTURE1);
+  glGenTextures(1, &gAtlas);
+  glBindTexture(GL_TEXTURE_2D, gAtlas);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, kAtlas, kAtlas, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glActiveTexture(GL_TEXTURE0);
 }
 
-static void bindTarget(Canvas2D* c) {
-  webglRestoreState();
+// Our GL state for drawing into cv (only re-sent when someone else used GL in between).
+static void bindTarget(Canvas* cv) {
+  if (gGLOwner == GL_OWNER_C2D && gBound == cv) return;
   ensurePrograms();
-  glActiveTexture(GL_TEXTURE0);
-  Canvas* cv = c->canvas;
   glBindFramebuffer(GL_FRAMEBUFFER, cv->msFbo);
   glViewport(0, 0, cv->w, cv->h);
-  glDisable(GL_SCISSOR_TEST);
-  glDisable(GL_DEPTH_TEST);
-  glDisable(GL_CULL_FACE);
-  glDisable(GL_DITHER);
-  glDisable(GL_POLYGON_OFFSET_FILL);
-  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  if (gGLOwner != GL_OWNER_C2D) {
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DITHER);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    glDisable(GL_STENCIL_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, gAtlas);
+    glActiveTexture(GL_TEXTURE0);
+    glBindVertexArray(0);
+  }
+  gGLOwner = GL_OWNER_C2D;
+  gBound = cv;
+}
+
+static void markDrawn(Canvas* cv) {
   cv->msDirty = true;
   cv->changed = true;
-  markDirty();
+  if (cv->inLayers) markDirty();
 }
 
 static void setBlend(const std::string& op) {
@@ -193,25 +246,73 @@ static void setBlend(const std::string& op) {
   else glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // source-over (premultiplied)
 }
 
-static void toClip(const Canvas* cv, std::vector<float>& v) {
-  for (size_t i = 0; i + 1 < v.size(); i += 2) {
-    v[i] = v[i] / cv->w * 2.0f - 1.0f;
-    v[i + 1] = 1.0f - v[i + 1] / cv->h * 2.0f;
+void c2dFlush() {
+  if (gBatch.empty()) return;
+  Canvas* cv = gBatchTarget;
+  bindTarget(cv);
+  setBlend(gBatchComp);
+  glUseProgram(gQuadProg);
+  glUniform2f(uQuadSize, (float)cv->w, (float)cv->h);
+  glBindVertexArray(gQuadVao);
+  glBindBuffer(GL_ARRAY_BUFFER, gQuadVbo);
+  glBufferData(GL_ARRAY_BUFFER, gBatch.size() * sizeof(Vtx), gBatch.data(), GL_STREAM_DRAW);
+  if (gBatchTex) {
+    glBindTexture(GL_TEXTURE_2D, gBatchTex);
+    GLint f = gBatchSmooth ? GL_LINEAR : GL_NEAREST;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
   }
+  glDrawArrays(GL_TRIANGLES, 0, (GLsizei)gBatch.size());
+  if (gBatchTex && !gBatchSmooth) {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  }
+  glBindVertexArray(0);
+  gBatch.clear();
 }
 
-static void drawTris(Canvas2D* c, std::vector<float>& v, GLenum mode) {
-  toClip(c->canvas, v);
-  glUseProgram(gSolidProg);
-  glBindVertexArray(gSolidVao);
-  glBindBuffer(GL_ARRAY_BUFFER, gSolidVbo);
-  glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(float), v.data(), GL_STREAM_DRAW);
-  glDrawArrays(mode, 0, (GLsizei)(v.size() / 2));
+// Starts or continues a batch for this target/texture/compositing; tex 0 = no image texture.
+static void batchFor(Canvas2D* c, GLuint tex) {
+  Canvas* cv = c->canvas;
+  bool same = !gBatch.empty() && gBatchTarget == cv && gBatchComp == c->s.comp &&
+              (tex == 0 || gBatchTex == 0 || (gBatchTex == tex && gBatchSmooth == c->s.smoothing));
+  if (!same) {
+    c2dFlush();
+    gBatchTarget = cv;
+    gBatchComp = c->s.comp;
+    gBatchTex = tex;
+    gBatchSmooth = c->s.smoothing;
+  } else if (tex) {
+    gBatchTex = tex;
+    gBatchSmooth = c->s.smoothing;
+  }
+  markDrawn(cv);
+}
+
+// A quad with corners p[0..3] (TL, TR, BL, BR) and texture coordinates.
+static void pushQuad(const float p[4][2], float u0, float v0, float u1, float v1, const float col[4], const float clampR[4], float mode) {
+  float uv[4][2] = {{u0, v0}, {u1, v0}, {u0, v1}, {u1, v1}};
+  static const int idx[6] = {0, 1, 2, 2, 1, 3};
+  for (int k = 0; k < 6; k++) {
+    int i = idx[k];
+    gBatch.push_back({p[i][0], p[i][1], uv[i][0], uv[i][1], col[0], col[1], col[2], col[3], clampR[0], clampR[1], clampR[2], clampR[3], mode});
+  }
 }
 
 static void premulColor(const Color& col, float alpha, float out[4]) {
   float a = col.a * alpha;
   out[0] = col.r * a; out[1] = col.g * a; out[2] = col.b * a; out[3] = a;
+}
+
+static void drawSolid(Canvas2D* c, std::vector<float>& v, GLenum mode, const float color[4]) {
+  glUseProgram(gSolidProg);
+  glUniform2f(uTextColor, (float)c->canvas->w, (float)c->canvas->h);
+  glUniform4fv(uColor, 1, color);
+  glBindVertexArray(gSolidVao);
+  glBindBuffer(GL_ARRAY_BUFFER, gSolidVbo);
+  glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(float), v.data(), GL_STREAM_DRAW);
+  glDrawArrays(mode, 0, (GLsizei)(v.size() / 2));
+  glBindVertexArray(0);
 }
 
 // Stencil-then-cover: fan triangles into the stencil (non-zero winding), then a covering quad.
@@ -226,97 +327,122 @@ static void fillPolygons(Canvas2D* c, const std::vector<std::vector<Pt>>& polys,
     for (auto& q : p) { minx = std::min(minx, q.x); miny = std::min(miny, q.y); maxx = std::max(maxx, q.x); maxy = std::max(maxy, q.y); }
   }
   if (v.empty()) return;
-  bindTarget(c);
+  c2dFlush();
+  bindTarget(c->canvas);
+  markDrawn(c->canvas);
   glEnable(GL_STENCIL_TEST);
   glStencilMask(0xff);
+  // multisampled stencil may not survive a render pass break: start from a cleared one
+  glClearStencil(0);
+  glClear(GL_STENCIL_BUFFER_BIT);
   glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
   glDisable(GL_BLEND);
   glStencilFunc(GL_ALWAYS, 0, 0xff);
   if (evenOdd) glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
   else { glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP); glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP); }
-  drawTris(c, v, GL_TRIANGLES);
+  float zero[4] = {0, 0, 0, 0};
+  drawSolid(c, v, GL_TRIANGLES, zero);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glStencilFunc(GL_NOTEQUAL, 0, 0xff);
   glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);   // leaves the stencil clear for the next path
   setBlend(c->s.comp);
   float pc[4];
   premulColor(col, c->s.alpha, pc);
-  glUseProgram(gSolidProg);
-  glUniform4fv(uColor, 1, pc);
   minx -= 1; miny -= 1; maxx += 1; maxy += 1;
   std::vector<float> q = {minx, miny, maxx, miny, minx, maxy, maxx, maxy};
-  drawTris(c, q, GL_TRIANGLE_STRIP);
+  drawSolid(c, q, GL_TRIANGLE_STRIP, pc);
   glDisable(GL_STENCIL_TEST);
 }
 
 static Pt xf(const State& s, float x, float y) { return {s.m[0] * x + s.m[2] * y + s.m[4], s.m[1] * x + s.m[3] * y + s.m[5]}; }
 
-// ---------------------------------------------------------------- text (platform rasterizer)
+// ---------------------------------------------------------------- text (platform rasterizer, atlas)
 
-struct TextTex { GLuint tex = 0; int w = 0, h = 0; float ox = 0, oy = 0; };
-static std::list<std::pair<std::string, TextTex>> gTextLru;
-static std::unordered_map<std::string, std::list<std::pair<std::string, TextTex>>::iterator> gTextMap;
+struct TextEntry { int x = 0, y = 0, w = 0, h = 0; float ox = 0, oy = 0; bool ok = false; };
+static std::unordered_map<std::string, TextEntry> gText;
+static int gShelfX = 0, gShelfY = 0, gShelfH = 0;
+static std::unordered_map<std::string, float> gMeasure;
+static jmethodID gMeasureId = nullptr, gRasterId = nullptr;
 
-static void textCacheClear() { gTextLru.clear(); gTextMap.clear(); }
+static void textCacheClear() { gText.clear(); gMeasure.clear(); gShelfX = gShelfY = gShelfH = 0; gMeasureId = gRasterId = nullptr; }
+
+static void appendF(std::string& k, float f) { k.append((const char*)&f, sizeof f); }
 
 static float measure(const std::string& text, float px, bool bold, float letter) {
+  std::string k = text;
+  k.push_back('\0');
+  appendF(k, px); appendF(k, letter); k.push_back(bold ? 'b' : 'n');
+  auto it = gMeasure.find(k);
+  if (it != gMeasure.end()) return it->second;
   JNIEnv* e = env();
-  jmethodID m = e->GetStaticMethodID(hostClass(), "measureText", "(Ljava/lang/String;FZF)F");
+  if (!gMeasureId) gMeasureId = e->GetStaticMethodID(hostClass(), "measureText", "(Ljava/lang/String;FZF)F");
   jstring s = e->NewStringUTF(text.c_str());
-  float w = e->CallStaticFloatMethod(hostClass(), m, s, px, (jboolean)bold, letter);
+  float w = e->CallStaticFloatMethod(hostClass(), gMeasureId, s, px, (jboolean)bold, letter);
   e->DeleteLocalRef(s);
+  if (gMeasure.size() > 8192) gMeasure.clear();
+  gMeasure.emplace(std::move(k), w);
   return w;
 }
 
-// Bitmap (ALPHA_8) of the text with its pen origin at (ox, oy) inside the bitmap, rasterized at
-// size px with the given sub-pixel offset, so the bitmap can be placed on whole device pixels.
-static TextTex* textTexture(const std::string& text, float px, bool bold, float letter, float fx, float fy) {
-  char key[64];
-  snprintf(key, sizeof key, "|%.3f|%d|%.3f|%.2f|%.2f", px, bold, letter, fx, fy);
-  std::string k = text + key;
-  auto it = gTextMap.find(k);
-  if (it != gTextMap.end()) { gTextLru.splice(gTextLru.begin(), gTextLru, it->second); return &it->second->second; }
+// The text's bitmap in the atlas, rasterized at size px with a quarter-pixel pen offset (fx, fy).
+static const TextEntry* textEntry(const std::string& text, float px, bool bold, float letter, float fx, float fy) {
+  std::string k = text;
+  k.push_back('\0');
+  appendF(k, px); appendF(k, letter); appendF(k, fx); appendF(k, fy); k.push_back(bold ? 'b' : 'n');
+  auto it = gText.find(k);
+  if (it != gText.end()) return &it->second;
   JNIEnv* e = env();
-  jmethodID m = e->GetStaticMethodID(hostClass(), "rasterText", "(Ljava/lang/String;FZFFF[F)Landroid/graphics/Bitmap;");
+  if (!gRasterId) gRasterId = e->GetStaticMethodID(hostClass(), "rasterText", "(Ljava/lang/String;FZFFF[F)Landroid/graphics/Bitmap;");
   jstring s = e->NewStringUTF(text.c_str());
   jfloatArray meta = e->NewFloatArray(2);
-  jobject bmp = e->CallStaticObjectMethod(hostClass(), m, s, px, (jboolean)bold, letter, fx, fy, meta);
+  jobject bmp = e->CallStaticObjectMethod(hostClass(), gRasterId, s, px, (jboolean)bold, letter, fx, fy, meta);
   e->DeleteLocalRef(s);
-  TextTex t;
+  TextEntry t;
   if (bmp) {
     float mo[2];
     e->GetFloatArrayRegion(meta, 0, 2, mo);
     t.ox = mo[0]; t.oy = mo[1];
     AndroidBitmapInfo info;
     void* p = nullptr;
-    if (AndroidBitmap_getInfo(e, bmp, &info) == 0 && AndroidBitmap_lockPixels(e, bmp, &p) == 0) {
+    if (AndroidBitmap_getInfo(e, bmp, &info) == 0 && (int)info.width + 2 <= kAtlas && (int)info.height + 2 <= kAtlas &&
+        AndroidBitmap_lockPixels(e, bmp, &p) == 0) {
       t.w = info.width; t.h = info.height;
-      std::vector<uint8_t> a8((size_t)t.w * t.h);
-      for (int y = 0; y < t.h; y++) memcpy(&a8[(size_t)y * t.w], (uint8_t*)p + (size_t)y * info.stride, t.w);
-      AndroidBitmap_unlockPixels(e, bmp);
-      webglRestoreState();
-      glActiveTexture(GL_TEXTURE0);
-      glGenTextures(1, &t.tex);
-      glBindTexture(GL_TEXTURE_2D, t.tex);
+      // shelf packing with a 1-texel gap; when full, start over (pending text is drawn first)
+      if (gShelfX + t.w + 1 > kAtlas) { gShelfX = 0; gShelfY += gShelfH + 1; gShelfH = 0; }
+      if (gShelfY + t.h + 1 > kAtlas) {
+        c2dFlush();
+        gText.clear();
+        gShelfX = gShelfY = gShelfH = 0;
+      }
+      t.x = gShelfX; t.y = gShelfY;
+      gShelfX += t.w + 1;
+      gShelfH = std::max(gShelfH, t.h);
+      ensurePrograms();
+      if (gGLOwner == GL_OWNER_WEBGL) webglRestoreState();
+      glActiveTexture(GL_TEXTURE1);
+      glBindTexture(GL_TEXTURE_2D, gAtlas);
       glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-      glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, t.w, t.h, 0, GL_RED, GL_UNSIGNED_BYTE, a8.data());
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)info.stride);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, t.x, t.y, t.w, t.h, GL_RED, GL_UNSIGNED_BYTE, p);
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+      glActiveTexture(GL_TEXTURE0);
+      AndroidBitmap_unlockPixels(e, bmp);
+      t.ok = true;
     }
     e->DeleteLocalRef(bmp);
   }
   e->DeleteLocalRef(meta);
-  gTextLru.emplace_front(k, t);
-  gTextMap[k] = gTextLru.begin();
-  while (gTextLru.size() > 400) {
-    auto& last = gTextLru.back();
-    if (last.second.tex) glDeleteTextures(1, &last.second.tex);
-    gTextMap.erase(last.first);
-    gTextLru.pop_back();
-  }
-  return &gTextLru.front().second;
+  return &gText.emplace(std::move(k), t).first->second;
+}
+
+void c2dReset() {   // the GL context is going away with all its objects
+  gTpl.Reset();
+  gSolidProg = gSolidVao = gSolidVbo = 0;
+  gQuadProg = gQuadVao = gQuadVbo = 0;
+  gAtlas = 0;
+  gBatch.clear();
+  gBatchTarget = gBound = nullptr;
+  textCacheClear();
 }
 
 // ---------------------------------------------------------------- bindings
@@ -481,10 +607,17 @@ static void stroke(const FunctionCallbackInfo<Value>& a) {
   fillPolygons(c, polys, s.stroke);
 }
 
+static const float kNoClamp[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
+
 static void fillRect(const FunctionCallbackInfo<Value>& a) {
   CTXN; auto c = C(a); float x = N(0), y = N(1), w = N(2), h = N(3);
-  std::vector<std::vector<Pt>> polys = {{xf(c->s, x, y), xf(c->s, x + w, y), xf(c->s, x + w, y + h), xf(c->s, x, y + h)}};
-  fillPolygons(c, polys, c->s.fill);
+  if (!(w != 0 && h != 0) || !std::isfinite(x + y + w + h)) return;
+  batchFor(c, 0);
+  Pt p0 = xf(c->s, x, y), p1 = xf(c->s, x + w, y), p2 = xf(c->s, x, y + h), p3 = xf(c->s, x + w, y + h);
+  float q[4][2] = {{p0.x, p0.y}, {p1.x, p1.y}, {p2.x, p2.y}, {p3.x, p3.y}};
+  float col[4];
+  premulColor(c->s.fill, c->s.alpha, col);
+  pushQuad(q, 0, 0, 0, 0, col, kNoClamp, 2);
 }
 static void strokeRect(const FunctionCallbackInfo<Value>& a) {
   CTXN; auto c = C(a); float x = N(0), y = N(1), w = N(2), h = N(3);
@@ -500,10 +633,11 @@ static void strokeRect(const FunctionCallbackInfo<Value>& a) {
 static void clearRect(const FunctionCallbackInfo<Value>& a) {
   CTXN; auto c = C(a); float x = N(0), y = N(1), w = N(2), h = N(3);
   Canvas* cv = c->canvas;
-  bindTarget(c);
+  c2dFlush();
+  bindTarget(cv);
+  markDrawn(cv);
   const float* m = c->s.m;
-  bool axis = m[1] == 0 && m[2] == 0;
-  if (axis) {
+  if (m[1] == 0 && m[2] == 0) {
     float x0 = m[0] * x + m[4], x1 = m[0] * (x + w) + m[4], y0 = m[3] * y + m[5], y1 = m[3] * (y + h) + m[5];
     if (x0 > x1) std::swap(x0, x1);
     if (y0 > y1) std::swap(y0, y1);
@@ -516,15 +650,14 @@ static void clearRect(const FunctionCallbackInfo<Value>& a) {
     }
   }
   glDisable(GL_BLEND);
-  glDisable(GL_STENCIL_TEST);
   std::vector<float> v;
   Pt p[4] = {xf(c->s, x, y), xf(c->s, x + w, y), xf(c->s, x, y + h), xf(c->s, x + w, y + h)};
   for (auto& q : p) { v.push_back(q.x); v.push_back(q.y); }
-  glUseProgram(gSolidProg);
   float zero[4] = {0, 0, 0, 0};
-  glUniform4fv(uColor, 1, zero);
-  drawTris(c, v, GL_TRIANGLE_STRIP);
+  drawSolid(c, v, GL_TRIANGLE_STRIP, zero);
 }
+
+static v8::Eternal<v8::String> kImgId, kCanvasId;
 
 static void drawImage(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
@@ -535,12 +668,12 @@ static void drawImage(const FunctionCallbackInfo<Value>& a) {
   GLuint tex = 0;
   int tw = 0, th = 0;
   bool flip = false;
-  if (src->Get(ctx, v8str(iso, "__imgId")).ToLocal(&v) && v->IsNumber()) {
+  if (src->Get(ctx, kImgId.Get(iso)).ToLocal(&v) && v->IsNumber()) {
     Image* im = imageById((int)num(ctx, v));
     if (!im) return;
     tex = imagePremulTexture(im);
     tw = im->w; th = im->h;
-  } else if (src->Get(ctx, v8str(iso, "__canvasId")).ToLocal(&v) && v->IsNumber()) {
+  } else if (src->Get(ctx, kCanvasId.Get(iso)).ToLocal(&v) && v->IsNumber()) {
     Canvas* sc = canvasById((int)num(ctx, v));
     if (!sc || !sc->tex || sc == c->canvas) return;
     if (sc->kind == CanvasKind::C2D) canvasResolve(sc);
@@ -556,16 +689,27 @@ static void drawImage(const FunctionCallbackInfo<Value>& a) {
   else { dx = N(1); dy = N(2); dw = (float)tw; dh = (float)th; }
   if (sw < 0) { sx += sw; sw = -sw; }
   if (sh < 0) { sy += sh; sh = -sh; }
-  if (!sw || !sh || !dw || !dh) return;
-  bindTarget(c);
-  glDisable(GL_STENCIL_TEST);
-  setBlend(c->s.comp);
-  glBindTexture(GL_TEXTURE_2D, tex);
-  GLint f = c->s.smoothing ? GL_LINEAR : GL_NEAREST;
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
-  drawTextured(tex, tw, th, c->s.m, sx, sy, sw, sh, dx, dy, dw, dh, c->canvas->w, c->canvas->h, c->s.alpha, false, flip, true);
-  if (!c->s.smoothing) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR); }
+  if (dw < 0) { dx += dw; dw = -dw; }
+  if (dh < 0) { dy += dh; dh = -dh; }
+  // the source rectangle is clipped to the image, the destination shrinks with it
+  if (sx < 0) { dx -= sx * dw / sw; dw += sx * dw / sw; sw += sx; sx = 0; }
+  if (sy < 0) { dy -= sy * dh / sh; dh += sy * dh / sh; sh += sy; sy = 0; }
+  if (sx + sw > tw) { dw -= (sx + sw - tw) * dw / sw; sw = tw - sx; }
+  if (sy + sh > th) { dh -= (sy + sh - th) * dh / sh; sh = th - sy; }
+  if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+  batchFor(c, tex);
+  Pt p0 = xf(c->s, dx, dy), p1 = xf(c->s, dx + dw, dy), p2 = xf(c->s, dx, dy + dh), p3 = xf(c->s, dx + dw, dy + dh);
+  float q[4][2] = {{p0.x, p0.y}, {p1.x, p1.y}, {p2.x, p2.y}, {p3.x, p3.y}};
+  float u0 = sx / tw, u1 = (sx + sw) / tw, v0 = sy / th, v1 = (sy + sh) / th;
+  if (flip) { v0 = 1.0f - v0; v1 = 1.0f - v1; }
+  // keep samples inside the source rectangle (no bleeding from neighbouring sprites)
+  float hu = 0.5f / tw, hv = 0.5f / th;
+  float cl[4] = {std::min(u0, u1) + hu, std::min(v0, v1) + hv, std::max(u0, u1) - hu, std::max(v0, v1) - hv};
+  if (cl[0] > cl[2]) cl[0] = cl[2] = (u0 + u1) * 0.5f;
+  if (cl[1] > cl[3]) cl[1] = cl[3] = (v0 + v1) * 0.5f;
+  float al = c->s.alpha;
+  float col[4] = {al, al, al, al};
+  pushQuad(q, u0, v0, u1, v1, col, cl, 0);
 }
 
 static void fillText(const FunctionCallbackInfo<Value>& a) {
@@ -577,9 +721,8 @@ static void fillText(const FunctionCallbackInfo<Value>& a) {
   float x = N(1), y = N(2);
   float scale = sqrtf(fabsf(s.m[0] * s.m[3] - s.m[1] * s.m[2]));
   if (scale <= 0) return;
-  float width = 0;
   if (s.textAlign == "center" || s.textAlign == "right" || s.textAlign == "end") {
-    width = measure(text, s.fontPx, s.bold, s.letterPx);
+    float width = measure(text, s.fontPx, s.bold, s.letterPx);
     x -= s.textAlign == "center" ? width / 2 : width;
   }
   if (s.textBaseline == "top") y += s.fontPx * 0.88f;
@@ -590,46 +733,29 @@ static void fillText(const FunctionCallbackInfo<Value>& a) {
   // whole-pixel placement; the fractional part goes to the rasterizer (quarter pixels)
   float bx = floorf(o.x), by = floorf(o.y);
   float fx = axis ? roundf((o.x - bx) * 4) / 4 : 0, fy = axis ? roundf((o.y - by) * 4) / 4 : 0;
-  TextTex* t = textTexture(text, s.fontPx * scale, s.bold, s.letterPx * scale, fx, fy);
-  if (!t->tex) return;
-  bindTarget(c);
-  glDisable(GL_STENCIL_TEST);
-  setBlend(s.comp);
-  float pc[4];
-  premulColor(s.fill, s.alpha, pc);
-  // quad in device space; for rotated text the bitmap is rotated with the transform
+  if (fx >= 1) { bx += 1; fx = 0; }
+  if (fy >= 1) { by += 1; fy = 0; }
+  const TextEntry* t = textEntry(text, s.fontPx * scale, s.bold, s.letterPx * scale, fx, fy);
+  if (!t->ok) return;
+  batchFor(c, 0);
   float dm[6];
   if (axis) { dm[0] = 1; dm[1] = 0; dm[2] = 0; dm[3] = 1; dm[4] = bx - t->ox; dm[5] = by - t->oy; }
-  else { dm[0] = s.m[0] / scale; dm[1] = s.m[1] / scale; dm[2] = s.m[2] / scale; dm[3] = s.m[3] / scale; dm[4] = o.x; dm[5] = o.y;
-         dm[4] -= dm[0] * t->ox + dm[2] * t->oy; dm[5] -= dm[1] * t->ox + dm[3] * t->oy; }
+  else {
+    dm[0] = s.m[0] / scale; dm[1] = s.m[1] / scale; dm[2] = s.m[2] / scale; dm[3] = s.m[3] / scale;
+    dm[4] = o.x - (dm[0] * t->ox + dm[2] * t->oy); dm[5] = o.y - (dm[1] * t->ox + dm[3] * t->oy);
+  }
   float pts[4][2] = {{0, 0}, {(float)t->w, 0}, {0, (float)t->h}, {(float)t->w, (float)t->h}};
-  float uv[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
-  std::vector<float> v;
+  float q[4][2];
   for (int i = 0; i < 4; i++) {
-    float X = dm[0] * pts[i][0] + dm[2] * pts[i][1] + dm[4], Y = dm[1] * pts[i][0] + dm[3] * pts[i][1] + dm[5];
-    v.insert(v.end(), {X / c->canvas->w * 2 - 1, 1 - Y / c->canvas->h * 2, uv[i][0], uv[i][1]});
+    q[i][0] = dm[0] * pts[i][0] + dm[2] * pts[i][1] + dm[4];
+    q[i][1] = dm[1] * pts[i][0] + dm[3] * pts[i][1] + dm[5];
   }
-  static GLuint vao = 0, vbo = 0;
-  if (!vao) {
-    glGenVertexArrays(1, &vao);
-    glGenBuffers(1, &vbo);
-    glBindVertexArray(vao);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (void*)0);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (void*)8);
-  }
-  glUseProgram(gTextProg);
-  glBindVertexArray(vao);
-  glBindBuffer(GL_ARRAY_BUFFER, vbo);
-  glBufferData(GL_ARRAY_BUFFER, v.size() * 4, v.data(), GL_STREAM_DRAW);
-  glActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, t->tex);
-  glUniform4fv(uTextColor, 1, pc);
-  glUniform4f(uTextClamp, 0, 0, 1, 1);
-  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-  glBindVertexArray(0);
+  const float A = (float)kAtlas;
+  float u0 = t->x / A, v0 = t->y / A, u1 = (t->x + t->w) / A, v1 = (t->y + t->h) / A;
+  float cl[4] = {u0 + 0.5f / A, v0 + 0.5f / A, u1 - 0.5f / A, v1 - 0.5f / A};
+  float col[4];
+  premulColor(s.fill, s.alpha, col);
+  pushQuad(q, u0, v0, u1, v1, col, cl, 1);
 }
 static void strokeText(const FunctionCallbackInfo<Value>& a) {}   // not used by the game
 
@@ -725,6 +851,8 @@ void installCanvas2D(v8::Isolate* iso, Local<v8::Object> host) {
   };
   for (auto& p : props) proto->SetAccessorProperty(v8str(iso, p.n), v8::FunctionTemplate::New(iso, p.g), v8::FunctionTemplate::New(iso, p.s));
   gTpl.Reset(iso, ft);
+  kImgId.Set(iso, v8::String::NewFromUtf8Literal(iso, "__imgId", v8::NewStringType::kInternalized));
+  kCanvasId.Set(iso, v8::String::NewFromUtf8Literal(iso, "__canvasId", v8::NewStringType::kInternalized));
   host->Set(ctx, v8str(iso, "CanvasRenderingContext2D"), ft->GetFunction(ctx).ToLocalChecked()).Check();
   setFn(iso, host, "context2d", contextObject);
 }

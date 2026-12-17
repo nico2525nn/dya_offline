@@ -196,6 +196,8 @@ public class MainActivity extends Activity {
     private void startGame() {
         if (!nativeEngine()) {
             stopNative();
+            webView.onResume();
+            webView.resumeTimers();
             webView.setVisibility(View.VISIBLE);
             webView.loadUrl(START_URL);
             return;
@@ -209,6 +211,9 @@ public class MainActivity extends Activity {
         webView.loadUrl("about:blank");
         webView.clearHistory();
         webView.setVisibility(View.GONE);
+        // the hidden WebView would keep asking for frames (and timers) while the game runs natively
+        webView.onPause();
+        webView.pauseTimers();
         final NativeRuntime rt = new NativeRuntime(this, SiteSync.siteDir(this).getPath(), this::onRuntimeNavigate);
         runtime = rt;
         root.addView(rt.view, 1, new FrameLayout.LayoutParams(
@@ -245,6 +250,8 @@ public class MainActivity extends Activity {
             // the manual (or another stored page) opens in the WebView, leaving the game
             stopNative();
             manualInWebView = true;
+            webView.onResume();
+            webView.resumeTimers();
             webView.setVisibility(View.VISIBLE);
             webView.loadUrl(url);
             return;
@@ -487,7 +494,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView != null) {
+        if (webView != null && runtime == null) {
             webView.onResume();
             webView.resumeTimers();
         }

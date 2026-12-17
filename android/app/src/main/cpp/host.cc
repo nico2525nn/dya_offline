@@ -190,9 +190,35 @@ static void H_eval(const v8::FunctionCallbackInfo<v8::Value>& a) {
   a.GetReturnValue().Set(runScript(str(iso, a[0]), str(iso, a[1])));
 }
 
+// Method IDs of Host's static callbacks, looked up once (name and sig are literals)
+static std::map<const char*, jmethodID> gMethods;
+static jmethodID hostMethod(JNIEnv* e, const char* name, const char* sig) {
+  auto it = gMethods.find(name);
+  if (it != gMethods.end()) return it->second;
+  jmethodID m = e->GetStaticMethodID(gRt->host, name, sig);
+  gMethods[name] = m;
+  return m;
+}
+
+// Counters for measurements (read and reset by __host.stats())
+static struct { double frames = 0, composites = 0, frameMs = 0, compositeMs = 0, swapMs = 0; } gStats;
+
+static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  auto ctx = iso->GetCurrentContext();
+  auto o = v8::Object::New(iso);
+  o->Set(ctx, v8str(iso, "frames"), v8::Number::New(iso, gStats.frames)).Check();
+  o->Set(ctx, v8str(iso, "composites"), v8::Number::New(iso, gStats.composites)).Check();
+  o->Set(ctx, v8str(iso, "frameMs"), v8::Number::New(iso, gStats.frameMs)).Check();
+  o->Set(ctx, v8str(iso, "compositeMs"), v8::Number::New(iso, gStats.compositeMs)).Check();
+  o->Set(ctx, v8str(iso, "swapMs"), v8::Number::New(iso, gStats.swapMs)).Check();
+  if (a.Length() > 0 && a[0]->BooleanValue(iso)) gStats = {};
+  a.GetReturnValue().Set(o);
+}
+
 static void callStaticV(const char* name, const char* sig, ...) {
   JNIEnv* e = env();
-  jmethodID m = e->GetStaticMethodID(gRt->host, name, sig);
+  jmethodID m = hostMethod(e, name, sig);
   va_list ap;
   va_start(ap, sig);
   e->CallStaticVoidMethodV(gRt->host, m, ap);
@@ -290,7 +316,7 @@ static void H_dialog(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
   jstring msg = jstr(e, str(iso, a[1])), def = jstr(e, a[2]->IsNullOrUndefined() ? "" : str(iso, a[2]));
-  jmethodID m = e->GetStaticMethodID(gRt->host, "dialog", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+  jmethodID m = hostMethod(e, "dialog", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
   jstring r = (jstring)e->CallStaticObjectMethod(gRt->host, m, (jint)num(iso->GetCurrentContext(), a[0]), msg, def);
   if (e->ExceptionCheck()) { e->ExceptionDescribe(); e->ExceptionClear(); }
   if (r) a.GetReturnValue().Set(v8str(iso, fromJ(e, r).c_str())); else a.GetReturnValue().SetNull();
@@ -354,6 +380,7 @@ static void H_setLayers(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto ctx = a.GetIsolate()->GetCurrentContext();
   if (!a[0]->IsArray()) return;
   auto arr = a[0].As<v8::Array>();
+  for (auto& l : gRt->layers) { Canvas* c = canvasById(l.canvas); if (c) c->inLayers = false; }
   gRt->layers.clear();
   for (uint32_t i = 0; i + 4 < arr->Length(); i += 5) {
     Layer l;
@@ -363,6 +390,8 @@ static void H_setLayers(const v8::FunctionCallbackInfo<v8::Value>& a) {
     l.w = (float)num(ctx, arr->Get(ctx, i + 3).ToLocalChecked());
     l.h = (float)num(ctx, arr->Get(ctx, i + 4).ToLocalChecked());
     gRt->layers.push_back(l);
+    Canvas* c = canvasById(l.canvas);
+    if (c) c->inLayers = true;
   }
   gRt->layersChanged = true;
   gRt->dirty = true;
@@ -430,10 +459,13 @@ static void composite() {
   int sw, sh;
   gfxSurfaceSize(&sw, &sh);
   if (!sw) return;
+  double t0 = monoMs();
+  c2dFlush();
   for (auto& l : gRt->layers) {
     Canvas* c = canvasById(l.canvas);
     if (c && c->kind == CanvasKind::C2D) canvasResolve(c);
   }
+  webglRestoreState();
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glViewport(0, 0, sw, sh);
   glDisable(GL_SCISSOR_TEST);
@@ -457,7 +489,12 @@ static void composite() {
     c->changed = false;
   }
   webglRestoreState();
+  double t1 = monoMs();
   gfxSwap();
+  double t2 = monoMs();
+  gStats.composites++;
+  gStats.compositeMs += t2 - t0;
+  gStats.swapMs += t2 - t1;
   gRt->dirty = false;
   gRt->layersChanged = false;
 }
@@ -539,6 +576,7 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
   setFn(iso, host, "utf8Decode", H_utf8Decode);
   setFn(iso, host, "utf8Encode", H_utf8Encode);
   setFn(iso, host, "randomBytes", H_randomBytes);
+  setFn(iso, host, "stats", H_stats);
   setFn(iso, host, "decodeAudio", H_decodeAudio);
   setFn(iso, host, "webglSetAlpha", H_webglSetAlpha);
   installWebGL(iso, host);
@@ -558,6 +596,7 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
 
 // Loads the page: runs the scripts of m.html in order, then fires load.
 JNIEXPORT void JNICALL RTFN(nStart)(JNIEnv* e, jclass) {
+  if (!gRt) return;
   v8::HandleScope hs(gRt->iso);
   callRt("start", 0, nullptr);
   afterTask();
@@ -565,6 +604,7 @@ JNIEXPORT void JNICALL RTFN(nStart)(JNIEnv* e, jclass) {
 }
 
 JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
+  if (!gRt) return;
   ANativeWindow* win = surface ? ANativeWindow_fromSurface(e, surface) : nullptr;
   gfxSetWindow(win);
   if (win) ANativeWindow_release(win);
@@ -578,17 +618,22 @@ JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
 
 // One Choreographer frame: runs requestAnimationFrame callbacks; returns true if more are pending.
 JNIEXPORT jboolean JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
+  if (!gRt) return JNI_FALSE;
   v8::HandleScope hs(gRt->iso);
   // Choreographer frame time (CLOCK_MONOTONIC ms) in performance.now() terms
+  double t0 = monoMs();
   v8::Local<v8::Value> a[] = {v8::Number::New(gRt->iso, ts - gRt->t0)};
   auto r = callRt("frame", 1, a);
   afterTask();
   if (gRt->dirty) composite();
+  gStats.frames++;
+  gStats.frameMs += monoMs() - t0;
   return !r.IsEmpty() && r->BooleanValue(gRt->iso);
 }
 
 // Timers: returns the delay to the next timer in ms (or -1).
 JNIEXPORT jdouble JNICALL RTFN(nTimers)(JNIEnv* e, jclass) {
+  if (!gRt) return -1;
   v8::HandleScope hs(gRt->iso);
   auto r = callRt("timers", 0, nullptr);
   afterTask();
@@ -598,6 +643,7 @@ JNIEXPORT jdouble JNICALL RTFN(nTimers)(JNIEnv* e, jclass) {
 
 // Touch: type 0 start, 1 move, 2 end, 3 cancel; arrays of all pointers (CSS px) and the changed one.
 JNIEXPORT void JNICALL RTFN(nTouch)(JNIEnv* e, jclass, jint type, jintArray ids, jfloatArray xs, jfloatArray ys, jint changed) {
+  if (!gRt) return;
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
   auto ctx = iso->GetCurrentContext();
@@ -620,6 +666,7 @@ JNIEXPORT void JNICALL RTFN(nTouch)(JNIEnv* e, jclass, jint type, jintArray ids,
 }
 
 JNIEXPORT void JNICALL RTFN(nFileDone)(JNIEnv* e, jclass, jint id, jint status, jstring headers, jbyteArray body) {
+  if (!gRt) return;
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
   v8::Local<v8::Value> b = v8::Null(iso);
@@ -637,6 +684,7 @@ JNIEXPORT void JNICALL RTFN(nFileDone)(JNIEnv* e, jclass, jint id, jint status, 
 }
 
 JNIEXPORT void JNICALL RTFN(nImageDone)(JNIEnv* e, jclass, jint id, jobject bitmap) {
+  if (!gRt) return;
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
   bool ok = false;
@@ -663,6 +711,7 @@ JNIEXPORT void JNICALL RTFN(nImageDone)(JNIEnv* e, jclass, jint id, jobject bitm
 }
 
 JNIEXPORT void JNICALL RTFN(nWsEvent)(JNIEnv* e, jclass, jint id, jint type, jstring data) {
+  if (!gRt) return;
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
   std::string d = fromJ(e, data);
@@ -675,6 +724,7 @@ JNIEXPORT void JNICALL RTFN(nWsEvent)(JNIEnv* e, jclass, jint id, jint type, jst
 
 // Calls __rt[name](args) with simple string payload (lifecycle, back key, audio decode results...)
 JNIEXPORT void JNICALL RTFN(nEvent)(JNIEnv* e, jclass, jstring name, jstring payload) {
+  if (!gRt) return;
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
   std::string n = fromJ(e, name), p = fromJ(e, payload);
@@ -707,12 +757,14 @@ JNIEXPORT void JNICALL RTFN(nDestroy)(JNIEnv* e, jclass) {
   delete gRt->allocator;
   gfxDestroy();
   e->DeleteGlobalRef(gRt->host);
+  gMethods.clear();
   delete gRt;
   gRt = nullptr;
 }
 
 // Debug channel: evaluates code and returns the result as a string (debuggable builds only).
 JNIEXPORT jstring JNICALL RTFN(nEval)(JNIEnv* e, jclass, jstring code) {
+  if (!gRt) return e->NewStringUTF("ERR no runtime");
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
   auto ctx = iso->GetCurrentContext();
