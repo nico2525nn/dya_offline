@@ -68,10 +68,20 @@ online lobby). Only the members below were touched.
 - **dya-js** (Java HandlerThread, Looper): V8, the prelude, all WebGL/Canvas2D GL calls (its own
   EGL context on a pbuffer), timers, input. Choreographer on this thread runs
   requestAnimationFrame callbacks with the vsync time.
-- **dya-compositor** (C++ thread, a second EGL context in the same share group): draws the
-  presented canvas textures onto the SurfaceView and swaps. The JS thread hands over a frame
-  (textures + a GL fence); a newer frame replaces one not yet drawn. WebGL drawing buffers
-  rotate (up to three) like `preserveDrawingBuffer: false`; a 2D canvas is copied when it changed.
+- Composition depends on the GPU (chosen from `GL_RENDERER` at start):
+  - **Real GPUs (inline)**: the JS thread draws the canvases onto the SurfaceView itself and
+    swaps, right after the frame's callbacks. Swapping costs about 1 ms there, so a second thread
+    would only add work: no second context, no copies, no fences. 2D canvases are drawn from
+    their own textures; the WebGL drawing buffer still alternates between two buffers like
+    `preserveDrawingBuffer: false`.
+  - **Emulator / SwiftShader (dya-compositor thread)**: a second EGL context in the same share
+    group draws the presented canvas textures and swaps, because there a swap waits for the host
+    renderer. The JS thread hands over a frame (textures + a GL fence); a newer frame replaces
+    one not yet drawn. WebGL drawing buffers rotate (up to three); a 2D canvas is copied when it
+    changed.
+  - Either way, a WebGL buffer that becomes the drawing buffer after presentation is cleared
+    lazily, at its next use; three.js's full `clear()` at the start of a frame replaces that
+    clear, so there is no extra render pass.
 - Composites happen only when a visible canvas was drawn (WebGL draw/clear on the default
   framebuffer, any 2D drawing).
 - ADPF hint session (API 31+) for both threads with the display's frame time as target.
