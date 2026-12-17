@@ -40,6 +40,11 @@ public final class Boot {
 
     /** The boot JSON for the prelude. widthPx/heightPx: the view size in device pixels. */
     public static String build(Context ctx, int widthPx, int heightPx, boolean online, boolean debug) {
+        return build(ctx, widthPx, heightPx, online, debug, null);
+    }
+
+    /** url: the m.html URL to open (with its query and fragment); null for the plain page. */
+    public static String build(Context ctx, int widthPx, int heightPx, boolean online, boolean debug, String url) {
         float density = ctx.getResources().getDisplayMetrics().density;
         userAgent = WebSettings.getDefaultUserAgent(ctx);
         cookieFile = new File(ctx.getFilesDir(), "rt_cookies.json");
@@ -53,6 +58,7 @@ public final class Boot {
             o.put("language", Locale.getDefault().toLanguageTag());
             o.put("online", online);
             o.put("debug", debug);
+            if (url != null) o.put("url", url);
             o.put("cpus", Runtime.getRuntime().availableProcessors());
             o.put("platform", Build.SUPPORTED_ABIS.length > 0 && Build.SUPPORTED_ABIS[0].startsWith("x86") ? "Linux x86_64" : "Linux armv8l");
             o.put("cookies", loadCookies().toString());

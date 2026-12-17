@@ -208,7 +208,10 @@ public class MainActivity extends Activity {
         startNative();
     }
 
-    private void startNative() {
+    private void startNative() { startNative(null); }
+
+    /** url: the m.html URL to open (keeps its ?query and #fragment); null for the plain page. */
+    private void startNative(String url) {
         stopNative();
         manualInWebView = false;
         webView.loadUrl("about:blank");
@@ -230,7 +233,7 @@ public class MainActivity extends Activity {
                 if (r - l <= 0 || b - t <= 0) return;
                 v.removeOnLayoutChangeListener(this);
                 if (runtime != rt) return;
-                rt.start(Boot.build(MainActivity.this, r - l, b - t, isOnline(), debuggable));
+                rt.start(Boot.build(MainActivity.this, r - l, b - t, isOnline(), debuggable, url));
             }
         });
     }
@@ -260,7 +263,7 @@ public class MainActivity extends Activity {
         Uri uri = Uri.parse(url);
         String[] route = localRoute(uri);
         if (route != null && "game".equals(route[0]) && "m.html".equals(route[1])) {
-            startNative();   // reload
+            startNative(url);   // (re)load, with the URL's query and fragment
             return;
         }
         if (route != null && !isPdf(uri)) {

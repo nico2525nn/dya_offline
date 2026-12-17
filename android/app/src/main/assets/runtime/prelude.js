@@ -7,7 +7,9 @@
 var H = __host;
 var G = globalThis;
 var BOOT = JSON.parse(__boot);
-var BASE = 'https://dya.jp/d11/m.html';
+// the page's URL: m.html, with the query and fragment it was opened with
+var BASE = typeof BOOT.url === 'string' && /^https:\/\/dya\.jp\/d11\/m\.html(?:[?#].*)?$/.test(BOOT.url) ? BOOT.url : 'https://dya.jp/d11/m.html';
+function noHash(u) { return u.replace(/#.*$/, ''); }
 var DPR = BOOT.dpr;
 var VW = BOOT.width, VH = BOOT.height;        // viewport in CSS px
 
@@ -663,9 +665,9 @@ function resolveURL(u) {
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u)) return u;
   if (u.indexOf('//') === 0) return 'https:' + u;
   if (u.charAt(0) === '/') return 'https://dya.jp' + u;
-  if (u.charAt(0) === '?') return BASE + u;
-  if (u.charAt(0) === '#' || u === '') return BASE + u;
-  var base = BASE.replace(/[^\/]*$/, '');
+  if (u.charAt(0) === '?') return BASE.replace(/[?#].*$/, '') + u;
+  if (u.charAt(0) === '#' || u === '') return noHash(BASE) + u;
+  var base = BASE.replace(/[?#].*$/, '').replace(/[^\/]*$/, '');
   var path = (base + u).replace(/^https:\/\/dya\.jp/, '');
   var parts = [];
   path.split('/').forEach(function (p, i) { if (p === '..') parts.pop(); else if (p !== '.' && (p !== '' || i === 0)) parts.push(p); });
@@ -682,6 +684,15 @@ function localPath(abs) {
 function navigate(url) {
   var abs = resolveURL(url);
   if (/^javascript:/i.test(abs)) { try { indirectEval(decodeURIComponent(abs.slice(11))); } catch (e) { reportError(e); } return; }
+  // a different fragment of this page is a navigation within the document (no reload)
+  if (abs.indexOf('#') >= 0 && noHash(abs) === noHash(BASE)) {
+    if (abs !== BASE) {
+      var old = BASE;
+      BASE = abs;
+      setTimeout(function () { var ev = new Event('hashchange'); ev.oldURL = old; ev.newURL = abs; G.dispatchEvent(ev); }, 0);
+    }
+    return;
+  }
   H.navigate(abs);
 }
 function URLParts(href) {
@@ -735,13 +746,23 @@ function resolveAgainst(u, base) {
 
 var loc = {};
 (function () {
-  var p = URLParts(BASE);
-  var ro = { protocol: p.protocol, host: p.hostname, hostname: p.hostname, port: '', pathname: p.pathname, search: '', hash: '', origin: 'https://dya.jp' };
-  for (var k in ro) (function (k) { Object.defineProperty(loc, k, { get: function () { return ro[k]; }, set: function (v) { if (k === 'hash') return; navigate(k === 'pathname' ? v : BASE); }, enumerable: true }); })(k);
+  var keys = ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'];
+  function part(k) {
+    var p = URLParts(BASE);
+    return k === 'host' ? p.hostname : k === 'port' ? '' : k === 'origin' ? 'https://dya.jp' : p[k];
+  }
+  function setPart(k, v) {
+    v = String(v);
+    if (k === 'hash') navigate('#' + v.replace(/^#/, ''));
+    else if (k === 'search') navigate('?' + v.replace(/^\?/, ''));
+    else if (k === 'pathname') navigate(v);
+    else navigate(BASE);
+  }
+  keys.forEach(function (k) { Object.defineProperty(loc, k, { get: function () { return part(k); }, set: function (v) { setPart(k, v); }, enumerable: true }); });
   Object.defineProperty(loc, 'href', { get: function () { return BASE; }, set: function (v) { navigate(String(v)); }, enumerable: true });
   loc.assign = function (u) { navigate(String(u)); };
   loc.replace = function (u) { navigate(String(u)); };
-  loc.reload = function () { navigate(BASE); };
+  loc.reload = function () { H.navigate(BASE); };
   loc.toString = function () { return BASE; };
 })();
 Object.defineProperty(G, 'location', { get: function () { return loc; }, set: function (v) { navigate(String(v)); } });
