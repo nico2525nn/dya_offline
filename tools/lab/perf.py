@@ -18,7 +18,7 @@ for mode in modes:
     if mode == 'prof': js('__host.profStart(); "ok"')
     def threads():
         pid = adb('shell', 'pidof', 'jp.dya.offline').split()[0]
-        out = adb('shell', f'for t in /proc/{pid}/task/*; do echo "$(cat $t/comm)|$(cut -d\  -f14,15 $t/stat)"; done')
+        out = adb('shell', 'for t in /proc/%s/task/*; do echo "$(cat $t/comm)|$(sed "s/.*) //" $t/stat | cut -d" " -f12,13)"; done' % pid)
         d = {}
         for l in out.splitlines():
             if '|' not in l: continue
