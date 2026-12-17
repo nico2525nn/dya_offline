@@ -8,6 +8,14 @@
 #include <android/native_window.h>
 #include <jni.h>
 #include <v8.h>
+#include <v8-version.h>
+
+// ScriptOrigin lost its Isolate argument in V8 12.
+#if V8_MAJOR_VERSION >= 12
+#define DYA_SCRIPT_ORIGIN(iso, name) v8::ScriptOrigin(name)
+#else
+#define DYA_SCRIPT_ORIGIN(iso, name) v8::ScriptOrigin(iso, name)
+#endif
 
 #include <atomic>
 #include <map>

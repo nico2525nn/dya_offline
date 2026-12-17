@@ -75,8 +75,35 @@ CMAKE="${CMAKE:-$(ls -d "$SDK"/cmake/*/bin/cmake 2>/dev/null | sort -V | tail -1
 NINJA="${NINJA:-$(dirname "$CMAKE")/ninja}"
 [ -x "$NINJA" ] || NINJA="$(command -v ninja || true)"
 [ -x "$NINJA" ] || { echo "Ninja not found (it comes with the SDK's cmake; or set NINJA)" >&2; exit 1; }
-tools/fetch_v8.sh
-V8_DIR="$ROOT/build/third_party/v8"
+# V8: the one built from source by tools/build_v8.sh when its dist exists (DYA_V8=source requires
+# it), else the older prebuilt from tools/fetch_v8.sh (DYA_V8=prebuilt forces that one).
+V8_DIST="${DYA_V8_HOME:-$HOME/.cache/dya-v8}/dist"
+V8_MODE="${DYA_V8:-auto}"
+if [ "$V8_MODE" = auto ]; then [ -f "$V8_DIST/SHA256SUMS" ] && V8_MODE=source || V8_MODE=prebuilt; fi
+if [ "$V8_MODE" = source ]; then
+  [ -f "$V8_DIST/SHA256SUMS" ] || { echo "no V8 build in $V8_DIST: run tools/build_v8.sh" >&2; exit 1; }
+  (cd "$V8_DIST" && sha256sum -c --quiet SHA256SUMS) || { echo "V8 dist does not match its SHA256SUMS" >&2; exit 1; }
+  if ! diff -q <(sort "$V8_DIST/SHA256SUMS") <(grep -v '^#' "$ROOT/tools/v8.sha256" | sort) >/dev/null 2>&1; then
+    echo "   note: V8 libraries differ from tools/v8.sha256 (a rebuild with another toolchain?)"
+  fi
+  V8_DIR="$V8_DIST"
+  echo "   V8 $(cut -d' ' -f1 "$V8_DIST/VERSION") (built from source)"
+  # V8 was compiled against the libc++ of Chromium's NDK: use an NDK with the same libc++ (or
+  # newer), so the libc++_shared.so packaged has everything V8 needs.
+  if [ -z "${ANDROID_NDK_ROOT:-}" ]; then
+    NDK="$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1)"
+    NDK_HOST="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/ 2>/dev/null | head -1)"; NDK_HOST="${NDK_HOST%/}"
+    STRIP="$NDK_HOST/bin/llvm-strip"
+  fi
+  need=$(grep -m1 'define _LIBCPP_VERSION' "$V8_DIST/LIBCPP_VERSION" 2>/dev/null | tr -dc 0-9)
+  have=$(grep -m1 'define _LIBCPP_VERSION' "$NDK_HOST/sysroot/usr/include/c++/v1/__config" | tr -dc 0-9)
+  if [ -n "$need" ] && [ "$have" -lt "$need" ]; then echo "NDK $NDK has libc++ $have; V8 needs $need or newer" >&2; exit 1; fi
+  echo "   NDK $(basename "$NDK") (libc++ $have)"
+else
+  tools/fetch_v8.sh
+  V8_DIR="$ROOT/build/third_party/v8"
+  echo "   V8 prebuilt $(cat "$V8_DIR/.version")"
+fi
 mkdir -p "$OUT/native/lib" "$OUT/native/assets/v8"
 for ABI in arm64-v8a x86_64; do
   case "$ABI" in arm64-v8a) TRIPLE=aarch64-linux-android ;; x86_64) TRIPLE=x86_64-linux-android ;; esac
@@ -84,13 +111,16 @@ for ABI in arm64-v8a x86_64; do
   "$CMAKE" -Wno-deprecated -S "$APP/cpp" -B "$BDIR" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DCMAKE_MAKE_PROGRAM="$NINJA" \
     -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_shared \
-    -DCMAKE_BUILD_TYPE=Release -DV8_DIR="$V8_DIR" >/dev/null
+    -DCMAKE_BUILD_TYPE=Release -DV8_DIR="$V8_DIR" -DV8_MONOLITH=$([ "$V8_MODE" = source ] && echo ON || echo OFF) >/dev/null
   "$CMAKE" --build "$BDIR" >/dev/null
   mkdir -p "$OUT/native/lib/$ABI" "$OUT/native/assets/v8/$ABI"
-  cp "$BDIR/libdyart.so" "$V8_DIR/lib/$ABI/libv8android.so" \
-     "$NDK_HOST/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$OUT/native/lib/$ABI/"
+  rm -f "$OUT/native/lib/$ABI/"*.so
+  cp "$BDIR/libdyart.so" "$NDK_HOST/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$OUT/native/lib/$ABI/"
   "$STRIP" --strip-unneeded "$OUT/native/lib/$ABI/libdyart.so"
-  cp "$V8_DIR/snapshot/$ABI/snapshot_blob.bin" "$OUT/native/assets/v8/$ABI/"
+  if [ "$V8_MODE" = prebuilt ]; then
+    cp "$V8_DIR/lib/$ABI/libv8android.so" "$OUT/native/lib/$ABI/"
+    cp "$V8_DIR/snapshot/$ABI/snapshot_blob.bin" "$OUT/native/assets/v8/$ABI/"
+  fi
 done
 
 echo "== java"

@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds the V8 used by the native runtime from source (nothing of V8 is committed).
+#
+#   tools/build_v8.sh [sync|gen|build|dist|clean|all]   (default: all)
+#
+# Checkout and build output live outside the repo, in $DYA_V8_HOME (default ~/.cache/dya-v8):
+#   depot_tools/   Chromium's tools (gclient, gn, ninja)
+#   v8/            V8 at $V8_REV with its DEPS for Android (shallow)
+#   v8/out/<abi>/  GN build directories
+#   dist/          what the app build uses: include/ and <abi>/libv8_monolith.a + SHA256SUMS
+#
+# The result is a monolithic static library per ABI (arm64-v8a, x86_64): release, JIT on
+# (Ignition, Sparkplug, Maglev, TurboFan) and pointer compression as in Chrome (no sandbox: it
+# requires Chromium's own hardened libc++), snapshot built in, no ICU (the game uses no Intl), no
+# WebAssembly. It is built against the
+# NDK's libc++ (std::__ndk1) so it links with the app's other C++ code and libc++_shared.so.
+# A full sync + both ABIs needs about 25 GB of disk and an hour or more.
+set -euo pipefail
+
+V8_VERSION="16.0.141.28"                                   # branch-heads/16.0 (Chrome 160 stable)
+V8_REV="450c1cf7be672b7f0dbdaf8a373cf5c7f2946244"
+HOME_DIR="${DYA_V8_HOME:-$HOME/.cache/dya-v8}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ABIS=(${DYA_V8_ABIS:-arm64-v8a x86_64})
+MIN_FREE_GB="${DYA_V8_MIN_FREE_GB:-15}"
+
+export PATH="$HOME_DIR/depot_tools:$PATH"
+export DEPOT_TOOLS_UPDATE=0
+export DEPOT_TOOLS_METRICS=0
+
+free_gb() { df -BG --output=avail "$HOME_DIR" | tail -1 | tr -dc 0-9; }
+check_disk() {
+  local f; f=$(free_gb)
+  if [ "$f" -lt "$MIN_FREE_GB" ]; then echo "!! only ${f} GB free (minimum $MIN_FREE_GB): stopping" >&2; exit 3; fi
+  echo "   (${f} GB free)"
+}
+
+cpu_of() { case "$1" in arm64-v8a) echo arm64 ;; x86_64) echo x64 ;; *) echo "unknown ABI $1" >&2; exit 2 ;; esac; }
+
+do_sync() {
+  echo "== sync V8 $V8_VERSION ($V8_REV)"
+  mkdir -p "$HOME_DIR"; cd "$HOME_DIR"
+  [ -d depot_tools ] || git clone -q --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
+  check_disk
+  cat > .gclient <<EOF
+solutions = [{
+  "name": "v8",
+  "url": "https://chromium.googlesource.com/v8/v8.git@$V8_REV",
+  "deps_file": "DEPS",
+  "managed": False,
+  "custom_deps": {},
+  "custom_vars": {"checkout_instrumented_libraries": False, "download_remoteexec_cfg": False},
+}]
+target_os = ["android"]
+target_os_only = True
+EOF
+  gclient sync --no-history --shallow --nohooks -r "v8@$V8_REV" -j 8
+  check_disk
+  gclient runhooks
+  # host tools (mksnapshot, torque, Rust proc macros) build against Chromium's Linux sysroot
+  (cd v8 && python3 build/linux/sysroot_scripts/install-sysroot.py --arch=amd64)
+  check_disk
+}
+
+gn_args() {
+  local cpu=$1
+  cat <<EOF
+target_os = "android"
+target_cpu = "$cpu"
+is_debug = false
+is_component_build = false
+symbol_level = 0
+treat_warnings_as_errors = false
+use_custom_libcxx = false
+v8_monolithic = true
+v8_use_external_startup_data = false
+v8_enable_i18n_support = false
+v8_enable_webassembly = false
+v8_enable_pointer_compression = true
+v8_enable_sandbox = false   # needs Chromium's hardened libc++; the NDK libc++ is used here
+v8_enable_sparkplug = true
+v8_enable_maglev = true
+v8_enable_turbofan = true
+v8_enable_lite_mode = false
+v8_enable_backtrace = false
+v8_enable_disassembler = false
+v8_enable_object_print = false
+v8_enable_verify_heap = false
+v8_enable_test_features = false
+android_ndk_api_level = 26
+default_min_sdk_version = 26
+EOF
+}
+
+do_gen() {
+  cd "$HOME_DIR/v8"
+  for abi in "${ABIS[@]}"; do
+    local cpu; cpu=$(cpu_of "$abi")
+    echo "== gn gen out/$abi"
+    mkdir -p "out/$abi"
+    gn_args "$cpu" > "out/$abi/args.gn"
+    buildtools/linux64/gn gen "out/$abi"
+  done
+}
+
+do_build() {
+  cd "$HOME_DIR/v8"
+  for abi in "${ABIS[@]}"; do
+    echo "== ninja out/$abi v8_monolith"
+    check_disk
+    third_party/ninja/ninja -C "out/$abi" v8_monolith
+    check_disk
+  done
+}
+
+do_dist() {
+  local dist="$HOME_DIR/dist"
+  echo "== dist -> $dist"
+  rm -rf "$dist"; mkdir -p "$dist"
+  cp -r "$HOME_DIR/v8/include" "$dist/include"
+  echo "$V8_VERSION $V8_REV" > "$dist/VERSION"
+  grep -m1 'define _LIBCPP_VERSION' "$HOME_DIR/v8/third_party/android_toolchain/ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/c++/v1/__config" > "$dist/LIBCPP_VERSION"
+  for abi in "${ABIS[@]}"; do
+    mkdir -p "$dist/$abi"
+    cp "$HOME_DIR/v8/out/$abi/obj/libv8_monolith.a" "$dist/$abi/"
+    cp "$HOME_DIR/v8/out/$abi/args.gn" "$dist/$abi/"
+    # GN defines the embedder must use too (pointer compression, sandbox, ...)
+    sed -n 's/.*"\(V8_[A-Z0-9_]*\)".*/\1/p' "$HOME_DIR/v8/out/$abi/gen/include/v8-gn.h" 2>/dev/null > "$dist/$abi/defines.txt" || true
+    cp "$HOME_DIR/v8/out/$abi/gen/include/v8-gn.h" "$dist/$abi/" 2>/dev/null || true
+  done
+  (cd "$dist" && sha256sum */libv8_monolith.a > SHA256SUMS)
+  cat "$dist/SHA256SUMS"
+}
+
+# Keeps dist/ and the checkout; removes the object files of the build directories.
+do_clean() {
+  cd "$HOME_DIR/v8"
+  for abi in "${ABIS[@]}"; do [ -d "out/$abi" ] && find "out/$abi" -name '*.o' -delete; done
+  check_disk
+}
+
+case "${1:-all}" in
+  sync) do_sync ;;
+  gen) do_gen ;;
+  build) do_build ;;
+  dist) do_dist ;;
+  clean) do_clean ;;
+  all) do_sync; do_gen; do_build; do_dist ;;
+  *) echo "usage: $0 [sync|gen|build|dist|clean|all]" >&2; exit 2 ;;
+esac

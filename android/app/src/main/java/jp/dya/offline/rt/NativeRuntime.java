@@ -61,7 +61,8 @@ public final class NativeRuntime {
         if (!loaded) {
             try {
                 System.loadLibrary("c++_shared");
-                System.loadLibrary("v8android");
+                // V8 is linked into libdyart when built from source; the prebuilt is a library of its own
+                try { System.loadLibrary("v8android"); } catch (UnsatisfiedLinkError absent) { }
                 System.loadLibrary("dyart");
                 loaded = true;
             } catch (UnsatisfiedLinkError e) {

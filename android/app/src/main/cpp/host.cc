@@ -145,7 +145,7 @@ static bool runScript(const std::string& src, const std::string& name) {
   v8::HandleScope hs(iso);
   auto ctx = iso->GetCurrentContext();
   v8::TryCatch tc(iso);
-  v8::ScriptOrigin origin(iso, v8str(iso, name.c_str()));
+  v8::ScriptOrigin origin = DYA_SCRIPT_ORIGIN(iso, v8str(iso, name.c_str()));
   v8::Local<v8::String> s;
   if (!v8::String::NewFromUtf8(iso, src.data(), v8::NewStringType::kNormal, (int)src.size()).ToLocal(&s)) return false;
   v8::Local<v8::Script> script;
@@ -679,6 +679,7 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
   }
   AAssetManager* am = AAssetManager_fromJava(e, assets);
   if (!gPlatform) {
+#ifndef DYA_V8_BUILTIN_SNAPSHOT   // the prebuilt V8 reads its startup snapshot from the assets
 #if defined(__aarch64__)
     const char* snapPath = "v8/arm64-v8a/snapshot_blob.bin";
 #else
@@ -689,6 +690,7 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
     gSnapshot.data = snap.data();
     gSnapshot.raw_size = (int)snap.size();
     v8::V8::SetSnapshotDataBlob(&gSnapshot);
+#endif
     gPlatform = v8::platform::NewDefaultPlatform();
     v8::V8::InitializePlatform(gPlatform.get());
     v8::V8::Initialize();
@@ -941,7 +943,7 @@ JNIEXPORT jstring JNICALL RTFN(nEval)(JNIEnv* e, jclass, jstring code) {
   v8::Local<v8::Script> s;
   v8::Local<v8::Value> r;
   std::string out;
-  v8::ScriptOrigin origin(iso, v8str(iso, "debug-eval"));
+  v8::ScriptOrigin origin = DYA_SCRIPT_ORIGIN(iso, v8str(iso, "debug-eval"));
   if (!v8::Script::Compile(ctx, v8::String::NewFromUtf8(iso, src.data(), v8::NewStringType::kNormal, (int)src.size()).ToLocalChecked(), &origin).ToLocal(&s) ||
       !s->Run(ctx).ToLocal(&r)) {
     out = "ERR " + str(iso, tc.Exception());

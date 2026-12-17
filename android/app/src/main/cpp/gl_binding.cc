@@ -204,13 +204,13 @@ static GLuint unwrap(Local<Value> v) {
   if (!v->IsObject()) return 0;
   auto o = v.As<v8::Object>();
   if (o->InternalFieldCount() < 2) return 0;
-  return o->GetInternalField(0).As<v8::Uint32>()->Value();
+  return o->GetInternalField(0).As<v8::Value>().As<v8::Uint32>()->Value();
 }
 static GLint unwrapLoc(Local<Value> v) {
   if (!v->IsObject()) return -1;
   auto o = v.As<v8::Object>();
   if (o->InternalFieldCount() < 2) return -1;
-  return o->GetInternalField(0).As<v8::Int32>()->Value();
+  return o->GetInternalField(0).As<v8::Value>().As<v8::Int32>()->Value();
 }
 enum { K_BUFFER = 1, K_TEXTURE, K_PROGRAM, K_SHADER, K_FRAMEBUFFER, K_RENDERBUFFER, K_LOCATION };
 
