@@ -62,3 +62,36 @@ online lobby). Only the members below were touched.
   (BitmapFactory, the same Skia decoders as the WebView), MP3 decoding (MediaCodec), HTTPS and
   WebSocket over TLS, dialogs, share routing, lifecycle. (Java rather than Kotlin: the app is
   Java already and no Kotlin-only API is needed.)
+
+### Threads and frames
+
+- **dya-js** (Java HandlerThread, Looper): V8, the prelude, all WebGL/Canvas2D GL calls (its own
+  EGL context on a pbuffer), timers, input. Choreographer on this thread runs
+  requestAnimationFrame callbacks with the vsync time.
+- **dya-compositor** (C++ thread, a second EGL context in the same share group): draws the
+  presented canvas textures onto the SurfaceView and swaps. The JS thread hands over a frame
+  (textures + a GL fence); a newer frame replaces one not yet drawn. WebGL drawing buffers
+  rotate (up to three) like `preserveDrawingBuffer: false`; a 2D canvas is copied when it changed.
+- Composites happen only when a visible canvas was drawn (WebGL draw/clear on the default
+  framebuffer, any 2D drawing).
+- ADPF hint session (API 31+) for both threads with the display's frame time as target.
+
+### Canvas 2D details that follow Chrome
+
+- Quads (images, rectangles, text) are batched; paths use stencil-then-cover on 4x MSAA
+  (`EXT_multisampled_render_to_texture` on tilers, a resolve blit elsewhere).
+- Images: premultiplied like Skia ((c·a+127)/255); sampling clamped to the source rectangle.
+- Text: Android Paint at the exact (fractional) size, outlines filled as plain coverage, then
+  Skia's A8 gamma (exponent 1.4, contrast 0; fitted against the WebView) in the shader; x in
+  quarter pixels, baseline on whole pixels; measureText uses the exact run advance.
+- Font: for a lang="ja" page Blink uses the font drawing U+4E00 (Japanese) as the primary
+  sans-serif font when it can match it by family. Observed: Sony "UD Gothic" (single TTF) is used
+  on the Xperia; Roboto stays on the emulator (variable Noto CJK collection). The runtime does the
+  same (single, non-variable TTF → primary font with synthesized bold; otherwise Roboto).
+
+### Selecting the engine
+
+Exit dialog → 設定 → 実行エンジン (WebView default / native). For tests:
+`adb shell am start -n jp.dya.offline/.MainActivity --es engine native|webview` (persisted).
+Debuggable builds open a debug socket: `adb forward tcp:9334 localabstract:dyart_debug`, then one
+JSON string of JavaScript per line; the reply is one JSON string per line.
