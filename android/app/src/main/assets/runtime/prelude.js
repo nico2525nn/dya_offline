@@ -221,7 +221,7 @@ function jsName(k) { return k.trim().toLowerCase().replace(/-([a-z])/g, function
 function makeStyle(el) {
   var store = {};
   var api = {
-    setProperty: function (k, v) { store[jsName(k)] = String(v); markLayout(); },
+    setProperty: function (k, v) { k = jsName(k); v = String(v); if (store[k] === v) return; store[k] = v; markLayout(); },
     getPropertyValue: function (k) { return store[jsName(k)] || ''; },
     removeProperty: function (k) { delete store[jsName(k)]; markLayout(); }
   };
@@ -237,7 +237,9 @@ function makeStyle(el) {
     get: function (t, k) { if (k in t) return t[k]; return typeof k === 'string' ? (store[k] !== undefined ? store[k] : '') : undefined; },
     set: function (t, k, v) {
       if (k === 'cssText') { t.cssText = v; return true; }
-      store[k] = v === null || v === undefined ? '' : String(v);
+      v = v === null || v === undefined ? '' : String(v);
+      if (store[k] === v) return true;   // the same value: nothing to lay out again
+      store[k] = v;
       markLayout();
       return true;
     },
