@@ -99,6 +99,25 @@ online lobby). Only the members below were touched.
   on the Xperia; Roboto stays on the emulator (variable Noto CJK collection). The runtime does the
   same (single, non-variable TTF → primary font with synthesized bold; otherwise Roboto).
 
+### Security model and its limits
+
+- The game's JavaScript runs on V8 **inside the app's own process**, with the JIT on (the CPU
+  savings depend on it). A WebView runs page code in a separate, sandboxed renderer process and
+  its engine is updated with Chrome; the native runtime has neither. A V8 bug that page code can
+  exploit would run with the app's permissions (INTERNET, the cookies) and could get around the
+  network rules, which then are only as strong as the process.
+- The page code is the game's own files from dya.jp (stored and patched on the device), not
+  arbitrary sites, so an attack needs dya.jp (or the online servers' data) to be compromised.
+- The network rules are enforced in Java, not in JavaScript: `Host.http` and `WsClient` accept
+  only https/wss to db.dya.jp and sv2.splaxserver.net (redirects too), local files are read only
+  from the game directory (canonical paths), and everything else is refused. The page cannot
+  reach the host interface objects directly in release builds.
+- The bundled V8 is 10.0.139.9 (2022). It is not maintained any more; moving to a current V8
+  (built from source, `t3/v8-upgrade`) is the fix for that. `--jitless` would remove the JIT
+  attack surface but also most of the CPU savings, so it is not used.
+- The WebView engine remains available in the settings for anyone who prefers its process
+  isolation.
+
 ### Selecting the engine
 
 Exit dialog → 設定 → 実行エンジン (WebView default / native). For tests:
