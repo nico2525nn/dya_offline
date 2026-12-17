@@ -221,6 +221,7 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   o->Set(ctx, v8str(iso, "cpuMicro"), v8::Number::New(iso, gStats.cpuMicro)).Check();
   o->Set(ctx, v8str(iso, "cpuComposite"), v8::Number::New(iso, gStats.cpuComposite)).Check();
   o->Set(ctx, v8str(iso, "threadCpu"), v8::Number::New(iso, cpuMs())).Check();
+  o->Set(ctx, v8str(iso, "webglRestores"), v8::Number::New(iso, gWebglRestores)).Check();
   bool reset = a.Length() > 0 && a[0]->BooleanValue(iso);
   CompStats cs = compStats(reset);
   o->Set(ctx, v8str(iso, "compositorFrames"), v8::Number::New(iso, cs.frames)).Check();

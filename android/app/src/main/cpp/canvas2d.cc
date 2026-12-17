@@ -445,8 +445,10 @@ static const TextEntry* textEntry(const std::string& text, float px, bool bold, 
   return &gText.emplace(std::move(k), t).first->second;
 }
 
+static void clearStrCaches();
 void c2dReset() {   // the GL context is going away with all its objects
   gTpl.Reset();
+  clearStrCaches();
   gSolidProg = gSolidVao = gSolidVbo = 0;
   gQuadProg = gQuadVao = gQuadVbo = 0;
   gAtlas = 0;
@@ -836,8 +838,38 @@ static void get_lineWidth(const FunctionCallbackInfo<Value>& a) { a.GetReturnVal
 static void get_miterLimit(const FunctionCallbackInfo<Value>& a) { a.GetReturnValue().Set(C(a)->s.miterLimit); }
 static void get_imageSmoothingEnabled(const FunctionCallbackInfo<Value>& a) { a.GetReturnValue().Set(C(a)->s.smoothing); }
 
-static void set_fillStyle(const FunctionCallbackInfo<Value>& a) { if (a[0]->IsString()) parseColor(str(a.GetIsolate(), a[0]), &C(a)->s.fill); }
-static void set_strokeStyle(const FunctionCallbackInfo<Value>& a) { if (a[0]->IsString()) parseColor(str(a.GetIsolate(), a[0]), &C(a)->s.stroke); }
+// The game sets the same few colours and fonts thousands of times a second: parsed values are
+// kept for the last strings seen (compared as V8 strings, without converting them).
+template <typename T> struct StrCache {
+  struct E { v8::Global<v8::String> k; T v; bool ok; };
+  E e[16]; int next = 0;
+  bool find(v8::Isolate* iso, Local<Value> s, T* out, bool* ok) {
+    for (auto& x : e) if (!x.k.IsEmpty() && x.k.Get(iso)->StrictEquals(s)) { *out = x.v; *ok = x.ok; return true; }
+    return false;
+  }
+  void put(v8::Isolate* iso, Local<Value> s, const T& v, bool ok) {
+    E& x = e[next]; next = (next + 1) % 16;
+    x.k.Reset(iso, s.As<v8::String>()); x.v = v; x.ok = ok;
+  }
+  void clear() { for (auto& x : e) x.k.Reset(); }
+};
+static StrCache<Color> gColorCache;
+struct FontVal { std::string font; float px; bool bold; };
+static StrCache<FontVal> gFontCache;
+static void clearStrCaches() { gColorCache.clear(); gFontCache.clear(); }
+
+static void setColor(const FunctionCallbackInfo<Value>& a, Color* dst) {
+  if (!a[0]->IsString()) return;
+  auto iso = a.GetIsolate();
+  Color c; bool ok;
+  if (gColorCache.find(iso, a[0], &c, &ok)) { if (ok) *dst = c; return; }
+  c = *dst;
+  ok = parseColor(str(iso, a[0]), &c);
+  gColorCache.put(iso, a[0], c, ok);
+  if (ok) *dst = c;
+}
+static void set_fillStyle(const FunctionCallbackInfo<Value>& a) { setColor(a, &C(a)->s.fill); }
+static void set_strokeStyle(const FunctionCallbackInfo<Value>& a) { setColor(a, &C(a)->s.stroke); }
 static void set_globalAlpha(const FunctionCallbackInfo<Value>& a) { CTXN; float v = N(0); if (v >= 0 && v <= 1) C(a)->s.alpha = v; }
 static void set_lineWidth(const FunctionCallbackInfo<Value>& a) { CTXN; float v = N(0); if (v > 0 && std::isfinite(v)) C(a)->s.lineWidth = v; }
 static void set_miterLimit(const FunctionCallbackInfo<Value>& a) { CTXN; float v = N(0); if (v > 0) C(a)->s.miterLimit = v; }
@@ -848,7 +880,19 @@ static void set_globalCompositeOperation(const FunctionCallbackInfo<Value>& a) {
 }
 static void set_lineCap(const FunctionCallbackInfo<Value>& a) { std::string v = str(a.GetIsolate(), a[0]); if (v == "butt" || v == "round" || v == "square") C(a)->s.lineCap = v; }
 static void set_lineJoin(const FunctionCallbackInfo<Value>& a) { std::string v = str(a.GetIsolate(), a[0]); if (v == "miter" || v == "round" || v == "bevel") C(a)->s.lineJoin = v; }
-static void set_font(const FunctionCallbackInfo<Value>& a) { parseFont(C(a)->s, str(a.GetIsolate(), a[0])); }
+static void set_font(const FunctionCallbackInfo<Value>& a) {
+  auto iso = a.GetIsolate();
+  State& st = C(a)->s;
+  if (!a[0]->IsString()) { parseFont(st, str(iso, a[0])); return; }
+  FontVal f; bool ok;
+  if (gFontCache.find(iso, a[0], &f, &ok)) { if (ok) { st.font = f.font; st.fontPx = f.px; st.bold = f.bold; } return; }
+  State tmp = st;
+  tmp.fontPx = -1;
+  parseFont(tmp, str(iso, a[0]));
+  ok = tmp.fontPx > 0;
+  if (ok) { st.font = tmp.font; st.fontPx = tmp.fontPx; st.bold = tmp.bold; }
+  gFontCache.put(iso, a[0], {tmp.font, tmp.fontPx, tmp.bold}, ok);
+}
 static void set_textAlign(const FunctionCallbackInfo<Value>& a) { C(a)->s.textAlign = str(a.GetIsolate(), a[0]); }
 static void set_textBaseline(const FunctionCallbackInfo<Value>& a) { C(a)->s.textBaseline = str(a.GetIsolate(), a[0]); }
 static void set_letterSpacing(const FunctionCallbackInfo<Value>& a) {

@@ -77,7 +77,9 @@ void webglReset() {
   gObjTpl.Reset();
 }
 
+int gWebglRestores = 0;
 static void restore(WebGL* g) {
+  gWebglRestores++;
   applyFramebuffer(g);
   glBindVertexArray(0);
   glUseProgram(g->program);

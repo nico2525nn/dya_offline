@@ -62,6 +62,7 @@ Runtime* current();
 // find another owner (anything else that touches GL sets GL_OWNER_NONE via webglRestoreState).
 enum { GL_OWNER_NONE = 0, GL_OWNER_WEBGL = 1, GL_OWNER_C2D = 2 };
 extern int gGLOwner;
+extern int gWebglRestores;
 
 // gfx.cc
 bool gfxInitContext();                      // EGL context with a pbuffer surface
