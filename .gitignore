@@ -13,3 +13,6 @@ local.properties
 
 # Local-only notes (key locations etc.). Never publish.
 AGENTS.md
+
+# Python caches (tools/lab)
+__pycache__/

@@ -86,7 +86,12 @@ online lobby). Only the members below were touched.
     lazily, at its next use; three.js's full `clear()` at the start of a frame replaces that
     clear, so there is no extra render pass.
 - Composites happen only when a visible canvas was drawn (WebGL draw/clear on the default
-  framebuffer, any 2D drawing).
+  framebuffer, any 2D drawing), once per vsync, at the end of the frame.
+- Touch input goes from the UI thread to the JS thread through one queue in the order it came.
+  Moves that directly follow each other are merged and delivered once per frame, right before the
+  animation frame callbacks (like Chrome's rAF-aligned input); a touchstart, touchend or
+  touchcancel takes the moves before it along, so a move never overtakes the event before it
+  (tools/check_touch_queue.sh tests the queue on the JVM).
 - ADPF hint session (API 31+) for both threads with the display's frame time as target.
 
 ### Canvas 2D details that follow Chrome
@@ -157,3 +162,20 @@ Exit dialog → 設定 → 実行エンジン切替 (native is the default; WebV
 builds also take `adb shell am start -n jp.dya.offline/.MainActivity --es engine native|webview`.
 Debuggable builds open a debug socket: `adb forward tcp:9334 localabstract:dyart_debug`, then one
 JSON string of JavaScript per line; the reply is one JSON string per line.
+
+### Measuring
+
+`tools/lab/` drives a debuggable build through the debug socket in a repeatable way: the stored
+copy of m.html on the device gets a first script that seeds `Math.random` and holds animation
+frames until the game has loaded, then the clocks are replaced by a virtual 60 Hz clock and one
+game step runs per vsync, with touches at fixed steps. Two runs of the same build give the same
+pixels (WebGL and 2D canvas) and the same matrices, bit for bit, every 20 steps from the title
+through the menus into batting or fielding (`px.py`, compared with `pxcmp.py`), so a change can
+be checked for identical output. `perf.py` measures the same session: JS thread CPU per frame,
+CPU per thread, V8 profile self time by script and function, heap and GC, and WebGL/Canvas2D calls
+per frame. Nothing of it goes into the APK; outputs go to `build/lab`.
+
+On the emulator the GL numbers say little about a phone: gfxstream makes some calls round trips
+to the host (`glBufferData` waits for the host, which makes Canvas2D `stroke`/`fill` look like
+most of the JS thread's time). JavaScript self time and call counts carry over; GL driver,
+composition and swap costs must be measured on a device.

@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Measurement lab: a deterministic game session in the native runtime of a debuggable build.
+
+The stored copy of m.html on the device gets lab_early.js as its first script (seeded Math.random,
+no animation frames until the game has loaded); lab.js then replaces the clocks with a virtual one
+(60 Hz: 17, 17, 16 ms) and runs one game step per vsync, with touches at fixed steps. Two runs of the
+same build give the same pixels and matrices (see px.py). Nothing here goes into the APK.
+Used by px.py and perf.py; outputs go to $LAB_OUT (default build/lab)."""
+import json, socket, subprocess, sys, time, os
+D = os.environ.get('D', 'emulator-5554'); PORT = int(os.environ.get('PORT', '9334'))
+S = os.path.dirname(os.path.abspath(__file__))
+OUT = os.environ.get('LAB_OUT') or os.path.join(S, '..', '..', 'build', 'lab')
+os.makedirs(OUT, exist_ok=True)
+def adb(*a): return subprocess.run(['adb', '-s', D, *a], capture_output=True, text=True).stdout
+def js(code):
+    s = socket.create_connection(('127.0.0.1', PORT), timeout=90); s.sendall((json.dumps(code) + '\n').encode()); b = b''
+    while not b.endswith(b'\n'):
+        d = s.recv(1 << 20)
+        if not d: break
+        b += d
+    r = json.loads(b)[0]
+    if isinstance(r, str) and r.startswith('ERR'): raise RuntimeError(r)
+    return r
+def early():
+    """puts lab_early.js into the stored m.html (first script) unless it is there"""
+    adb('push', S + '/lab_early.js', '/data/local/tmp/lab_early.js')
+    sh = ("cd files/site/game && cp /data/local/tmp/lab_early.js lab_early.js && "
+          "(grep -q lab_early.js m.html || sed -i 's|<script src=\"images/three.min.js\">|<script src=\"lab_early.js\"></script><script src=\"images/three.min.js\">|' m.html) && grep -c lab_early.js m.html")
+    return adb('shell', 'run-as', 'jp.dya.offline', 'sh', '-c', '"' + sh.replace('"', '\\"') + '"').strip()
+def wait_title(early_ready):
+    for i in range(120):
+        time.sleep(1)
+        adb('forward', 'tcp:%d' % PORT, 'localabstract:dyart_debug')
+        try:
+            if js('typeof run_mode!=="undefined" && typeof renderer!=="undefined" && ' + ('(typeof __labEarly==="undefined" ? run_mode===1 : __labEarly.loaded)' if early_ready else 'run_mode===1') + ' ? "y" : "n"') == 'y': return True
+        except Exception: pass
+    return False
+def start(apk, extra=()):
+    if apk != '-':
+        r = adb('install', '-r', apk)
+        if 'Success' not in r: sys.exit('install failed ' + r)
+        # a first start installs the site files for this build's patches (a new patchVersion fetches them again)
+        adb('shell', 'am', 'force-stop', 'jp.dya.offline')
+        adb('shell', 'am', 'start', '-n', 'jp.dya.offline/.MainActivity', '--es', 'engine', 'native')
+        if not wait_title(False): sys.exit('first start: title not reached')
+    adb('shell', 'am', 'force-stop', 'jp.dya.offline')
+    if os.environ.get('EARLY', '1') == '1':
+        if early() != '1': sys.exit('could not add lab_early.js')
+    adb('logcat', '-c')
+    adb('shell', 'am', 'start', '-n', 'jp.dya.offline/.MainActivity', '--es', 'engine', 'native', *extra)
+    for i in range(60):
+        time.sleep(1)
+        adb('forward', 'tcp:%d' % PORT, 'localabstract:dyart_debug')
+        try:
+            if js('typeof run_mode!=="undefined" && typeof renderer!=="undefined" && (typeof __labEarly==="undefined" ? run_mode===1 : __labEarly.loaded) ? "y" : "n"') == 'y': break
+        except Exception: pass
+    else: sys.exit('title not reached')
+    time.sleep(3)   # images still decoding
+    return js(open(S + '/lab.js').read())
+def run(n):
+    js('__lab.run(%d)' % n)
+    while True:
+        time.sleep(0.5)
+        if js('__lab.left') == '0': return
+def stats(): return json.loads(js('JSON.stringify(__host.stats(true))'))
+def state(): return js('JSON.stringify({run_mode,cmr_st,inning_rv,inning_cnt,ca:all_pitch_cnt,score_l,score_r,my_tb,pixl_rt,ball_mode,n:__lab.n,errs:__rt.errors.length,glerr:__lab.gl.getError()})')
+TITLE=(540,1418); NEXT=(918,2290); SWAP=(540,791)
+def to_batting(defend=False):
+    """from the title to the first pitch, all at fixed frames"""
+    js('__lab.seed(777); __lab.tap(%d,%d,%d); "ok"' % (30, *TITLE)); run(200)
+    menu = state()
+    if defend: js('__lab.tap(__lab.n+10,%d,%d); "ok"' % SWAP); run(60)
+    js('__lab.tap(__lab.n+10,%d,%d); "ok"' % NEXT); run(200)
+    js('__lab.tap(__lab.n+10,%d,%d); "ok"' % NEXT); run(400)
+def shot(path):
+    open(path, 'wb').write(subprocess.run(['adb', '-s', D, 'exec-out', 'screencap', '-p'], capture_output=True).stdout)
