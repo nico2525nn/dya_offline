@@ -11,6 +11,12 @@ at build time. All licenses are compatible with GPL-3.0.
 | v8-android-buildscripts (the build of the V8 package above) | 11.1000.4 | BSD-2-Clause | https://github.com/Kudo/v8-android-buildscripts | (build scripts only) |
 | LLVM libc++ (`libc++_shared.so` from the Android NDK) | NDK 27.1.12297006 | Apache-2.0 WITH LLVM-exception | Android NDK | `lib/<abi>/libc++_shared.so` |
 
+The license texts of these components are shipped in the APK under `assets/licenses/`
+(`android/app/src/main/assets/licenses/` in this repository; `README.txt` there says which file
+belongs to which component): V8's `LICENSE`, `LICENSE.v8`, `LICENSE.fdlibm` and
+`LICENSE.strongtalk` from the 10.0.139.9 tag, the v8-android-buildscripts license, and the
+libc++/libc++abi sections of the NDK's `NOTICE.toolchain`.
+
 The runtime itself (C++ under `android/app/src/main/cpp`, Java under
 `android/app/src/main/java/jp/dya/offline/rt`, `android/app/src/main/assets/runtime/prelude.js`)
 is part of this repository and GPL-3.0-or-later. The WebGL constant names and values in the
