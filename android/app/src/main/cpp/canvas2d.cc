@@ -464,6 +464,8 @@ void c2dReset() {   // the GL context is going away with all its objects
 // for the call (saved and restored, so a nested call from a toString() does not change it).
 static Canvas2D* gCur = nullptr;
 static Canvas2D* C(const FunctionCallbackInfo<Value>&) { return gCur; }
+// one instance per method (a direct call, and profiles name the method)
+template <v8::FunctionCallback F>
 static void gate(const FunctionCallbackInfo<Value>& a) {
   auto self = a.This();
   if (self->InternalFieldCount() < 1) return;
@@ -473,7 +475,7 @@ static void gate(const FunctionCallbackInfo<Value>& a) {
   if (!cv || cv->kind != CanvasKind::C2D || !cv->ctx) return;
   Canvas2D* prev = gCur;
   gCur = (Canvas2D*)cv->ctx;
-  ((v8::FunctionCallback)DYA_EXTERNAL_VALUE(a.Data().As<v8::External>()))(a);
+  F(a);
   gCur = prev;
 }
 static void illegalConstructor(const FunctionCallbackInfo<Value>& a) {
@@ -970,13 +972,11 @@ void installCanvas2D(v8::Isolate* iso, Local<v8::Object> host) {
   ft->SetClassName(v8str(iso, "CanvasRenderingContext2D"));
   ft->InstanceTemplate()->SetInternalFieldCount(1);
   auto sig = v8::Signature::New(iso, ft);
-  auto method = [&](v8::FunctionCallback f) {
-    return v8::FunctionTemplate::New(iso, gate, DYA_EXTERNAL_NEW(iso, (void*)f), sig);
-  };
+  auto method = [&](v8::FunctionCallback gated) { return v8::FunctionTemplate::New(iso, gated, Local<Value>(), sig); };
   auto proto = ft->PrototypeTemplate();
   struct E { const char* n; v8::FunctionCallback f; };
   const E fns[] = {
-#define X(n) {#n, n},
+#define X(n) {#n, gate<n>},
       X(save) X(restore) X(translate) X(scale) X(rotate) X(transform) X(setTransform) X(resetTransform) X(beginPath) X(closePath)
       X(moveTo) X(lineTo) X(arc) X(rect) X(quadraticCurveTo) X(bezierCurveTo) X(fill) X(stroke) X(fillRect) X(strokeRect) X(clearRect)
       X(drawImage) X(fillText) X(strokeText) X(measureText) X(getImageData)
@@ -985,7 +985,7 @@ void installCanvas2D(v8::Isolate* iso, Local<v8::Object> host) {
   for (auto& e : fns) proto->Set(iso, e.n, method(e.f));
   struct P { const char* n; v8::FunctionCallback g, s; };
   const P props[] = {
-#define Y(n) {#n, get_##n, set_##n},
+#define Y(n) {#n, gate<get_##n>, gate<set_##n>},
       Y(fillStyle) Y(strokeStyle) Y(globalAlpha) Y(globalCompositeOperation) Y(lineWidth) Y(lineCap) Y(lineJoin) Y(miterLimit)
       Y(font) Y(textAlign) Y(textBaseline) Y(letterSpacing) Y(imageSmoothingEnabled)
 #undef Y
