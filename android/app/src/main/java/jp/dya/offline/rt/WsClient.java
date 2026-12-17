@@ -52,6 +52,34 @@ final class WsClient {
         t.start();
     }
 
+    /** A TCP connection to host:port, through the system's HTTP proxy (CONNECT) when one is set. */
+    private static java.net.Socket openRaw(String host, int port) throws IOException {
+        java.net.Proxy proxy = java.net.Proxy.NO_PROXY;
+        try {
+            java.net.ProxySelector ps = java.net.ProxySelector.getDefault();
+            if (ps != null) {
+                for (java.net.Proxy p : ps.select(new URI("https://" + host + ":" + port))) {
+                    if (p.type() == java.net.Proxy.Type.HTTP && p.address() instanceof InetSocketAddress) { proxy = p; break; }
+                }
+            }
+        } catch (Exception ignored) { }
+        java.net.Socket raw = new java.net.Socket();
+        if (proxy == java.net.Proxy.NO_PROXY) {
+            raw.connect(new InetSocketAddress(host, port), 30000);
+            return raw;
+        }
+        InetSocketAddress pa = (InetSocketAddress) proxy.address();
+        raw.connect(new InetSocketAddress(pa.getHostString(), pa.getPort()), 30000);
+        OutputStream o = raw.getOutputStream();
+        o.write(("CONNECT " + host + ":" + port + " HTTP/1.1\r\nHost: " + host + ":" + port + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+        o.flush();
+        InputStream in = raw.getInputStream();   // unbuffered: nothing past the proxy's reply is read here
+        String status = readLine(in);
+        if (status == null || !status.matches("HTTP/1\\.[01] 200.*")) { raw.close(); throw new IOException("proxy " + status); }
+        for (String line; (line = readLine(in)) != null && !line.isEmpty(); ) { }
+        return raw;
+    }
+
     private void run() {
         int code = 1006;
         String reason = "";
@@ -62,8 +90,7 @@ final class WsClient {
             String host = u.getHost();
             int port = u.getPort() > 0 ? u.getPort() : 443;
             SSLSocketFactory f = (SSLSocketFactory) SSLSocketFactory.getDefault();
-            java.net.Socket raw = new java.net.Socket();
-            raw.connect(new InetSocketAddress(host, port), 30000);
+            java.net.Socket raw = openRaw(host, port);
             SSLSocket s = (SSLSocket) f.createSocket(raw, host, port, true);
             javax.net.ssl.SSLParameters params = s.getSSLParameters();
             params.setEndpointIdentificationAlgorithm("HTTPS");
