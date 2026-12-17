@@ -473,7 +473,7 @@ static void gate(const FunctionCallbackInfo<Value>& a) {
   if (!cv || cv->kind != CanvasKind::C2D || !cv->ctx) return;
   Canvas2D* prev = gCur;
   gCur = (Canvas2D*)cv->ctx;
-  ((v8::FunctionCallback)a.Data().As<v8::External>()->Value())(a);
+  ((v8::FunctionCallback)DYA_EXTERNAL_VALUE(a.Data().As<v8::External>()))(a);
   gCur = prev;
 }
 static void illegalConstructor(const FunctionCallbackInfo<Value>& a) {
@@ -828,7 +828,7 @@ static void getImageData(const FunctionCallbackInfo<Value>& a) {
       memcpy(&px[((size_t)(h - 1 - (oy + rh - 1 - r)) * w + ox) * 4], &part[(size_t)r * rw * 4], (size_t)rw * 4);
   }
   auto ab = v8::ArrayBuffer::New(iso, px.size());
-  uint8_t* out = (uint8_t*)ab->GetBackingStore()->Data();
+  uint8_t* out = abData(ab);
   for (int r = 0; r < h; r++) {
     const uint8_t* src = &px[(size_t)(h - 1 - r) * w * 4];
     uint8_t* dst = out + (size_t)r * w * 4;
@@ -971,7 +971,7 @@ void installCanvas2D(v8::Isolate* iso, Local<v8::Object> host) {
   ft->InstanceTemplate()->SetInternalFieldCount(1);
   auto sig = v8::Signature::New(iso, ft);
   auto method = [&](v8::FunctionCallback f) {
-    return v8::FunctionTemplate::New(iso, gate, v8::External::New(iso, (void*)f), sig);
+    return v8::FunctionTemplate::New(iso, gate, DYA_EXTERNAL_NEW(iso, (void*)f), sig);
   };
   auto proto = ft->PrototypeTemplate();
   struct E { const char* n; v8::FunctionCallback f; };

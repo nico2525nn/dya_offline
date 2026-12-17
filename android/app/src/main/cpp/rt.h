@@ -10,6 +10,31 @@
 #include <v8.h>
 #include <v8-version.h>
 
+// Memory of an ArrayBuffer / of the bytes an ArrayBufferView covers. Newer V8 reads it without
+// going through a shared_ptr<BackingStore> (atomic reference counting on every call).
+inline uint8_t* abData(v8::Local<v8::ArrayBuffer> b) {
+#if V8_MAJOR_VERSION >= 13
+  return (uint8_t*)b->Data();
+#else
+  return (uint8_t*)b->GetBackingStore()->Data();
+#endif
+}
+inline uint8_t* viewData(v8::Local<v8::ArrayBufferView> v) {
+#if V8_MAJOR_VERSION >= 13
+  return (uint8_t*)v->GetBuffer()->Data() + v->ByteOffset();
+#else
+  return (uint8_t*)v->Buffer()->GetBackingStore()->Data() + v->ByteOffset();
+#endif
+}
+// External values carry a type tag in newer V8.
+#if V8_MAJOR_VERSION >= 13
+#define DYA_EXTERNAL_NEW(iso, p) v8::External::New(iso, p, v8::kExternalPointerTypeTagDefault)
+#define DYA_EXTERNAL_VALUE(e) (e)->Value(v8::kExternalPointerTypeTagDefault)
+#else
+#define DYA_EXTERNAL_NEW(iso, p) v8::External::New(iso, p)
+#define DYA_EXTERNAL_VALUE(e) (e)->Value()
+#endif
+
 // ScriptOrigin lost its Isolate argument in V8 12.
 #if V8_MAJOR_VERSION >= 12
 #define DYA_SCRIPT_ORIGIN(iso, name) v8::ScriptOrigin(name)

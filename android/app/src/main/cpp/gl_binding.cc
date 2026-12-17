@@ -168,7 +168,7 @@ void webglBeginCanvasUse(Canvas* c) { gGLOwner = GL_OWNER_NONE; }
 // The WebGL context of a call: from the receiver (a context object holds its canvas id) or, for
 // extension functions, from the function's data; null when the canvas is gone.
 static WebGL* glOf(const FunctionCallbackInfo<Value>& a) {
-  Local<Value> idv = a.Data();
+  Local<Value> idv = a.Data().As<Value>();
   if (idv.IsEmpty() || !idv->IsInt32()) {
     auto self = a.This();
     if (self->InternalFieldCount() < 1) return nullptr;
@@ -219,15 +219,14 @@ struct Bytes { std::vector<uint8_t> own; const void* p = nullptr; size_t n = 0; 
 static bool viewBytes(Local<Value> v, Bytes* b) {
   if (v->IsArrayBufferView()) {
     auto view = v.As<v8::ArrayBufferView>();
-    auto bs = view->Buffer()->GetBackingStore();
-    b->p = (const uint8_t*)bs->Data() + view->ByteOffset();
+    b->p = viewData(view);
     b->n = view->ByteLength();
     return true;
   }
   if (v->IsArrayBuffer()) {
-    auto bs = v.As<v8::ArrayBuffer>()->GetBackingStore();
-    b->p = bs->Data();
-    b->n = bs->ByteLength();
+    auto ab = v.As<v8::ArrayBuffer>();
+    b->p = abData(ab);
+    b->n = ab->ByteLength();
     return true;
   }
   return false;
@@ -627,11 +626,11 @@ static void getExtension(const FunctionCallbackInfo<Value>& a) {
 }
 
 static Local<Value> intArray(v8::Isolate* iso, const GLint* v, int n) {
-  auto ab = v8::ArrayBuffer::New(iso, n * 4); memcpy(ab->GetBackingStore()->Data(), v, n * 4);
+  auto ab = v8::ArrayBuffer::New(iso, n * 4); memcpy(abData(ab), v, n * 4);
   return v8::Int32Array::New(ab, 0, n);
 }
 static Local<Value> floatArray(v8::Isolate* iso, const GLfloat* v, int n) {
-  auto ab = v8::ArrayBuffer::New(iso, n * 4); memcpy(ab->GetBackingStore()->Data(), v, n * 4);
+  auto ab = v8::ArrayBuffer::New(iso, n * 4); memcpy(abData(ab), v, n * 4);
   return v8::Float32Array::New(ab, 0, n);
 }
 
@@ -771,8 +770,7 @@ static void readPixels(const FunctionCallbackInfo<Value>& a) {
   if (view->ByteLength() < need) { setErr(g, GL_INVALID_OPERATION); return; }
   if (!need) return;
   lazyClear(g);
-  auto bs = view->Buffer()->GetBackingStore();
-  glReadPixels(I(0), I(1), w, h, format, type, (uint8_t*)bs->Data() + view->ByteOffset());
+  glReadPixels(I(0), I(1), w, h, format, type, viewData(view));
 }
 static void renderbufferStorage(const FunctionCallbackInfo<Value>& a) {
   CTX; if (!G(a)) return; GLenum f = U(1);
@@ -1019,8 +1017,7 @@ static void uniform4i(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) re
 static bool floats(v8::Local<v8::Context> ctx, Local<Value> v, std::vector<float>* tmp, const float** p, size_t* n) {
   if (v->IsFloat32Array()) {
     auto ta = v.As<v8::Float32Array>();
-    auto bs = ta->Buffer()->GetBackingStore();
-    *p = (const float*)((const uint8_t*)bs->Data() + ta->ByteOffset());
+    *p = (const float*)viewData(ta);
     *n = ta->Length();
     return true;
   }

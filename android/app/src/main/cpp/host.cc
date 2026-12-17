@@ -226,7 +226,7 @@ static void H_readBinary(const v8::FunctionCallbackInfo<v8::Value>& a) {
   std::string rel = str(iso, a[0]), s;
   if (!readGameFile(rel, &s)) { a.GetReturnValue().SetNull(); return; }
   auto ab = v8::ArrayBuffer::New(iso, s.size());
-  memcpy(ab->GetBackingStore()->Data(), s.data(), s.size());
+  memcpy(abData(ab), s.data(), s.size());
   a.GetReturnValue().Set(ab);
 }
 static void H_eval(const v8::FunctionCallbackInfo<v8::Value>& a) {
@@ -286,15 +286,16 @@ static void callStaticV(const char* name, const char* sig, ...) {
 }
 
 static void H_requestFrame(const v8::FunctionCallbackInfo<v8::Value>& a) { callStaticV("requestFrame", "()V"); }
+
 static void H_setWake(const v8::FunctionCallbackInfo<v8::Value>& a) {
   callStaticV("setWake", "(D)V", (jdouble)num(a.GetIsolate()->GetCurrentContext(), a[0], -1));
 }
 
 static jbyteArray bytesOf(JNIEnv* e, v8::Isolate* iso, v8::Local<v8::Value> v) {
   if (v->IsArrayBuffer()) {
-    auto bs = v.As<v8::ArrayBuffer>()->GetBackingStore();
-    jbyteArray b = e->NewByteArray((jsize)bs->ByteLength());
-    e->SetByteArrayRegion(b, 0, (jsize)bs->ByteLength(), (const jbyte*)bs->Data());
+    auto ab = v.As<v8::ArrayBuffer>();
+    jbyteArray b = e->NewByteArray((jsize)ab->ByteLength());
+    e->SetByteArrayRegion(b, 0, (jsize)ab->ByteLength(), (const jbyte*)abData(ab));
     return b;
   }
   if (v->IsArrayBufferView()) {
@@ -518,8 +519,7 @@ static void H_profStop(const v8::FunctionCallbackInfo<v8::Value>& a) {
 static void H_randomBytes(const v8::FunctionCallbackInfo<v8::Value>& a) {
   if (!a[0]->IsArrayBufferView()) return;
   auto v = a[0].As<v8::ArrayBufferView>();
-  auto bs = v->Buffer()->GetBackingStore();
-  arc4random_buf((uint8_t*)bs->Data() + v->ByteOffset(), v->ByteLength());
+  arc4random_buf(viewData(v), v->ByteLength());
 }
 static void H_decodeAudio(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
@@ -543,8 +543,8 @@ static void H_utf8Decode(const v8::FunctionCallbackInfo<v8::Value>& a) {
   if (!a[0]->IsArrayBufferView() && !a[0]->IsArrayBuffer()) { a.GetReturnValue().Set(v8str(iso, "")); return; }
   std::vector<char> tmp;
   if (a[0]->IsArrayBuffer()) {
-    auto bs = a[0].As<v8::ArrayBuffer>()->GetBackingStore();
-    tmp.assign((char*)bs->Data(), (char*)bs->Data() + bs->ByteLength());
+    auto ab = a[0].As<v8::ArrayBuffer>();
+    tmp.assign((char*)abData(ab), (char*)abData(ab) + ab->ByteLength());
   } else {
     auto v = a[0].As<v8::ArrayBufferView>();
     tmp.resize(v->ByteLength());
@@ -556,7 +556,7 @@ static void H_utf8Encode(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   std::string s = str(iso, a[0]);
   auto ab = v8::ArrayBuffer::New(iso, s.size());
-  memcpy(ab->GetBackingStore()->Data(), s.data(), s.size());
+  memcpy(abData(ab), s.data(), s.size());
   a.GetReturnValue().Set(v8::Uint8Array::New(ab, 0, s.size()));
 }
 
@@ -864,7 +864,7 @@ JNIEXPORT void JNICALL RTFN(nFileDone)(JNIEnv* e, jclass, jint id, jint status, 
   if (body) {
     jsize n = e->GetArrayLength(body);
     auto ab = v8::ArrayBuffer::New(iso, n);
-    e->GetByteArrayRegion(body, 0, n, (jbyte*)ab->GetBackingStore()->Data());
+    e->GetByteArrayRegion(body, 0, n, (jbyte*)abData(ab));
     b = ab;
   }
   std::string h = fromJ(e, headers);

@@ -12,7 +12,7 @@
 #
 # The result is a monolithic static library per ABI (arm64-v8a, x86_64): release, JIT on
 # (Ignition, Sparkplug, Maglev, TurboFan) and pointer compression as in Chrome (no sandbox: it
-# requires Chromium's own hardened libc++), snapshot built in, no ICU (the game uses no Intl), no
+# requires Chromium's own hardened libc++), snapshot built in, no ICU (the game uses no Intl), no Temporal, no
 # WebAssembly. It is built against the
 # NDK's libc++ (std::__ndk1) so it links with the app's other C++ code and libc++_shared.so.
 # A full sync + both ABIs needs about 25 GB of disk and an hour or more.
@@ -77,6 +77,7 @@ v8_monolithic = true
 v8_use_external_startup_data = false
 v8_enable_i18n_support = false
 v8_enable_webassembly = false
+v8_enable_temporal_support = false   # Temporal needs Rust crates outside the monolith; the game does not use it
 v8_enable_pointer_compression = true
 v8_enable_sandbox = false   # needs Chromium's hardened libc++; the NDK libc++ is used here
 v8_enable_sparkplug = true
@@ -125,9 +126,12 @@ do_dist() {
     mkdir -p "$dist/$abi"
     cp "$HOME_DIR/v8/out/$abi/obj/libv8_monolith.a" "$dist/$abi/"
     cp "$HOME_DIR/v8/out/$abi/args.gn" "$dist/$abi/"
-    # GN defines the embedder must use too (pointer compression, sandbox, ...)
-    sed -n 's/.*"\(V8_[A-Z0-9_]*\)".*/\1/p' "$HOME_DIR/v8/out/$abi/gen/include/v8-gn.h" 2>/dev/null > "$dist/$abi/defines.txt" || true
-    cp "$HOME_DIR/v8/out/$abi/gen/include/v8-gn.h" "$dist/$abi/" 2>/dev/null || true
+    # the configuration defines the embedder must use too (pointer compression, ...): V8's list of
+    # external defines (BUILD.gn) that this build actually sets
+    awk '/^external_v8_defines = \[/{f=1;next} f&&/^\]/{exit} f' "$HOME_DIR/v8/BUILD.gn" | grep -o '"V8_[A-Z0-9_]*"' | tr -d '"' > "$dist/$abi/external.tmp"
+    grep -m1 '^defines' "$HOME_DIR/v8/out/$abi/obj/v8_base_without_compiler.ninja" | tr ' ' '\n' | sed -n 's/^-D\(V8_[A-Z0-9_]*\)$/\1/p' | sort -u \
+      | grep -xF -f "$dist/$abi/external.tmp" > "$dist/$abi/defines.txt"
+    rm "$dist/$abi/external.tmp"
   done
   (cd "$dist" && sha256sum */libv8_monolith.a > SHA256SUMS)
   cat "$dist/SHA256SUMS"
