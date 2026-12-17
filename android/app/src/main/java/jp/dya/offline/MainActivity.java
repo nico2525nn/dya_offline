@@ -181,8 +181,12 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ engine selection
 
-    /** am start ... --es engine native|webview (persisted; for tests and measurements) */
+    /**
+     * am start ... --es engine native|webview (persisted; tests). Debuggable builds only: any app
+     * can start this Activity. Release builds take the setting from EngineReceiver (shell only).
+     */
     private void applyEngineExtra(Intent intent) {
+        if (!debuggable) return;
         String e = intent != null ? intent.getStringExtra("engine") : null;
         if ("native".equals(e) || "webview".equals(e)) {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_ENGINE, e).apply();

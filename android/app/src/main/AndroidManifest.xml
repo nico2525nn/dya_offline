@@ -38,5 +38,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- engine setting from adb (am broadcast); senders need DUMP, which only the shell and the system have -->
+        <receiver
+            android:name=".EngineReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
     </application>
 </manifest>
