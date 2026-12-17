@@ -208,12 +208,47 @@ public final class Host {
 
     private static final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static Typeface regular, bold;
+    private static boolean fakeBold;   // the primary font has no bold face: synthesized, as Skia does
+
+    /**
+     * Blink, for a lang="ja" page, uses the font that draws U+4E00 in Japanese as the primary
+     * "sans-serif" font when it can match that font by family (FontCache::GetGenericFamilyNameForScript).
+     * Measured: on a Sony Xperia (single-file "Sony Mobile UD Gothic") the WebView draws Latin text
+     * with it; on the emulator (variable Noto Sans CJK collection) it stays on Roboto. This follows
+     * both: a plain, non-variable, single-font file becomes the primary font, otherwise Roboto.
+     */
+    private static Typeface cjkPrimary() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return null;
+        try {
+            Paint p = new Paint();
+            p.setTextLocale(Locale.JAPAN);
+            p.setTypeface(Typeface.create(Typeface.SANS_SERIF, 400, false));
+            android.graphics.text.PositionedGlyphs g =
+                    android.graphics.text.TextRunShaper.shapeTextRun("\u4e00", 0, 1, 0, 1, 0, 0, false, p);
+            if (g.glyphCount() < 1) return null;
+            android.graphics.fonts.Font f = g.getFont(0);
+            java.io.File file = f.getFile();
+            if (file == null || f.getTtcIndex() != 0 || (f.getAxes() != null && f.getAxes().length > 0)) return null;
+            String name = file.getName().toLowerCase(Locale.ROOT);
+            if (!name.endsWith(".ttf") && !name.endsWith(".otf")) return null;
+            android.graphics.fonts.Font font = new android.graphics.fonts.Font.Builder(file).setWeight(400).build();
+            android.graphics.fonts.FontFamily fam = new android.graphics.fonts.FontFamily.Builder(font).build();
+            Log.i(TAG, "canvas sans-serif primary font: " + file.getName());
+            return new Typeface.CustomFallbackBuilder(fam).setSystemFallback("sans-serif").build();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
 
     private static Paint textPaint(float px, boolean isBold, float letter) {
         if (regular == null) {
             // weights as numbers: with the variable system Roboto, the BOLD style alone does not
             // select the 700 instance
-            if (android.os.Build.VERSION.SDK_INT >= 28) {
+            Typeface cjk = cjkPrimary();
+            if (cjk != null) {
+                regular = bold = cjk;
+                fakeBold = true;
+            } else if (android.os.Build.VERSION.SDK_INT >= 28) {
                 regular = Typeface.create(Typeface.SANS_SERIF, 400, false);
                 bold = Typeface.create(Typeface.SANS_SERIF, 700, false);
             } else {
@@ -227,6 +262,7 @@ public final class Host {
             paint.setHinting(Paint.HINTING_ON);
         }
         paint.setTypeface(isBold ? bold : regular);
+        paint.setFakeBoldText(isBold && fakeBold);
         paint.setTextSize(px);
         paint.setLetterSpacing(px > 0 ? letter / px : 0);
         return paint;
