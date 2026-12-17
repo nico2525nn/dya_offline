@@ -5,6 +5,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <android/log.h>
+#include <android/native_window.h>
 #include <jni.h>
 #include <v8.h>
 
@@ -29,6 +30,8 @@ struct Image {
 
 // ---- canvases: every <canvas> has a GL framebuffer once it has a context
 enum class CanvasKind { None, C2D, WebGL };
+// A colour buffer the compositor can show. refs: frames handed to the compositor that use it.
+struct ShowBuf { GLuint tex = 0, fbo = 0, ds = 0; int refs = 0; };
 struct Canvas {
   int id = 0;
   int w = 300, h = 150;
@@ -43,6 +46,12 @@ struct Canvas {
   bool changed = false;   // drawn since the last composite
   bool opaque = false;    // WebGL with alpha:false
   bool inLayers = false;  // shown by the compositor (drawing into it needs a new composite)
+  // Presentation. WebGL: drawing buffers (tex/fbo/depthStencil above are show[back]); the
+  // presented one is handed to the compositor and a free one becomes the new, cleared, back
+  // buffer (preserveDrawingBuffer: false). 2D: copies of tex taken when the canvas changed.
+  ShowBuf show[3];
+  int back = 0, shown = -1;
+  bool presentDirty = true;   // drawn since the last presentation
   void* ctx = nullptr;    // Canvas2D* or WebGL*
 };
 
@@ -56,9 +65,6 @@ extern int gGLOwner;
 
 // gfx.cc
 bool gfxInitContext();                      // EGL context with a pbuffer surface
-bool gfxSetWindow(ANativeWindow* win);      // attach (or detach with nullptr) the window surface
-void gfxSurfaceSize(int* w, int* h);
-bool gfxSwap();
 void gfxDestroy();                          // drops the context (and every GL object)
 void canvasAllocate(Canvas* c);             // (re)create GL storage for the current size and kind
 void canvasResolve(Canvas* c);              // MSAA -> tex for 2D canvases
@@ -70,6 +76,24 @@ void drawTextured(GLuint tex, int texW, int texH, const float m[6], float sx, fl
                   float dx, float dy, float dw, float dh, int fbW, int fbH, float alpha, bool opaque,
                   bool flipSrcY, bool strict);
 GLuint compileProgram(const char* vs, const char* fs);
+
+// compositor.cc
+struct CompLayer { GLuint tex; float x, y, w, h; bool opaque; };   // rect in window pixels
+struct CompRef { int canvas, buf; };
+struct CompFrame { std::vector<CompLayer> layers; std::vector<CompRef> refs; GLsync fence = nullptr; };
+struct CompDone { std::vector<CompRef> refs; GLsync fence; };
+struct CompStats { double frames = 0, ms = 0; };
+bool compStart(EGLDisplay dpy, EGLConfig cfg, EGLContext share);
+void compStop();
+void compSetWindow(ANativeWindow* win);
+bool compHasWindow();
+void compWindowSize(int* w, int* h);
+void compSubmit(CompFrame&& f);
+std::vector<CompDone> compTakeDone(bool wait);
+CompStats compStats(bool reset);
+// gfx.cc (presentation)
+GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs);   // texture to show (0 if none)
+void canvasRelease(Canvas* c, int buf);
 
 // gl_binding.cc
 void installWebGL(v8::Isolate* iso, v8::Local<v8::Object> host);

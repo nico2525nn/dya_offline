@@ -13,7 +13,7 @@ endif()
 add_library(v8android SHARED IMPORTED)
 set_target_properties(v8android PROPERTIES IMPORTED_LOCATION ${V8_DIR}/lib/${ANDROID_ABI}/libv8android.so)
 
-add_library(dyart SHARED host.cc gl_binding.cc canvas2d.cc gfx.cc audio.cc)
+add_library(dyart SHARED host.cc gl_binding.cc canvas2d.cc gfx.cc audio.cc compositor.cc)
 target_include_directories(dyart PRIVATE ${V8_DIR}/include)
 # The prebuilt V8 is built with pointer compression and 31-bit Smis on 64-bit targets.
 target_compile_definitions(dyart PRIVATE V8_COMPRESS_POINTERS V8_31BIT_SMIS_ON_64BIT_ARCH)

@@ -239,6 +239,7 @@ static void bindTarget(Canvas* cv) {
 static void markDrawn(Canvas* cv) {
   cv->msDirty = true;
   cv->changed = true;
+  cv->presentDirty = true;
   if (cv->inLayers) markDirty();
 }
 

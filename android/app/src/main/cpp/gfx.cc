@@ -15,6 +15,7 @@ int gGLOwner = GL_OWNER_NONE;
 // EXT_multisampled_render_to_texture: on tiling GPUs the samples stay in tile memory and are
 // resolved when the tile is written out, so there is no multisampled buffer or resolve blit.
 static int gMsrtt = -1;
+static const int gSamples = 4;   // 4x, close to Skia's path anti-aliasing
 static PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC pFramebufferTexture2DMultisample = nullptr;
 static PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC pRenderbufferStorageMultisample = nullptr;
 static bool msrtt() {
@@ -35,9 +36,8 @@ static EGLDisplay gDisplay = EGL_NO_DISPLAY;
 static EGLContext gContext = EGL_NO_CONTEXT;
 static EGLConfig gConfig = nullptr;
 static EGLSurface gPbuffer = EGL_NO_SURFACE;
-static EGLSurface gWindow = EGL_NO_SURFACE;
-static int gWinW = 0, gWinH = 0;
 
+// The JS thread's context draws canvases offscreen (pbuffer); the compositor thread shares it.
 bool gfxInitContext() {
   if (gContext != EGL_NO_CONTEXT) return true;
   gDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -54,30 +54,7 @@ bool gfxInitContext() {
   gPbuffer = eglCreatePbufferSurface(gDisplay, gConfig, pb);
   if (!eglMakeCurrent(gDisplay, gPbuffer, gPbuffer, gContext)) { LOGE("eglMakeCurrent failed"); return false; }
   LOGI("GL %s / %s", glGetString(GL_VERSION), glGetString(GL_RENDERER));
-  return true;
-}
-
-bool gfxSetWindow(ANativeWindow* win) {
-  if (gWindow != EGL_NO_SURFACE) {
-    eglMakeCurrent(gDisplay, gPbuffer, gPbuffer, gContext);
-    eglDestroySurface(gDisplay, gWindow);
-    gWindow = EGL_NO_SURFACE;
-  }
-  if (!win) return true;
-  gWindow = eglCreateWindowSurface(gDisplay, gConfig, win, nullptr);
-  if (gWindow == EGL_NO_SURFACE) { LOGE("eglCreateWindowSurface 0x%x", eglGetError()); return false; }
-  eglMakeCurrent(gDisplay, gWindow, gWindow, gContext);
-  eglQuerySurface(gDisplay, gWindow, EGL_WIDTH, &gWinW);
-  eglQuerySurface(gDisplay, gWindow, EGL_HEIGHT, &gWinH);
-  eglSwapInterval(gDisplay, 0);   // pacing comes from Choreographer
-  return true;
-}
-
-void gfxSurfaceSize(int* w, int* h) { *w = gWindow != EGL_NO_SURFACE ? gWinW : 0; *h = gWindow != EGL_NO_SURFACE ? gWinH : 0; }
-
-bool gfxSwap() {
-  if (gWindow == EGL_NO_SURFACE) return false;
-  return eglSwapBuffers(gDisplay, gWindow) == EGL_TRUE;
+  return compStart(gDisplay, gConfig, gContext);
 }
 
 static GLuint gTexProg = 0, gTexVao = 0, gTexVbo = 0;
@@ -85,27 +62,155 @@ static GLint uAlpha = -1, uOpaque = -1, uClamp = -1;
 
 void gfxDestroy() {
   if (gContext == EGL_NO_CONTEXT) return;
+  compStop();
   eglMakeCurrent(gDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-  if (gWindow != EGL_NO_SURFACE) eglDestroySurface(gDisplay, gWindow);
   if (gPbuffer != EGL_NO_SURFACE) eglDestroySurface(gDisplay, gPbuffer);
   eglDestroyContext(gDisplay, gContext);
-  gWindow = gPbuffer = EGL_NO_SURFACE;
+  gPbuffer = EGL_NO_SURFACE;
   gContext = EGL_NO_CONTEXT;
   gTexProg = gTexVao = gTexVbo = 0;
 }
 
 // ---------------------------------------------------------------- canvases
 
+static void freeShow(ShowBuf& b) {
+  // the compositor may still read the texture: GL keeps it alive until it is no longer in use
+  if (b.fbo) glDeleteFramebuffers(1, &b.fbo);
+  if (b.tex) glDeleteTextures(1, &b.tex);
+  if (b.ds) glDeleteRenderbuffers(1, &b.ds);
+  b = ShowBuf();
+}
+
+// A colour texture with a framebuffer (and depth/stencil for WebGL drawing buffers), cleared.
+static void allocShow(Canvas* c, ShowBuf& b, bool depthStencil) {
+  int w = c->w > 0 ? c->w : 1, h = c->h > 0 ? c->h : 1;
+  bool rgb = c->kind == CanvasKind::WebGL && c->opaque;
+  glActiveTexture(GL_TEXTURE0);
+  glGenTextures(1, &b.tex);
+  glBindTexture(GL_TEXTURE_2D, b.tex);
+  glTexImage2D(GL_TEXTURE_2D, 0, rgb ? GL_RGB8 : GL_RGBA8, w, h, 0, rgb ? GL_RGB : GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glGenFramebuffers(1, &b.fbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, b.fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b.tex, 0);
+  if (depthStencil) {
+    glGenRenderbuffers(1, &b.ds);
+    glBindRenderbuffer(GL_RENDERBUFFER, b.ds);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, b.ds);
+  }
+  GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+  if (st != GL_FRAMEBUFFER_COMPLETE) LOGE("canvas %d buffer incomplete 0x%x", c->id, st);
+  glDisable(GL_SCISSOR_TEST);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glDepthMask(GL_TRUE);
+  glStencilMask(0xff);
+  glClearColor(0, 0, 0, 0);
+  glClearDepthf(1);
+  glClearStencil(0);
+  glClear(GL_COLOR_BUFFER_BIT | (depthStencil ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : 0));
+}
+
 void canvasFree(Canvas* c) {
   c2dFlush();
   webglRestoreState();
-  if (c->fbo) glDeleteFramebuffers(1, &c->fbo);
-  if (c->tex) glDeleteTextures(1, &c->tex);
+  for (auto& b : c->show) freeShow(b);
+  if (c->kind != CanvasKind::WebGL) {   // WebGL's tex/fbo/depthStencil are show[back]
+    if (c->fbo) glDeleteFramebuffers(1, &c->fbo);
+    if (c->tex) glDeleteTextures(1, &c->tex);
+    if (c->depthStencil) glDeleteRenderbuffers(1, &c->depthStencil);
+  }
   if (c->msFbo) glDeleteFramebuffers(1, &c->msFbo);
   if (c->msColor) glDeleteRenderbuffers(1, &c->msColor);
   if (c->msStencil) glDeleteRenderbuffers(1, &c->msStencil);
-  if (c->depthStencil) glDeleteRenderbuffers(1, &c->depthStencil);
   c->fbo = c->tex = c->msFbo = c->msColor = c->msStencil = c->depthStencil = 0;
+  c->back = 0;
+  c->shown = -1;
+  c->presentDirty = true;
+}
+
+void canvasRelease(Canvas* c, int buf) {
+  if (buf >= 0 && buf < 3 && c->show[buf].refs > 0) c->show[buf].refs--;
+}
+
+// A presentation buffer nobody uses (not the back buffer, not in a frame); -1 if none.
+static int freeShowIndex(Canvas* c, int avoid1, int avoid2) {
+  for (int i = 0; i < 3; i++) {
+    if (i == avoid1 || i == avoid2) continue;
+    if (c->show[i].tex && c->show[i].refs == 0) return i;
+  }
+  for (int i = 0; i < 3; i++) {
+    if (i == avoid1 || i == avoid2) continue;
+    if (!c->show[i].tex) return i;   // allocate another one
+  }
+  return -1;
+}
+
+// The texture showing this canvas now; references it for the frame being built.
+GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
+  if (c->kind == CanvasKind::WebGL) {
+    if (c->presentDirty || c->shown < 0) {
+      // the back buffer is shown; a free one becomes the new back buffer, cleared
+      int next = freeShowIndex(c, c->back, -1);
+      while (next < 0) {
+        for (auto& d : compTakeDone(true)) {
+          if (d.fence) { glWaitSync(d.fence, 0, GL_TIMEOUT_IGNORED); glDeleteSync(d.fence); }
+          for (auto& r : d.refs) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r.buf); }
+        }
+        next = freeShowIndex(c, c->back, -1);
+      }
+      c->shown = c->back;
+      webglRestoreState();
+      if (!c->show[next].tex) allocShow(c, c->show[next], true);
+      else {
+        glBindFramebuffer(GL_FRAMEBUFFER, c->show[next].fbo);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthMask(GL_TRUE);
+        glStencilMask(0xff);
+        glClearColor(0, 0, 0, 0);
+        glClearDepthf(1);
+        glClearStencil(0);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+      }
+      c->back = next;
+      c->tex = c->show[next].tex;
+      c->fbo = c->show[next].fbo;
+      c->depthStencil = c->show[next].ds;
+      c->presentDirty = false;
+    }
+  } else if (c->kind == CanvasKind::C2D) {
+    canvasResolve(c);
+    if (c->presentDirty || c->shown < 0) {
+      int next = freeShowIndex(c, c->shown, -1);
+      if (next < 0) next = freeShowIndex(c, -1, -1);
+      while (next < 0) {
+        for (auto& d : compTakeDone(true)) {
+          if (d.fence) { glWaitSync(d.fence, 0, GL_TIMEOUT_IGNORED); glDeleteSync(d.fence); }
+          for (auto& r : d.refs) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r.buf); }
+        }
+        next = freeShowIndex(c, c->shown, -1);
+        if (next < 0) next = freeShowIndex(c, -1, -1);
+      }
+      webglRestoreState();
+      if (!c->show[next].tex) allocShow(c, c->show[next], false);
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, c->fbo);
+      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, c->show[next].fbo);
+      glDisable(GL_SCISSOR_TEST);
+      glBlitFramebuffer(0, 0, c->w, c->h, 0, 0, c->w, c->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+      c->shown = next;
+      c->presentDirty = false;
+    }
+  } else {
+    return 0;
+  }
+  if (c->shown < 0) return 0;
+  c->show[c->shown].refs++;
+  refs->push_back({c->id, c->shown});
+  return c->show[c->shown].tex;
 }
 
 void canvasAllocate(Canvas* c) {
@@ -114,6 +219,17 @@ void canvasAllocate(Canvas* c) {
   glActiveTexture(GL_TEXTURE0);
   canvasFree(c);
   int w = c->w > 0 ? c->w : 1, h = c->h > 0 ? c->h : 1;
+  if (c->kind == CanvasKind::WebGL) {
+    allocShow(c, c->show[0], true);
+    c->back = 0;
+    c->tex = c->show[0].tex;
+    c->fbo = c->show[0].fbo;
+    c->depthStencil = c->show[0].ds;
+    c->msDirty = false;
+    c->changed = true;
+    c->presentDirty = true;
+    return;
+  }
   glGenTextures(1, &c->tex);
   glBindTexture(GL_TEXTURE_2D, c->tex);
   bool rgb = c->kind == CanvasKind::WebGL && c->opaque;
@@ -155,10 +271,10 @@ void canvasAllocate(Canvas* c) {
     // 4x multisampling for path edges, close to Skia's anti-aliasing; stencil for path fills.
     glGenRenderbuffers(1, &c->msColor);
     glBindRenderbuffer(GL_RENDERBUFFER, c->msColor);
-    glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA8, w, h);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, gSamples, GL_RGBA8, w, h);
     glGenRenderbuffers(1, &c->msStencil);
     glBindRenderbuffer(GL_RENDERBUFFER, c->msStencil);
-    glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_DEPTH24_STENCIL8, w, h);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, gSamples, GL_DEPTH24_STENCIL8, w, h);
     glGenFramebuffers(1, &c->msFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, c->msFbo);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, c->msColor);
@@ -171,6 +287,7 @@ void canvasAllocate(Canvas* c) {
   }
   c->msDirty = false;
   c->changed = true;
+  c->presentDirty = true;
 }
 
 void canvasResolve(Canvas* c) {

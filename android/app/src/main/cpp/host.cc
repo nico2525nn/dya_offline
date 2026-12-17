@@ -201,7 +201,7 @@ static jmethodID hostMethod(JNIEnv* e, const char* name, const char* sig) {
 }
 
 // Counters for measurements (read and reset by __host.stats())
-static struct { double frames = 0, composites = 0, frameMs = 0, compositeMs = 0, swapMs = 0; } gStats;
+static struct { double frames = 0, composites = 0, frameMs = 0, compositeMs = 0; } gStats;
 
 static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
@@ -211,8 +211,11 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   o->Set(ctx, v8str(iso, "composites"), v8::Number::New(iso, gStats.composites)).Check();
   o->Set(ctx, v8str(iso, "frameMs"), v8::Number::New(iso, gStats.frameMs)).Check();
   o->Set(ctx, v8str(iso, "compositeMs"), v8::Number::New(iso, gStats.compositeMs)).Check();
-  o->Set(ctx, v8str(iso, "swapMs"), v8::Number::New(iso, gStats.swapMs)).Check();
-  if (a.Length() > 0 && a[0]->BooleanValue(iso)) gStats = {};
+  bool reset = a.Length() > 0 && a[0]->BooleanValue(iso);
+  CompStats cs = compStats(reset);
+  o->Set(ctx, v8str(iso, "compositorFrames"), v8::Number::New(iso, cs.frames)).Check();
+  o->Set(ctx, v8str(iso, "compositorMs"), v8::Number::New(iso, cs.ms)).Check();
+  if (reset) gStats = {};
   a.GetReturnValue().Set(o);
 }
 
@@ -455,46 +458,35 @@ static void H_utf8Encode(const v8::FunctionCallbackInfo<v8::Value>& a) {
 
 // ---------------------------------------------------------------- compositing
 
+// Hands the visible canvases to the compositor thread (which draws and swaps on its own).
 static void composite() {
+  if (!compHasWindow()) return;
   int sw, sh;
-  gfxSurfaceSize(&sw, &sh);
-  if (!sw) return;
+  compWindowSize(&sw, &sh);
   double t0 = monoMs();
-  c2dFlush();
-  for (auto& l : gRt->layers) {
-    Canvas* c = canvasById(l.canvas);
-    if (c && c->kind == CanvasKind::C2D) canvasResolve(c);
+  // buffers the compositor has finished with can be drawn into again (after its GPU reads)
+  for (auto& d : compTakeDone(false)) {
+    if (d.fence) { glWaitSync(d.fence, 0, GL_TIMEOUT_IGNORED); glDeleteSync(d.fence); }
+    for (auto& r : d.refs) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r.buf); }
   }
-  webglRestoreState();
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  glViewport(0, 0, sw, sh);
-  glDisable(GL_SCISSOR_TEST);
-  glDisable(GL_DEPTH_TEST);
-  glDisable(GL_STENCIL_TEST);
-  glDisable(GL_CULL_FACE);
-  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-  glClearColor(0, 0, 0, 1);   // the page background
-  glClear(GL_COLOR_BUFFER_BIT);
-  glEnable(GL_BLEND);
-  glBlendEquation(GL_FUNC_ADD);
-  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // premultiplied "source-over"
-  const float id[6] = {1, 0, 0, 1, 0, 0};
+  c2dFlush();
+  CompFrame f;
   float d = gRt->density;
   for (auto& l : gRt->layers) {
     Canvas* c = canvasById(l.canvas);
-    if (!c || c->kind == CanvasKind::None || !c->tex || l.w <= 0 || l.h <= 0) continue;
-    // WebGL with alpha:false is opaque; both canvas textures are stored bottom row first.
-    drawTextured(c->tex, c->w, c->h, id, 0, 0, (float)c->w, (float)c->h, l.x * d, l.y * d, l.w * d, l.h * d, sw, sh, 1.0f,
-                 c->kind == CanvasKind::WebGL && c->opaque, true, false);
+    if (!c || c->kind == CanvasKind::None || l.w <= 0 || l.h <= 0) continue;
+    GLuint tex = canvasPresent(c, &f.refs);
+    if (!tex) continue;
+    // WebGL with alpha:false is opaque
+    f.layers.push_back({tex, l.x * d, l.y * d, l.w * d, l.h * d, c->kind == CanvasKind::WebGL && c->opaque});
     c->changed = false;
   }
   webglRestoreState();
-  double t1 = monoMs();
-  gfxSwap();
-  double t2 = monoMs();
+  f.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+  glFlush();
+  compSubmit(std::move(f));
   gStats.composites++;
-  gStats.compositeMs += t2 - t0;
-  gStats.swapMs += t2 - t1;
+  gStats.compositeMs += monoMs() - t0;
   gRt->dirty = false;
   gRt->layersChanged = false;
 }
@@ -606,9 +598,8 @@ JNIEXPORT void JNICALL RTFN(nStart)(JNIEnv* e, jclass) {
 JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
   if (!gRt) return;
   ANativeWindow* win = surface ? ANativeWindow_fromSurface(e, surface) : nullptr;
-  gfxSetWindow(win);
+  compSetWindow(win);
   if (win) ANativeWindow_release(win);
-  webglRestoreState();
   gRt->dirty = true;
   if (win) {
     v8::HandleScope hs(gRt->iso);

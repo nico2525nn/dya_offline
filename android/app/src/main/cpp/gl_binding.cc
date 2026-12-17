@@ -193,7 +193,7 @@ static void bufferSubData(const FunctionCallbackInfo<Value>& a) { CTX; G(a); Byt
 static void checkFramebufferStatus(const FunctionCallbackInfo<Value>& a) { CTX; G(a); a.GetReturnValue().Set((uint32_t)glCheckFramebufferStatus(U(0))); }
 // Drawing into the drawing buffer (not into a framebuffer object) changes what is shown.
 static inline void drew(WebGL* g) {
-  if (g && !g->framebuffer) { g->canvas->changed = true; if (g->canvas->inLayers) markDirty(); }
+  if (g && !g->framebuffer) { g->canvas->changed = true; g->canvas->presentDirty = true; if (g->canvas->inLayers) markDirty(); }
 }
 static void clear(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); glClear(U(0)); drew(g); }
 static void clearColor(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); for (int i = 0; i < 4; i++) g->clearColor[i] = F(i); glClearColor(F(0), F(1), F(2), F(3)); }
