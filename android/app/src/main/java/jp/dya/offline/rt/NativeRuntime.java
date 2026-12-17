@@ -197,9 +197,9 @@ public final class NativeRuntime {
             if (destroyed) return;
             if (paused) { framePosted = true; return; }   // re-posted on resume
             long t0 = System.nanoTime();
-            boolean more = nFrame(frameTimeNanos / 1e6);
+            int r = nFrame(frameTimeNanos / 1e6);
             reportWork(System.nanoTime() - t0);
-            if (more) requestFrame();
+            if ((r & 1) != 0) requestFrame();
         }
     };
 
@@ -302,7 +302,8 @@ public final class NativeRuntime {
     static native boolean nCreate(AssetManager assets, String siteDir, float density, String bootJson);
     static native void nStart();
     static native void nSurface(Surface surface);
-    static native boolean nFrame(double frameTimeMs);
+    /** Bit 0: more frames wanted; bit 1: something was drawn (composited). */
+    static native int nFrame(double frameTimeMs);
     static native double nTimers();
     static native void nTouch(int type, int[] ids, float[] xs, float[] ys, int changed);
     static native void nFileDone(int id, int status, String headers, byte[] body);

@@ -245,7 +245,7 @@ static jmethodID hostMethod(JNIEnv* e, const char* name, const char* sig) {
 }
 
 // Counters for measurements (read and reset by __host.stats())
-static struct { double frames = 0, composites = 0, frameMs = 0, compositeMs = 0, cpuFrame = 0, cpuJs = 0, cpuComposite = 0, cpuMicro = 0, renderFrames = 0, cpuRender = 0, slow8 = 0, slow12 = 0, wallMax = 0; } gStats;
+static struct { double frames = 0, composites = 0, frameMs = 0, compositeMs = 0, cpuFrame = 0, cpuJs = 0, cpuComposite = 0, cpuMicro = 0, renderFrames = 0, cpuRender = 0, slow8 = 0, slow12 = 0, wallMax = 0, canvasSize = 0, canvasSameSize = 0; } gStats;
 static double cpuMs() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
 
 static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
@@ -265,6 +265,8 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   o->Set(ctx, v8str(iso, "renderFrames"), v8::Number::New(iso, gStats.renderFrames)).Check();
   o->Set(ctx, v8str(iso, "cpuRender"), v8::Number::New(iso, gStats.cpuRender)).Check();
   o->Set(ctx, v8str(iso, "slow8"), v8::Number::New(iso, gStats.slow8)).Check();
+  o->Set(ctx, v8str(iso, "canvasSize"), v8::Number::New(iso, gStats.canvasSize)).Check();
+  o->Set(ctx, v8str(iso, "canvasSameSize"), v8::Number::New(iso, gStats.canvasSameSize)).Check();
   o->Set(ctx, v8str(iso, "slow12"), v8::Number::New(iso, gStats.slow12)).Check();
   o->Set(ctx, v8str(iso, "wallMax"), v8::Number::New(iso, gStats.wallMax)).Check();
   bool reset = a.Length() > 0 && a[0]->BooleanValue(iso);
@@ -287,6 +289,14 @@ static void callStaticV(const char* name, const char* sig, ...) {
 
 static void H_requestFrame(const v8::FunctionCallbackInfo<v8::Value>& a) { callStaticV("requestFrame", "()V"); }
 
+// Something visible changed outside an animation frame (timer, input, network): like a browser,
+// it is shown with the next vsync's frame rather than with a swap of its own.
+static bool gCompositeRequested = false;
+static void requestComposite() {
+  if (gCompositeRequested) return;
+  gCompositeRequested = true;
+  callStaticV("requestFrame", "()V");
+}
 static void H_setWake(const v8::FunctionCallbackInfo<v8::Value>& a) {
   callStaticV("setWake", "(D)V", (jdouble)num(a.GetIsolate()->GetCurrentContext(), a[0], -1));
 }
@@ -402,6 +412,8 @@ static void H_canvasSize(const v8::FunctionCallbackInfo<v8::Value>& a) {
   // like a browser over its limits: a canvas this large gets no bitmap (draws nothing)
   if (wd > kMaxCanvasSide || hd > kMaxCanvasSide || wd * hd > kMaxCanvasPixels) wd = hd = 0;
   int w = (int)wd, h = (int)hd;
+  gStats.canvasSize++;
+  if (c->kind != CanvasKind::None && w == c->w && h == c->h) gStats.canvasSameSize++;
   // Setting width/height always resets the bitmap (like the HTML spec), even to the same size.
   c->w = w;
   c->h = h;
@@ -779,7 +791,7 @@ JNIEXPORT void JNICALL RTFN(nStart)(JNIEnv* e, jclass) {
   v8::HandleScope hs(gRt->iso);
   callRt("start", 0, nullptr);
   afterTask();
-  if (gRt->dirty) composite();
+  if (gRt->dirty) requestComposite();
 }
 
 JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
@@ -795,8 +807,9 @@ JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
 }
 
 // One Choreographer frame: runs requestAnimationFrame callbacks; returns true if more are pending.
-JNIEXPORT jboolean JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
-  if (!gRt) return JNI_FALSE;
+JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
+  if (!gRt) return 0;
+  gCompositeRequested = false;
   v8::HandleScope hs(gRt->iso);
   // Choreographer frame time (CLOCK_MONOTONIC ms) in performance.now() terms
   double t0 = monoMs(), c0 = cpuMs();
@@ -806,7 +819,7 @@ JNIEXPORT jboolean JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
   afterTask();
   double c2 = cpuMs();
   bool drew = gRt->dirty;
-  if (gRt->dirty) composite();
+  if (gRt->dirty) composite();   // the only place frames are composited (once per vsync)
   double c3 = cpuMs();
   if (drew) { gStats.renderFrames++; gStats.cpuRender += c3 - c0; }
   double wall = monoMs() - t0;
@@ -819,7 +832,7 @@ JNIEXPORT jboolean JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
   gStats.cpuFrame += c3 - c0;
   gStats.frames++;
   gStats.frameMs += monoMs() - t0;
-  return !r.IsEmpty() && r->BooleanValue(gRt->iso);
+  return (!r.IsEmpty() && r->BooleanValue(gRt->iso) ? 1 : 0) | (drew ? 2 : 0);
 }
 
 // Timers: returns the delay to the next timer in ms (or -1).
@@ -828,7 +841,7 @@ JNIEXPORT jdouble JNICALL RTFN(nTimers)(JNIEnv* e, jclass) {
   v8::HandleScope hs(gRt->iso);
   auto r = callRt("timers", 0, nullptr);
   afterTask();
-  if (gRt->dirty) composite();
+  if (gRt->dirty) requestComposite();
   return r.IsEmpty() ? -1 : num(gRt->iso->GetCurrentContext(), r, -1);
 }
 
@@ -853,7 +866,7 @@ JNIEXPORT void JNICALL RTFN(nTouch)(JNIEnv* e, jclass, jint type, jintArray ids,
   v8::Local<v8::Value> a[] = {v8::Integer::New(iso, type), arr, v8::Integer::New(iso, changed)};
   callRt("touch", 3, a);
   afterTask();
-  if (gRt->dirty) composite();
+  if (gRt->dirty) requestComposite();
 }
 
 JNIEXPORT void JNICALL RTFN(nFileDone)(JNIEnv* e, jclass, jint id, jint status, jstring headers, jbyteArray body) {
@@ -871,7 +884,7 @@ JNIEXPORT void JNICALL RTFN(nFileDone)(JNIEnv* e, jclass, jint id, jint status, 
   v8::Local<v8::Value> a[] = {v8::Integer::New(iso, id), v8::Integer::New(iso, status), v8str(iso, h.c_str()), b};
   callRt("onHttp", 4, a);
   afterTask();
-  if (gRt->dirty) composite();
+  if (gRt->dirty) requestComposite();
 }
 
 JNIEXPORT void JNICALL RTFN(nImageDone)(JNIEnv* e, jclass, jint id, jobject bitmap) {
@@ -898,7 +911,7 @@ JNIEXPORT void JNICALL RTFN(nImageDone)(JNIEnv* e, jclass, jint id, jobject bitm
   v8::Local<v8::Value> a[] = {v8::Integer::New(iso, id), v8::Boolean::New(iso, ok), v8::Integer::New(iso, w), v8::Integer::New(iso, h)};
   callRt("onImage", 4, a);
   afterTask();
-  if (gRt->dirty) composite();
+  if (gRt->dirty) requestComposite();
 }
 
 JNIEXPORT void JNICALL RTFN(nWsEvent)(JNIEnv* e, jclass, jint id, jint type, jstring data) {
@@ -910,7 +923,7 @@ JNIEXPORT void JNICALL RTFN(nWsEvent)(JNIEnv* e, jclass, jint id, jint type, jst
                               v8::String::NewFromUtf8(iso, d.data(), v8::NewStringType::kNormal, (int)d.size()).ToLocalChecked()};
   callRt("onWs", 3, a);
   afterTask();
-  if (gRt->dirty) composite();
+  if (gRt->dirty) requestComposite();
 }
 
 // Calls __rt[name](args) with simple string payload (lifecycle, back key, audio decode results...)
@@ -922,7 +935,7 @@ JNIEXPORT void JNICALL RTFN(nEvent)(JNIEnv* e, jclass, jstring name, jstring pay
   v8::Local<v8::Value> a[] = {v8str(iso, n.c_str()), v8::String::NewFromUtf8(iso, p.data(), v8::NewStringType::kNormal, (int)p.size()).ToLocalChecked()};
   callRt("event", 2, a);
   afterTask();
-  if (gRt->dirty) composite();
+  if (gRt->dirty) requestComposite();
 }
 
 JNIEXPORT jint JNICALL RTFN(nCompositorTid)(JNIEnv* e, jclass) { return compTid(); }
@@ -951,7 +964,7 @@ JNIEXPORT jstring JNICALL RTFN(nEval)(JNIEnv* e, jclass, jstring code) {
     out = str(iso, r);
   }
   afterTask();
-  if (gRt->dirty) composite();
+  if (gRt->dirty) requestComposite();
   return jstr(e, out);
 }
 
