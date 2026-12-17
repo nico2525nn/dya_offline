@@ -315,6 +315,9 @@ public class MainActivity extends Activity {
 
     private void serveDebug(LocalSocket s) {
         try (LocalSocket sock = s) {
+            // only adb's shell user or this app itself (other apps on the device can reach abstract sockets)
+            int uid = sock.getPeerCredentials().getUid();
+            if (uid != android.os.Process.SHELL_UID && uid != android.os.Process.myUid()) return;
             BufferedReader in = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
             OutputStream out = sock.getOutputStream();
             for (String line; (line = in.readLine()) != null; ) {
