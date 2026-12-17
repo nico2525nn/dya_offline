@@ -49,6 +49,19 @@ static WebGL* gGL = nullptr;          // one WebGL context (the game has one)
 static v8::Global<v8::FunctionTemplate> gCtxTpl;
 static v8::Global<v8::ObjectTemplate> gObjTpl;   // WebGLBuffer, WebGLTexture, ... (1 internal field)
 
+// Texture images already specified (texture, target, level) -> format and size. Re-specifying
+// the same format and size with data is done as a sub-image upload: the same result without the
+// driver reallocating storage (three.js re-uploads bone matrices every frame this way).
+struct TexSpec { GLint ifmt; GLsizei w, h; GLenum format, type; };
+static std::map<uint64_t, TexSpec> gTexSpecs;
+static uint64_t specKey(WebGL* g, GLenum target, GLint level) {
+  int unit = (int)(g->activeTexture - GL_TEXTURE0);
+  if (unit < 0 || unit >= 32) return 0;
+  GLuint tex = target == GL_TEXTURE_2D ? g->tex2d[unit] : g->texCube[unit];
+  if (!tex) return 0;
+  return ((uint64_t)tex << 24) | ((uint64_t)(target & 0xffff) << 8) | (uint64_t)(level & 0xff);
+}
+
 static void applyFramebuffer(WebGL* g) {
   glBindFramebuffer(GL_FRAMEBUFFER, g->framebuffer ? g->framebuffer : g->canvas->fbo);
 }
@@ -56,6 +69,7 @@ static void applyFramebuffer(WebGL* g) {
 void webglRestoreState() { gGLOwner = GL_OWNER_NONE; }
 
 void webglReset() {
+  gTexSpecs.clear();
   delete gGL;
   gGL = nullptr;
   gGLOwner = GL_OWNER_NONE;
@@ -216,6 +230,7 @@ static void deleteShader(const FunctionCallbackInfo<Value>& a) { G(a); glDeleteS
 static void deleteTexture(const FunctionCallbackInfo<Value>& a) {
   auto g = G(a); GLuint n = unwrap(a[0]);
   for (int i = 0; i < 32; i++) { if (g->tex2d[i] == n) g->tex2d[i] = 0; if (g->texCube[i] == n) g->texCube[i] = 0; }
+  for (auto it = gTexSpecs.begin(); it != gTexSpecs.end();) { if ((it->first >> 24) == n) it = gTexSpecs.erase(it); else ++it; }
   glDeleteTextures(1, &n);
 }
 static void depthFunc(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->depthFunc = U(0); glDepthFunc(U(0)); }
@@ -531,9 +546,21 @@ static void texImage2D(const FunctionCallbackInfo<Value>& a) {
         p = tmp.data();
       }
     }
-    glTexImage2D(target, level, internalFormatFor(ifmt, format, type), w, h, 0, formatFor(format), typeFor(type), p);
+    GLint ifm = internalFormatFor(ifmt, format, type);
+    uint64_t key = specKey(g, target, level);
+    if (key && p) {
+      auto it = gTexSpecs.find(key);
+      if (it != gTexSpecs.end() && it->second.ifmt == ifm && it->second.w == w && it->second.h == h &&
+          it->second.format == format && it->second.type == type) {
+        glTexSubImage2D(target, level, 0, 0, w, h, formatFor(format), typeFor(type), p);
+        return;
+      }
+    }
+    glTexImage2D(target, level, ifm, w, h, 0, formatFor(format), typeFor(type), p);
+    if (key) gTexSpecs[key] = {ifm, w, h, format, type};
     return;
   }
+  { uint64_t key = specKey(g, target, level); if (key) gTexSpecs.erase(key); }
   GLenum format = U(3), type = U(4);
   int w = 0, h = 0;
   std::vector<uint8_t> px;

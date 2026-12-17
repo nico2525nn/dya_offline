@@ -4,6 +4,10 @@
 #include <android/bitmap.h>
 #include <android/native_window_jni.h>
 #include <libplatform/libplatform.h>
+#include <v8-profiler.h>
+
+#include <algorithm>
+#include <sstream>
 #include <stdlib.h>
 #include <time.h>
 
@@ -201,7 +205,8 @@ static jmethodID hostMethod(JNIEnv* e, const char* name, const char* sig) {
 }
 
 // Counters for measurements (read and reset by __host.stats())
-static struct { double frames = 0, composites = 0, frameMs = 0, compositeMs = 0; } gStats;
+static struct { double frames = 0, composites = 0, frameMs = 0, compositeMs = 0, cpuFrame = 0, cpuJs = 0, cpuComposite = 0, cpuMicro = 0; } gStats;
+static double cpuMs() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
 
 static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
@@ -211,6 +216,11 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   o->Set(ctx, v8str(iso, "composites"), v8::Number::New(iso, gStats.composites)).Check();
   o->Set(ctx, v8str(iso, "frameMs"), v8::Number::New(iso, gStats.frameMs)).Check();
   o->Set(ctx, v8str(iso, "compositeMs"), v8::Number::New(iso, gStats.compositeMs)).Check();
+  o->Set(ctx, v8str(iso, "cpuFrame"), v8::Number::New(iso, gStats.cpuFrame)).Check();
+  o->Set(ctx, v8str(iso, "cpuJs"), v8::Number::New(iso, gStats.cpuJs)).Check();
+  o->Set(ctx, v8str(iso, "cpuMicro"), v8::Number::New(iso, gStats.cpuMicro)).Check();
+  o->Set(ctx, v8str(iso, "cpuComposite"), v8::Number::New(iso, gStats.cpuComposite)).Check();
+  o->Set(ctx, v8str(iso, "threadCpu"), v8::Number::New(iso, cpuMs())).Check();
   bool reset = a.Length() > 0 && a[0]->BooleanValue(iso);
   CompStats cs = compStats(reset);
   o->Set(ctx, v8str(iso, "compositorFrames"), v8::Number::New(iso, cs.frames)).Check();
@@ -411,6 +421,42 @@ static void H_imageFree(const v8::FunctionCallbackInfo<v8::Value>& a) {
   if (im->premulTex) glDeleteTextures(1, &im->premulTex);
   gRt->images.erase(id);
 }
+// Debug: V8 CPU profile of the JS thread (self time by function), for finding hot spots.
+static v8::CpuProfiler* gProfiler = nullptr;
+static void H_profStart(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  if (!gProfiler) { gProfiler = v8::CpuProfiler::New(iso); gProfiler->SetSamplingInterval(250); }
+  gProfiler->StartProfiling(v8str(iso, "p"), true);
+}
+static void collect(const v8::CpuProfileNode* n, std::map<std::string, int>& self, v8::Isolate* iso) {
+  std::string key = str(iso, n->GetFunctionName());
+  if (key.empty()) key = "(anonymous)";
+  std::string url = n->GetScriptResourceNameStr();
+  size_t sl = url.rfind('/');
+  if (sl != std::string::npos) url = url.substr(sl + 1);
+  key += " " + url + ":" + std::to_string(n->GetLineNumber());
+  self[key] += n->GetHitCount();
+  for (int i = 0; i < n->GetChildrenCount(); i++) collect(n->GetChild(i), self, iso);
+}
+static void H_profStop(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  if (!gProfiler) return;
+  v8::CpuProfile* p = gProfiler->StopProfiling(v8str(iso, "p"));
+  if (!p) return;
+  std::map<std::string, int> self;
+  collect(p->GetTopDownRoot(), self, iso);
+  std::vector<std::pair<int, std::string>> v;
+  int total = 0;
+  for (auto& kv : self) { v.push_back({kv.second, kv.first}); total += kv.second; }
+  std::sort(v.rbegin(), v.rend());
+  double ms = (p->GetEndTime() - p->GetStartTime()) / 1000.0;
+  std::ostringstream o;
+  o << "samples " << total << " over " << ms << " ms\n";
+  for (size_t i = 0; i < v.size() && i < 60; i++) o << v[i].first << "\t" << v[i].second << "\n";
+  p->Delete();
+  a.GetReturnValue().Set(v8str(iso, o.str().c_str()));
+}
+
 static void H_randomBytes(const v8::FunctionCallbackInfo<v8::Value>& a) {
   if (!a[0]->IsArrayBufferView()) return;
   auto v = a[0].As<v8::ArrayBufferView>();
@@ -569,6 +615,8 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
   setFn(iso, host, "utf8Encode", H_utf8Encode);
   setFn(iso, host, "randomBytes", H_randomBytes);
   setFn(iso, host, "stats", H_stats);
+  setFn(iso, host, "profStart", H_profStart);
+  setFn(iso, host, "profStop", H_profStop);
   setFn(iso, host, "decodeAudio", H_decodeAudio);
   setFn(iso, host, "webglSetAlpha", H_webglSetAlpha);
   installWebGL(iso, host);
@@ -612,11 +660,18 @@ JNIEXPORT jboolean JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
   if (!gRt) return JNI_FALSE;
   v8::HandleScope hs(gRt->iso);
   // Choreographer frame time (CLOCK_MONOTONIC ms) in performance.now() terms
-  double t0 = monoMs();
+  double t0 = monoMs(), c0 = cpuMs();
   v8::Local<v8::Value> a[] = {v8::Number::New(gRt->iso, ts - gRt->t0)};
   auto r = callRt("frame", 1, a);
+  double c1 = cpuMs();
   afterTask();
+  double c2 = cpuMs();
   if (gRt->dirty) composite();
+  double c3 = cpuMs();
+  gStats.cpuJs += c1 - c0;
+  gStats.cpuMicro += c2 - c1;
+  gStats.cpuComposite += c3 - c2;
+  gStats.cpuFrame += c3 - c0;
   gStats.frames++;
   gStats.frameMs += monoMs() - t0;
   return !r.IsEmpty() && r->BooleanValue(gRt->iso);
@@ -738,6 +793,7 @@ JNIEXPORT void JNICALL RTFN(nDestroy)(JNIEnv* e, jclass) {
   gRt->images.clear();
   webglReset();
   c2dReset();
+  if (gProfiler) { gProfiler->Dispose(); gProfiler = nullptr; }
   {
     v8::HandleScope hs(iso);
     auto ctx = v8::Local<v8::Context>::New(iso, gRt->ctx);
