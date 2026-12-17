@@ -12,6 +12,7 @@
 #include <time.h>
 
 #include <fcntl.h>
+#include <sys/system_properties.h>
 #include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -666,6 +667,16 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
   // One runtime per process: a previous one that is still alive (its thread blocked) is not
   // reused from another thread; the caller falls back to the WebView.
   if (gRt) { LOGE("a previous runtime is still running"); return JNI_FALSE; }
+  {
+    // debuggable builds: `adb shell setprop debug.dyart.failinit 1` makes the start fail (tests
+    // the fallback to the WebView)
+    std::string bj = fromJ(e, boot);
+    char v[PROP_VALUE_MAX] = {0};
+    if (bj.find("\"debug\":true") != std::string::npos && __system_property_get("debug.dyart.failinit", v) > 0 && v[0] == '1') {
+      LOGE("start failure forced (debug.dyart.failinit)");
+      return JNI_FALSE;
+    }
+  }
   AAssetManager* am = AAssetManager_fromJava(e, assets);
   if (!gPlatform) {
 #if defined(__aarch64__)
