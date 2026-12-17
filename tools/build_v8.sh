@@ -78,6 +78,7 @@ v8_use_external_startup_data = false
 v8_enable_i18n_support = false
 v8_enable_webassembly = false
 v8_enable_temporal_support = false   # Temporal needs Rust crates outside the monolith; the game does not use it
+v8_enable_partition_alloc = false    # an embedder with the system malloc (V8 would free malloc memory through PartitionAlloc)
 v8_enable_pointer_compression = true
 v8_enable_sandbox = false   # needs Chromium's hardened libc++; the NDK libc++ is used here
 v8_enable_sparkplug = true

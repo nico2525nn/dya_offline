@@ -107,7 +107,7 @@ fi
 mkdir -p "$OUT/native/lib" "$OUT/native/assets/v8"
 for ABI in arm64-v8a x86_64; do
   case "$ABI" in arm64-v8a) TRIPLE=aarch64-linux-android ;; x86_64) TRIPLE=x86_64-linux-android ;; esac
-  BDIR="build/native/$ABI"
+  BDIR="build/native/$V8_MODE/$ABI"   # per V8 mode: the two use different NDKs and settings
   "$CMAKE" -Wno-deprecated -S "$APP/cpp" -B "$BDIR" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DCMAKE_MAKE_PROGRAM="$NINJA" \
     -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_shared \
@@ -116,7 +116,7 @@ for ABI in arm64-v8a x86_64; do
   mkdir -p "$OUT/native/lib/$ABI" "$OUT/native/assets/v8/$ABI"
   rm -f "$OUT/native/lib/$ABI/"*.so
   cp "$BDIR/libdyart.so" "$NDK_HOST/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$OUT/native/lib/$ABI/"
-  "$STRIP" --strip-unneeded "$OUT/native/lib/$ABI/libdyart.so"
+  "$STRIP" --strip-unneeded "$OUT/native/lib/$ABI/libdyart.so" "$OUT/native/lib/$ABI/libc++_shared.so"
   if [ "$V8_MODE" = prebuilt ]; then
     cp "$V8_DIR/lib/$ABI/libv8android.so" "$OUT/native/lib/$ABI/"
     cp "$V8_DIR/snapshot/$ABI/snapshot_blob.bin" "$OUT/native/assets/v8/$ABI/"

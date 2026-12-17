@@ -1,0 +1,4 @@
+# SHA-256 of the V8 libraries tools/build_v8.sh produced for this repository (V8 16.0.141.28, the
+# toolchain from the V8 checkout). A rebuild may differ if the toolchain differs; build_apk.sh notes it.
+b2d250f0fc7bbe5b4b820ab086d2a7e936e55c9f2714a9425e595487fbeddc4b  arm64-v8a/libv8_monolith.a
+0a2262a3f3a80548d3768508cee2cbe45af2d82f3f1482320ce5ac7e62122d20  x86_64/libv8_monolith.a
