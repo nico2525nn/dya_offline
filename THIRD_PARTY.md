@@ -1,7 +1,7 @@
 # Third-party components
 
-The APK is built from the code in this repository (GPL-3.0-or-later) and, for the experimental
-native runtime (`android/app/src/main/cpp`, selected in the settings; off by default), the
+The APK is built from the code in this repository (GPL-3.0-or-later) and, for the native
+runtime (`android/app/src/main/cpp`; the default engine, with the WebView as the fallback), the
 binary components below. None of them is committed; `tools/build_apk.sh` fetches or copies them
 at build time. All licenses are compatible with GPL-3.0.
 

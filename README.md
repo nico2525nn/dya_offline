@@ -19,11 +19,11 @@ Android 版ブラウザゲーム「ダイナマイト野球」（https://dya.jp/
 | 外部サイトへのリンク（ゲーム一覧、宣伝バナー、YouTube など） | 開かない。「アプリ内では開けません」と表示する |
 | 戻るキー | 操作説明では 1 ページずつ戻る。それ以外は終了確認を表示（Android 13 以降は予測型の戻る操作に対応） |
 | データ更新 | 終了確認の「設定」→「データ更新」で再取得（オンライン時のみ） |
-| 実行エンジン（試験中） | 終了確認の「設定」で WebView（標準）とネイティブ実行（WebView を使わずに同じゲームファイルを動かす、`docs/native-runtime.md`）を切り替え。既定は WebView |
+| 実行エンジン | 既定はネイティブ実行（WebView を使わずに同じゲームファイルを動かす、`docs/native-runtime.md`）。終了確認の「設定」→「実行エンジン切替」で WebView に切り替えられる。ネイティブ実行を起動できない端末（GLES 3 が無いなど）では自動で WebView を使う |
 
 ## 通信の制限
 
-WebView からの通信は既定で遮断します（許可リスト方式）。
+通信は既定で遮断します（許可リスト方式）。どちらの実行エンジンでも同じ規則です（ネイティブ実行では Java 側の `Host.http`・`WsClient` が同じ許可リストを確認します）。
 
 - `dya.jp`: 端末内に保存したファイルだけを返します。サイトへは出ません（テレメトリの送信も遮断）。
 - `db.dya.jp`、`sv2.splaxserver.net`: オンライン対戦とアカウントにだけ許可します。
@@ -43,19 +43,25 @@ WebView からの通信は既定で遮断します（許可リスト方式）。
 
 描画解像度は元のゲームの自動調整に任せています。上限は設けていません。
 
-APK 本体は約 46KB です。初回取得で端末に約 14MB（ゲーム約 10.4MB、操作説明約 3.7MB）を保存します。
+APK は約 13MB です（大半はネイティブ実行の V8 と描画ライブラリで、arm64-v8a と x86_64 の 2 種類を含みます）。初回取得で端末に約 14MB（ゲーム約 10.4MB、操作説明約 3.7MB）を保存します。
+
+ネイティブ実行は、JIT 付きの V8 をアプリのプロセス内で動かします。WebView のようなプロセス分離と自動更新はありません。詳しくは `docs/native-runtime.md` の「Security model and its limits」を参照してください。
 
 ## 必要なもの（ビルド）
 
 - JDK（`javac`、`keytool`）
 - Android SDK（build-tools 36.0.0、platforms android-36）
-- `zip`、`adb`（インストール用）
+- Android NDK 27.1.12297006（`ANDROID_NDK_ROOT` で別の場所も指定可）
+- CMake と Ninja（SDK マネージャーの cmake に同梱）
+- `zip`、`curl`、`unzip`、`tar`、`sha256sum`
+- 初回ビルド時のネットワーク接続（V8 のビルド済みパッケージを npm から取得し、SHA-256 を確認します。`build/` に保存され、コミットはしません）
+- `adb`（インストール用）
 
 ## ビルドと導入
 
 ```sh
 ./tools/build_apk.sh              # build/DYAOffline.apk（通常版）
-DYA_DEBUG=1 ./tools/build_apk.sh  # デバッグ版（WebView の DevTools 有効）
+DYA_DEBUG=1 ./tools/build_apk.sh  # デバッグ版（WebView の DevTools とネイティブ実行のデバッグ用ソケット有効）
 DYA_VERSION_CODE=2 ./tools/build_apk.sh  # 版番号を上げる場合（任意）
 adb install -r build/DYAOffline.apk
 ```
@@ -73,6 +79,10 @@ adb install -r build/DYAOffline.apk
 - `android/app/src/main/java/jp/dya/offline/SiteSync.java`: 取得・保存・パッチ適用（一時フォルダに組み立て、旧データを残したまま差し替え、起動時に復旧）
 - `android/app/src/main/java/jp/dya/offline/PatchEngine.java`: `patches.json` の適用
 - `android/app/src/main/assets/setup/`: `patches.json`、取得するファイル一覧（ファイル名のみ）
+- `android/app/src/main/cpp/`: ネイティブ実行（V8 の組み込み、WebGL と Canvas 2D の GLES 実装、音声）
+- `android/app/src/main/java/jp/dya/offline/rt/`: ネイティブ実行の Java 側（画面、通信、文字の描画、ダイアログ）
+- `android/app/src/main/assets/runtime/prelude.js`: ネイティブ実行のブラウザ環境（DOM/BOM の模倣）
+- `android/app/src/main/assets/licenses/`: 同梱するサードパーティのライセンス本文（`THIRD_PARTY.md`）
 
 ## 既知の制限
 
@@ -81,4 +91,4 @@ adb install -r build/DYAOffline.apk
 - 大きい画面（タブレットなど）では、Android 16 以降の仕様で縦向きを固定できず、横向きでも表示されます。
 - オンライン対戦の実際の対戦（相手プレイヤーとの試合）は、1 人では確認できていません。
 - バットカーソルは元のゲームどおり、指の移動量の 0.5 倍で動きます（1:1 にすると細かい操作がしにくかったため、変更しません）。
-- FPS は実機で未計測です。
+- ネイティブ実行の CPU 使用量と描画間隔は Xperia 1 III で計測しました（打撃画面、WebView より CPU 時間が約 66% 少なく、描画間隔の中央値は同じ）。

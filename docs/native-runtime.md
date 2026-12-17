@@ -1,9 +1,10 @@
-# Native runtime (experimental)
+# Native runtime
 
 A browser-like host that runs the downloaded, patched game files (m.html scripts, dya.js,
 socket.js, three.js r109, GLTFLoader, SkeletonUtils) without a WebView. The game code is not
-ported or rewritten; the runtime provides the web APIs it calls. The WebView path stays the
-default; the native runtime is selected by a setting.
+ported or rewritten; the runtime provides the web APIs it calls. It is the default engine; the
+WebView stays as the fallback (selected in the settings, and used automatically when the runtime
+cannot start, e.g. without GLES 3).
 
 ## M0: web APIs the game and three.js r109 use
 
@@ -120,7 +121,9 @@ online lobby). Only the members below were touched.
 
 ### Selecting the engine
 
-Exit dialog → 設定 → 実行エンジン (WebView default / native). For tests:
-`adb shell am start -n jp.dya.offline/.MainActivity --es engine native|webview` (persisted).
+Exit dialog → 設定 → 実行エンジン切替 (native is the default; WebView). For tests, release builds:
+`adb shell am broadcast -f 0x20 -n jp.dya.offline/.EngineReceiver --es engine native|webview`
+(persisted; the receiver requires the DUMP permission, which only the shell has). Debuggable
+builds also take `adb shell am start -n jp.dya.offline/.MainActivity --es engine native|webview`.
 Debuggable builds open a debug socket: `adb forward tcp:9334 localabstract:dyart_debug`, then one
 JSON string of JavaScript per line; the reply is one JSON string per line.
