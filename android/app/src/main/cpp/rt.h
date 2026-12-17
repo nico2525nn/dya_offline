@@ -91,6 +91,7 @@ void compWindowSize(int* w, int* h);
 void compSubmit(CompFrame&& f);
 std::vector<CompDone> compTakeDone(bool wait);
 CompStats compStats(bool reset);
+int compTid();
 // gfx.cc (presentation)
 GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs);   // texture to show (0 if none)
 void canvasRelease(Canvas* c, int buf);

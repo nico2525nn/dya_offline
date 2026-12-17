@@ -725,6 +725,8 @@ JNIEXPORT void JNICALL RTFN(nEvent)(JNIEnv* e, jclass, jstring name, jstring pay
   if (gRt->dirty) composite();
 }
 
+JNIEXPORT jint JNICALL RTFN(nCompositorTid)(JNIEnv* e, jclass) { return compTid(); }
+
 JNIEXPORT void JNICALL RTFN(nPause)(JNIEnv* e, jclass, jboolean paused) { audioPause(paused); }
 
 // Tears the page down: V8 isolate, GL context (with every object the page made), audio.

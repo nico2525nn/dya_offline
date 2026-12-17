@@ -103,6 +103,7 @@ public final class NativeRuntime {
                 Log.e(TAG, "runtime failed to start");
                 return;
             }
+            startHints();
             nStart();
         });
     }
@@ -140,6 +141,7 @@ public final class NativeRuntime {
             if (!destroyed) {
                 try { nEvent("unload", ""); } catch (Throwable ignored) { }
                 destroyed = true;
+                closeHints();
                 js.removeCallbacks(timerTask);
                 nDestroy();
             }
@@ -172,9 +174,41 @@ public final class NativeRuntime {
             framePosted = false;
             if (destroyed) return;
             if (paused) { framePosted = true; return; }   // re-posted on resume
-            if (nFrame(frameTimeNanos / 1e6)) requestFrame();
+            long t0 = System.nanoTime();
+            boolean more = nFrame(frameTimeNanos / 1e6);
+            reportWork(System.nanoTime() - t0);
+            if (more) requestFrame();
         }
     };
+
+    // ADPF: tell the system how long each frame's work takes on the JS and compositor threads, so
+    // the CPU is clocked for the display's frame deadline (as HWUI does for its RenderThread).
+    private Object hintSession;
+
+    private void startHints() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return;
+        try {
+            android.os.PerformanceHintManager phm = activity.getSystemService(android.os.PerformanceHintManager.class);
+            if (phm == null) return;
+            int comp = nCompositorTid();
+            int[] tids = comp > 0 ? new int[] {android.os.Process.myTid(), comp} : new int[] {android.os.Process.myTid()};
+            float hz = activity.getDisplay() != null ? activity.getDisplay().getRefreshRate() : 60f;
+            hintSession = phm.createHintSession(tids, (long) (1e9 / Math.max(30f, hz)));
+        } catch (Throwable t) {
+            hintSession = null;
+        }
+    }
+
+    private void reportWork(long nanos) {
+        if (hintSession == null || android.os.Build.VERSION.SDK_INT < 31) return;
+        try { ((android.os.PerformanceHintManager.Session) hintSession).reportActualWorkDuration(Math.max(1, nanos)); } catch (Throwable ignored) { }
+    }
+
+    private void closeHints() {
+        if (hintSession == null || android.os.Build.VERSION.SDK_INT < 31) return;
+        try { ((android.os.PerformanceHintManager.Session) hintSession).close(); } catch (Throwable ignored) { }
+        hintSession = null;
+    }
 
     void requestFrame() {
         if (framePosted || choreographer == null) return;
@@ -256,5 +290,6 @@ public final class NativeRuntime {
     static native String nEval(String code);
     static native void nAudioPcm(int id, short[] pcm, int rate, int channels);
     static native void nPause(boolean paused);
+    static native int nCompositorTid();
     static native void nDestroy();
 }

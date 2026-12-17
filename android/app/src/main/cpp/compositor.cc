@@ -7,6 +7,9 @@
 
 #include <pthread.h>
 
+#include <unistd.h>
+
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -35,6 +38,8 @@ static EGLContext gCtx = EGL_NO_CONTEXT;
 static EGLSurface gPb = EGL_NO_SURFACE, gWin = EGL_NO_SURFACE;
 static int gW = 0, gH = 0;
 static CompStats gStatsC;
+static std::atomic<int> gTid{0};
+int compTid() { return gTid.load(); }
 
 // ---- drawing (compositor context)
 static GLuint gProg = 0, gVao = 0, gVbo = 0;
@@ -89,6 +94,7 @@ static double nowMs() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t
 
 static void run() {
   pthread_setname_np(pthread_self(), "dya-compositor");
+  gTid = gettid();
   eglMakeCurrent(gDpy, gPb, gPb, gCtx);
   setupGL();
   std::unique_lock<std::mutex> lk(gMu);
