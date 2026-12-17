@@ -371,9 +371,12 @@ static void H_canvasSize(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto ctx = a.GetIsolate()->GetCurrentContext();
   Canvas* c = canvasById((int)num(ctx, a[0]));
   if (!c) return;
-  int w = (int)num(ctx, a[1], 300), h = (int)num(ctx, a[2], 150);
-  if (w < 0) w = 0;
-  if (h < 0) h = 0;
+  double wd = num(ctx, a[1], 300), hd = num(ctx, a[2], 150);
+  if (!(wd >= 0)) wd = 0;
+  if (!(hd >= 0)) hd = 0;
+  // like a browser over its limits: a canvas this large gets no bitmap (draws nothing)
+  if (wd > kMaxCanvasSide || hd > kMaxCanvasSide || wd * hd > kMaxCanvasPixels) wd = hd = 0;
+  int w = (int)wd, h = (int)hd;
   // Setting width/height always resets the bitmap (like the HTML spec), even to the same size.
   c->w = w;
   c->h = h;

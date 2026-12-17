@@ -126,6 +126,9 @@ Canvas* canvasById(int id);
 Image* imageById(int id);
 JNIEnv* env();
 jclass hostClass();
+// Largest canvas / pixel readback the runtime accepts (pixels); larger canvases get no bitmap.
+constexpr double kMaxCanvasPixels = 8192.0 * 8192.0;
+constexpr int kMaxCanvasSide = 16384;
 extern std::atomic<int> gAudioGen;   // audio decodes carry it; results for an older page are dropped
 jstring jstr(JNIEnv* e, const std::string& s);   // UTF-8 -> Java string (not via modified UTF-8)
 std::string str(v8::Isolate* iso, v8::Local<v8::Value> v);

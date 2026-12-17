@@ -800,16 +800,33 @@ static void strokeText(const FunctionCallbackInfo<Value>& a) {}   // not used by
 static void getImageData(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
   CTXN; auto c = C(a);
-  int x = (int)N(0), y = (int)N(1), w = (int)N(2), h = (int)N(3);
+  double xd = num(ctx, a[0]), yd = num(ctx, a[1]), wd = num(ctx, a[2]), hd = num(ctx, a[3]);
   Canvas* cv = c->canvas;
-  if (w <= 0 || h <= 0) return;
-  canvasResolve(cv);
-  webglRestoreState();
+  if (!(wd >= 1 && hd >= 1) || !std::isfinite(xd) || !std::isfinite(yd)) {
+    iso->ThrowException(v8::Exception::RangeError(v8str(iso, "getImageData: the source width or height is 0 or invalid")));
+    return;
+  }
+  if (wd * hd > (double)kMaxCanvasPixels) {
+    iso->ThrowException(v8::Exception::RangeError(v8str(iso, "getImageData: the area is too large")));
+    return;
+  }
+  int w = (int)wd, h = (int)hd;
+  // only the part inside the canvas is read; the rest stays transparent black
+  double x0 = std::max(xd, 0.0), y0 = std::max(yd, 0.0), x1 = std::min(xd + w, (double)cv->w), y1 = std::min(yd + h, (double)cv->h);
   std::vector<uint8_t> px((size_t)w * h * 4, 0);
-  glBindFramebuffer(GL_FRAMEBUFFER, cv->fbo);
-  glPixelStorei(GL_PACK_ALIGNMENT, 1);
-  // GL rows are bottom first
-  glReadPixels(x, cv->h - y - h, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+  if (x1 > x0 && y1 > y0) {
+    int rx = (int)x0, ry = (int)y0, rw = (int)x1 - rx, rh = (int)y1 - ry;
+    int ox = rx - (int)xd, oy = ry - (int)yd;   // where the read part goes in the result (top row first)
+    canvasResolve(cv);
+    webglRestoreState();
+    std::vector<uint8_t> part((size_t)rw * rh * 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, cv->fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(rx, cv->h - ry - rh, rw, rh, GL_RGBA, GL_UNSIGNED_BYTE, part.data());   // bottom row first
+    // into px bottom row first as well (flipped below)
+    for (int r = 0; r < rh; r++)
+      memcpy(&px[((size_t)(h - 1 - (oy + rh - 1 - r)) * w + ox) * 4], &part[(size_t)r * rw * 4], (size_t)rw * 4);
+  }
   auto ab = v8::ArrayBuffer::New(iso, px.size());
   uint8_t* out = (uint8_t*)ab->GetBackingStore()->Data();
   for (int r = 0; r < h; r++) {
