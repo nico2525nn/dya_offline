@@ -138,7 +138,7 @@ static void parseFont(State& s, const std::string& f) {
 // when something reads the canvas. Text comes from an atlas of strings rasterized by the platform.
 // Paths are filled with stencil-then-cover outside the batch.
 
-struct Vtx { float x, y, u, v, r, g, b, a, c0, c1, c2, c3, mode; };
+struct Vtx { float x, y, u, v, r, g, b, a, c0, c1, c2, c3, mode, aux; };
 static std::vector<Vtx> gBatch;
 static Canvas* gBatchTarget = nullptr;
 static GLuint gBatchTex = 0;
@@ -166,15 +166,23 @@ static void ensurePrograms() {
   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
   gQuadProg = compileProgram(
       "#version 300 es\nlayout(location=0) in vec2 aPos; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aColor;\n"
-      "layout(location=3) in vec4 aClamp; layout(location=4) in float aMode; uniform vec2 uSize;\n"
-      "out vec2 vUV; out vec4 vColor; out vec4 vClamp; flat out int vMode;\n"
-      "void main(){ vUV = aUV; vColor = aColor; vClamp = aClamp; vMode = int(aMode + 0.5);\n"
+      "layout(location=3) in vec4 aClamp; layout(location=4) in float aMode; layout(location=5) in float aAux; uniform vec2 uSize;\n"
+      "out vec2 vUV; out vec4 vColor; out vec4 vClamp; flat out int vMode; flat out float vAux;\n"
+      "void main(){ vUV = aUV; vColor = aColor; vClamp = aClamp; vMode = int(aMode + 0.5); vAux = aAux;\n"
       "  gl_Position = vec4(aPos.x / uSize.x * 2.0 - 1.0, 1.0 - aPos.y / uSize.y * 2.0, 0.0, 1.0); }\n",
-      "#version 300 es\nprecision highp float; in vec2 vUV; in vec4 vColor; in vec4 vClamp; flat in int vMode;\n"
+      "#version 300 es\nprecision highp float; in vec2 vUV; in vec4 vColor; in vec4 vClamp; flat in int vMode; flat in float vAux;\n"
       "uniform sampler2D uImg; uniform sampler2D uAtlas; out vec4 o;\n"
+      // Skia's A8 text "preblend" for a paint luminance vAux, with the gamma Chrome uses on Android
+      // (exponent 1.4, contrast 0; fitted against the WebView's canvas text)
+      "float preblend(float raw, float src) {\n"
+      "  float dst = 1.0 - src; float linSrc = pow(src, 1.4); float linDst = pow(dst, 1.4);\n"
+      "  float a = raw;\n"
+      "  if (abs(src - dst) < 1.0 / 256.0) return a;\n"
+      "  float outv = pow(linSrc * a + (1.0 - a) * linDst, 1.0 / 1.4);\n"
+      "  return clamp((outv - dst) / (src - dst), 0.0, 1.0); }\n"
       "void main(){ vec2 uv = clamp(vUV, vClamp.xy, vClamp.zw);\n"
       "  if (vMode == 0) o = texture(uImg, uv) * vColor;\n"
-      "  else if (vMode == 1) o = vColor * texture(uAtlas, uv).r;\n"
+      "  else if (vMode == 1) o = vColor * (vAux < 0.0 ? texture(uAtlas, uv).r : preblend(texture(uAtlas, uv).r, vAux));\n"
       "  else o = vColor; }\n");
   glUseProgram(gQuadProg);
   glUniform1i(glGetUniformLocation(gQuadProg, "uImg"), 0);
@@ -190,6 +198,7 @@ static void ensurePrograms() {
   glEnableVertexAttribArray(2); glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, st, (void*)offsetof(Vtx, r));
   glEnableVertexAttribArray(3); glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, st, (void*)offsetof(Vtx, c0));
   glEnableVertexAttribArray(4); glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, st, (void*)offsetof(Vtx, mode));
+  glEnableVertexAttribArray(5); glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, st, (void*)offsetof(Vtx, aux));
   glBindVertexArray(0);
   // text atlas (8-bit coverage)
   glActiveTexture(GL_TEXTURE1);
@@ -290,12 +299,12 @@ static void batchFor(Canvas2D* c, GLuint tex) {
 }
 
 // A quad with corners p[0..3] (TL, TR, BL, BR) and texture coordinates.
-static void pushQuad(const float p[4][2], float u0, float v0, float u1, float v1, const float col[4], const float clampR[4], float mode) {
+static void pushQuad(const float p[4][2], float u0, float v0, float u1, float v1, const float col[4], const float clampR[4], float mode, float aux = 0) {
   float uv[4][2] = {{u0, v0}, {u1, v0}, {u0, v1}, {u1, v1}};
   static const int idx[6] = {0, 1, 2, 2, 1, 3};
   for (int k = 0; k < 6; k++) {
     int i = idx[k];
-    gBatch.push_back({p[i][0], p[i][1], uv[i][0], uv[i][1], col[0], col[1], col[2], col[3], clampR[0], clampR[1], clampR[2], clampR[3], mode});
+    gBatch.push_back({p[i][0], p[i][1], uv[i][0], uv[i][1], col[0], col[1], col[2], col[3], clampR[0], clampR[1], clampR[2], clampR[3], mode, aux});
   }
 }
 
@@ -608,6 +617,8 @@ static void stroke(const FunctionCallbackInfo<Value>& a) {
 }
 
 static const float kNoClamp[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
+static bool gRawText = false;   // tests: text coverage without the gamma step
+static void setRawText(const FunctionCallbackInfo<Value>& a) { gRawText = a[0]->BooleanValue(a.GetIsolate()); }
 
 static void fillRect(const FunctionCallbackInfo<Value>& a) {
   CTXN; auto c = C(a); float x = N(0), y = N(1), w = N(2), h = N(3);
@@ -730,11 +741,11 @@ static void fillText(const FunctionCallbackInfo<Value>& a) {
   else if (s.textBaseline == "bottom") y -= s.fontPx * 0.12f;
   bool axis = s.m[1] == 0 && s.m[2] == 0 && s.m[0] > 0 && s.m[3] > 0;
   Pt o = xf(s, x, y);
-  // whole-pixel placement; the fractional part goes to the rasterizer (quarter pixels)
-  float bx = floorf(o.x), by = floorf(o.y);
-  float fx = axis ? roundf((o.x - bx) * 4) / 4 : 0, fy = axis ? roundf((o.y - by) * 4) / 4 : 0;
+  // like Skia's axis-aligned text: x in quarter pixels (the fraction goes to the rasterizer),
+  // the baseline on a whole pixel
+  float bx = floorf(o.x), by = axis ? floorf(o.y + 0.5f) : floorf(o.y);
+  float fx = axis ? roundf((o.x - bx) * 4) / 4 : 0, fy = 0;
   if (fx >= 1) { bx += 1; fx = 0; }
-  if (fy >= 1) { by += 1; fy = 0; }
   const TextEntry* t = textEntry(text, s.fontPx * scale, s.bold, s.letterPx * scale, fx, fy);
   if (!t->ok) return;
   batchFor(c, 0);
@@ -755,9 +766,46 @@ static void fillText(const FunctionCallbackInfo<Value>& a) {
   float cl[4] = {u0 + 0.5f / A, v0 + 0.5f / A, u1 - 0.5f / A, v1 - 0.5f / A};
   float col[4];
   premulColor(s.fill, s.alpha, col);
-  pushQuad(q, u0, v0, u1, v1, col, cl, 1);
+  // Skia picks the text gamma table from the paint luminance, quantized to 3 bits
+  int R = (int)lroundf(s.fill.r * 255), Gc = (int)lroundf(s.fill.g * 255), Bc = (int)lroundf(s.fill.b * 255);
+  int lum = (R * 54 + Gc * 183 + Bc * 19) >> 8;
+  int idx = lum >> 5;
+  int srcI = (idx << 5) | (idx << 2) | (idx >> 1);
+  pushQuad(q, u0, v0, u1, v1, col, cl, 1, gRawText ? -1.0f : srcI / 255.0f);
 }
 static void strokeText(const FunctionCallbackInfo<Value>& a) {}   // not used by the game
+
+// getImageData(x, y, w, h) -> {width, height, data: Uint8ClampedArray} (unpremultiplied, like the browser)
+static void getImageData(const FunctionCallbackInfo<Value>& a) {
+  auto iso = a.GetIsolate();
+  CTXN; auto c = C(a);
+  int x = (int)N(0), y = (int)N(1), w = (int)N(2), h = (int)N(3);
+  Canvas* cv = c->canvas;
+  if (w <= 0 || h <= 0) return;
+  canvasResolve(cv);
+  webglRestoreState();
+  std::vector<uint8_t> px((size_t)w * h * 4, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, cv->fbo);
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  // GL rows are bottom first
+  glReadPixels(x, cv->h - y - h, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+  auto ab = v8::ArrayBuffer::New(iso, px.size());
+  uint8_t* out = (uint8_t*)ab->GetBackingStore()->Data();
+  for (int r = 0; r < h; r++) {
+    const uint8_t* src = &px[(size_t)(h - 1 - r) * w * 4];
+    uint8_t* dst = out + (size_t)r * w * 4;
+    for (int i = 0; i < w; i++) {
+      unsigned al = src[i * 4 + 3];
+      for (int k = 0; k < 3; k++) dst[i * 4 + k] = al ? (uint8_t)std::min(255u, (src[i * 4 + k] * 255 + al / 2) / al) : 0;
+      dst[i * 4 + 3] = (uint8_t)al;
+    }
+  }
+  auto o = v8::Object::New(iso);
+  o->Set(ctx, v8str(iso, "width"), v8::Integer::New(iso, w)).Check();
+  o->Set(ctx, v8str(iso, "height"), v8::Integer::New(iso, h)).Check();
+  o->Set(ctx, v8str(iso, "data"), v8::Uint8ClampedArray::New(ab, 0, px.size())).Check();
+  a.GetReturnValue().Set(o);
+}
 
 static void measureText(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
@@ -838,7 +886,7 @@ void installCanvas2D(v8::Isolate* iso, Local<v8::Object> host) {
 #define X(n) {#n, n},
       X(save) X(restore) X(translate) X(scale) X(rotate) X(transform) X(setTransform) X(resetTransform) X(beginPath) X(closePath)
       X(moveTo) X(lineTo) X(arc) X(rect) X(quadraticCurveTo) X(bezierCurveTo) X(fill) X(stroke) X(fillRect) X(strokeRect) X(clearRect)
-      X(drawImage) X(fillText) X(strokeText) X(measureText)
+      X(drawImage) X(fillText) X(strokeText) X(measureText) X(getImageData)
 #undef X
   };
   for (auto& e : fns) proto->Set(iso, e.n, v8::FunctionTemplate::New(iso, e.f));
@@ -855,6 +903,7 @@ void installCanvas2D(v8::Isolate* iso, Local<v8::Object> host) {
   kCanvasId.Set(iso, v8::String::NewFromUtf8Literal(iso, "__canvasId", v8::NewStringType::kInternalized));
   host->Set(ctx, v8str(iso, "CanvasRenderingContext2D"), ft->GetFunction(ctx).ToLocalChecked()).Check();
   setFn(iso, host, "context2d", contextObject);
+  setFn(iso, host, "textRaw", setRawText);
 }
 
 }  // namespace rt

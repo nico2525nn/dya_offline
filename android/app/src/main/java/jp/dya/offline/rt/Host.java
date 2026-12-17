@@ -211,10 +211,20 @@ public final class Host {
 
     private static Paint textPaint(float px, boolean isBold, float letter) {
         if (regular == null) {
-            regular = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL);
-            bold = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD);
+            // weights as numbers: with the variable system Roboto, the BOLD style alone does not
+            // select the 700 instance
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                regular = Typeface.create(Typeface.SANS_SERIF, 400, false);
+                bold = Typeface.create(Typeface.SANS_SERIF, 700, false);
+            } else {
+                regular = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL);
+                bold = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD);
+            }
             paint.setTextLocale(Locale.JAPAN);   // the page is lang="ja": Japanese CJK glyph forms
+            // like Chrome's canvas text: fractional sizes and advances, no hinting
             paint.setSubpixelText(true);
+            paint.setLinearText(true);
+            paint.setHinting(Paint.HINTING_ON);
         }
         paint.setTypeface(isBold ? bold : regular);
         paint.setTextSize(px);
@@ -223,14 +233,15 @@ public final class Host {
     }
 
     static float measureText(String text, float px, boolean isBold, float letter) {
-        return textPaint(px, isBold, letter).measureText(text);
+        // measureText rounds up; the run advance is the exact width Chrome reports
+        return textPaint(px, isBold, letter).getRunAdvance(text, 0, text.length(), 0, text.length(), false, text.length());
     }
 
     /** ALPHA_8 bitmap of text; meta gets the pen origin (x, y) inside the bitmap. */
     static Bitmap rasterText(String text, float px, boolean isBold, float letter, float fx, float fy, float[] meta) {
         Paint p = textPaint(px, isBold, letter);
         Paint.FontMetrics fm = p.getFontMetrics();
-        float w = p.measureText(text);
+        float w = p.getRunAdvance(text, 0, text.length(), 0, text.length(), false, text.length());
         int pad = (int) Math.ceil(px * 0.25f) + 2;
         int ox = pad;
         int oy = pad + (int) Math.ceil(-fm.top);
@@ -238,7 +249,12 @@ public final class Host {
         int bh = (int) Math.ceil(fm.bottom - fm.top) + 2 * pad + 1;
         if (bw <= 0 || bh <= 0 || bw > 8192 || bh > 8192) return null;
         Bitmap b = Bitmap.createBitmap(bw, bh, Bitmap.Config.ALPHA_8);
-        new Canvas(b).drawText(text, ox + fx, oy + fy, p);
+        // as an outline: plain anti-aliased coverage, without the platform's text gamma (the
+        // runtime applies Chrome's when it draws the text)
+        android.graphics.Path path = new android.graphics.Path();
+        p.getTextPath(text, 0, text.length(), ox + fx, oy + fy, path);
+        Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        new Canvas(b).drawPath(path, fill);
         meta[0] = ox;
         meta[1] = oy;
         return b;
