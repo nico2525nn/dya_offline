@@ -217,7 +217,7 @@ void compSetWindow(ANativeWindow* win) {
         eglMakeCurrent(gDpy, gWin, gWin, gCtx);
         eglQuerySurface(gDpy, gWin, EGL_WIDTH, &gW);
         eglQuerySurface(gDpy, gWin, EGL_HEIGHT, &gH);
-        eglSwapInterval(gDpy, 0);
+        eglSwapInterval(gDpy, 0);   // frames are paced by Choreographer
       }
     }
     std::lock_guard<std::mutex> lk(gMu);

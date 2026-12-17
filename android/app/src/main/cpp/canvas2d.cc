@@ -691,6 +691,7 @@ static void drawImage(const FunctionCallbackInfo<Value>& a) {
     Canvas* sc = canvasById((int)num(ctx, v));
     if (!sc || !sc->tex || sc == c->canvas) return;
     if (sc->kind == CanvasKind::C2D) canvasResolve(sc);
+    else canvasEnsureCleared(sc);
     tex = sc->tex; tw = sc->w; th = sc->h;
     flip = true;
   } else {

@@ -211,7 +211,40 @@ static void checkFramebufferStatus(const FunctionCallbackInfo<Value>& a) { CTX; 
 static inline void drew(WebGL* g) {
   if (g && !g->framebuffer) { g->canvas->changed = true; g->canvas->presentDirty = true; if (g->canvas->inLayers) markDirty(); }
 }
-static void clear(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); glClear(U(0)); drew(g); }
+// The drawing buffer was presented and must read as cleared: clear it now, keeping the page's state.
+static void lazyClear(WebGL* g) {
+  if (!g || g->framebuffer || !g->canvas->needClear) return;
+  g->canvas->needClear = false;
+  if (g->caps[4]) glDisable(GL_SCISSOR_TEST);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glDepthMask(GL_TRUE);
+  glStencilMask(0xff);
+  glClearColor(0, 0, 0, 0);
+  glClearDepthf(1);
+  glClearStencil(0);
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+  if (g->caps[4]) glEnable(GL_SCISSOR_TEST);
+  glColorMask(g->colorMask[0], g->colorMask[1], g->colorMask[2], g->colorMask[3]);
+  glDepthMask(g->depthMask);
+  glStencilMaskSeparate(GL_FRONT, g->stWriteMask[0]);
+  glStencilMaskSeparate(GL_BACK, g->stWriteMask[1]);
+  glClearColor(g->clearColor[0], g->clearColor[1], g->clearColor[2], g->clearColor[3]);
+  glClearDepthf(g->clearDepth);
+  glClearStencil(g->clearStencil);
+}
+static void clear(const FunctionCallbackInfo<Value>& a) {
+  CTX; auto g = G(a);
+  GLbitfield m = U(0);
+  if (g && !g->framebuffer && g->canvas->needClear) {
+    // a clear of the whole buffer (all of colour, depth and stencil, nothing masked) replaces ours
+    bool whole = (m & (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)) == (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) &&
+                 !g->caps[4] && g->colorMask[0] && g->colorMask[1] && g->colorMask[2] && g->colorMask[3] && g->depthMask &&
+                 (g->stWriteMask[0] & 0xff) == 0xff && (g->stWriteMask[1] & 0xff) == 0xff;
+    if (whole) g->canvas->needClear = false; else lazyClear(g);
+  }
+  glClear(m);
+  drew(g);
+}
 static void clearColor(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); for (int i = 0; i < 4; i++) g->clearColor[i] = F(i); glClearColor(F(0), F(1), F(2), F(3)); }
 static void clearDepth(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->clearDepth = F(0); glClearDepthf(F(0)); }
 static void clearStencil(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->clearStencil = I(0); glClearStencil(I(0)); }
@@ -244,8 +277,8 @@ static void disable(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); 
 static void enable(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); int i = capIndex(U(0)); if (i >= 0) g->caps[i] = true; glEnable(U(0)); }
 static void disableVertexAttribArray(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glDisableVertexAttribArray(U(0)); }
 static void enableVertexAttribArray(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glEnableVertexAttribArray(U(0)); }
-static void drawArrays(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); glDrawArrays(U(0), I(1), I(2)); drew(g); }
-static void drawElements(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); glDrawElements(U(0), I(1), U(2), (const void*)(intptr_t)num(ctx, a[3])); drew(g); }
+static void drawArrays(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); lazyClear(g); glDrawArrays(U(0), I(1), I(2)); drew(g); }
+static void drawElements(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); lazyClear(g); glDrawElements(U(0), I(1), U(2), (const void*)(intptr_t)num(ctx, a[3])); drew(g); }
 static void finish(const FunctionCallbackInfo<Value>& a) { G(a); glFinish(); }
 static void flush(const FunctionCallbackInfo<Value>& a) { G(a); glFlush(); }
 static void framebufferRenderbuffer(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glFramebufferRenderbuffer(U(0), U(1), U(2), unwrap(a[3])); }
@@ -389,7 +422,7 @@ static void pixelStorei(const FunctionCallbackInfo<Value>& a) {
 }
 static void polygonOffset(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->polyFactor = F(0); g->polyUnits = F(1); glPolygonOffset(F(0), F(1)); }
 static void readPixels(const FunctionCallbackInfo<Value>& a) {
-  CTX; G(a); Bytes b;
+  CTX; lazyClear(G(a)); Bytes b;
   if (!a[6]->IsArrayBufferView()) return;
   auto view = a[6].As<v8::ArrayBufferView>();
   auto bs = view->Buffer()->GetBackingStore();
@@ -474,6 +507,7 @@ static bool sourcePixels(v8::Isolate* iso, Local<Value> src, WebGL* g, int* w, i
     Canvas* c = canvasById((int)num(ctx, v));
     if (!c || !c->tex) return false;
     if (c->kind == CanvasKind::C2D) canvasResolve(c);
+    else canvasEnsureCleared(c);
     *w = c->w; *h = c->h;
     out->resize((size_t)c->w * c->h * 4);
     glBindFramebuffer(GL_FRAMEBUFFER, c->fbo);

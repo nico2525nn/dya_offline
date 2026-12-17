@@ -52,6 +52,7 @@ struct Canvas {
   ShowBuf show[3];
   int back = 0, shown = -1;
   bool presentDirty = true;   // drawn since the last presentation
+  bool needClear = false;     // WebGL: the drawing buffer is to be cleared before its next use (done lazily)
   void* ctx = nullptr;    // Canvas2D* or WebGL*
 };
 
@@ -98,6 +99,7 @@ int compTid();
 // gfx.cc (presentation)
 GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs);   // texture to show (0 if none)
 void canvasRelease(Canvas* c, int buf);
+void canvasEnsureCleared(Canvas* c);
 
 // gl_binding.cc
 void installWebGL(v8::Isolate* iso, v8::Local<v8::Object> host);

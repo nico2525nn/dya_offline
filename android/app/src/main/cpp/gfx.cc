@@ -133,6 +133,24 @@ void canvasFree(Canvas* c) {
   c->back = 0;
   c->shown = -1;
   c->presentDirty = true;
+  c->needClear = false;
+}
+
+// Clears a WebGL drawing buffer that was presented (preserveDrawingBuffer: false) before it is read.
+void canvasEnsureCleared(Canvas* c) {
+  if (!c->needClear) return;
+  c->needClear = false;
+  c2dFlush();
+  glBindFramebuffer(GL_FRAMEBUFFER, c->fbo);
+  glDisable(GL_SCISSOR_TEST);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glDepthMask(GL_TRUE);
+  glStencilMask(0xff);
+  glClearColor(0, 0, 0, 0);
+  glClearDepthf(1);
+  glClearStencil(0);
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+  webglRestoreState();
 }
 
 void canvasRelease(Canvas* c, int buf) {
@@ -167,18 +185,10 @@ GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
       }
       c->shown = c->back;
       webglRestoreState();
-      if (!c->show[next].tex) allocShow(c, c->show[next], true);
-      else {
-        glBindFramebuffer(GL_FRAMEBUFFER, c->show[next].fbo);
-        glDisable(GL_SCISSOR_TEST);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glDepthMask(GL_TRUE);
-        glStencilMask(0xff);
-        glClearColor(0, 0, 0, 0);
-        glClearDepthf(1);
-        glClearStencil(0);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-      }
+      // the new back buffer is cleared when it is next used (usually merged into the page's own
+      // clear at the start of its next frame) rather than here, in a render pass of its own
+      if (!c->show[next].tex) { allocShow(c, c->show[next], true); c->needClear = false; }
+      else c->needClear = true;
       c->back = next;
       c->tex = c->show[next].tex;
       c->fbo = c->show[next].fbo;
