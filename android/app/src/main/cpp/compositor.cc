@@ -20,6 +20,11 @@
 namespace rt {
 
 static std::thread gThread;
+// Inline mode: the JS thread draws and swaps itself (its own context is current on the window).
+// Used where swapping is cheap (real GPUs): no second context, no copies or fences. The thread
+// is for GPUs whose swap waits for the frame to be drawn (the emulator's host-side renderer).
+static bool gInline = false;
+static EGLSurface gPbA = EGL_NO_SURFACE;
 static std::mutex gMu;
 static std::condition_variable gCv;      // compositor waits for work
 static std::condition_variable gDoneCv;  // JS thread waits for released buffers
@@ -147,9 +152,19 @@ static void run() {
   eglMakeCurrent(gDpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
 
-bool compStart(EGLDisplay dpy, EGLConfig cfg, EGLContext share) {
+bool compInline() { return gInline; }
+
+bool compStart(EGLDisplay dpy, EGLConfig cfg, EGLContext share, EGLSurface sharePbuffer, bool inlineMode) {
   gDpy = dpy;
   gCfg = cfg;
+  gInline = inlineMode;
+  gStatsC = {};
+  if (inlineMode) {
+    gCtx = share;
+    gPbA = sharePbuffer;
+    gHasWindow = false;
+    return true;
+  }
   const EGLint ctxAttrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
   gCtx = eglCreateContext(dpy, cfg, share, ctxAttrs);
   if (gCtx == EGL_NO_CONTEXT) { LOGE("compositor context 0x%x", eglGetError()); return false; }
@@ -164,6 +179,15 @@ bool compStart(EGLDisplay dpy, EGLConfig cfg, EGLContext share) {
 }
 
 void compStop() {
+  if (gInline) {
+    eglMakeCurrent(gDpy, gPbA, gPbA, gCtx);
+    if (gWin != EGL_NO_SURFACE) eglDestroySurface(gDpy, gWin);
+    gWin = EGL_NO_SURFACE;
+    gHasWindow = false;
+    gProg = gVao = gVbo = 0;
+    gCtx = EGL_NO_CONTEXT;
+    return;
+  }
   if (!gThread.joinable()) return;
   {
     std::lock_guard<std::mutex> lk(gMu);
@@ -183,6 +207,23 @@ void compStop() {
 
 // Attaches (or with nullptr detaches) the window; waits up to a second for the compositor.
 void compSetWindow(ANativeWindow* win) {
+  if (gInline) {
+    eglMakeCurrent(gDpy, gPbA, gPbA, gCtx);
+    if (gWin != EGL_NO_SURFACE) { eglDestroySurface(gDpy, gWin); gWin = EGL_NO_SURFACE; }
+    if (win) {
+      gWin = eglCreateWindowSurface(gDpy, gCfg, win, nullptr);
+      if (gWin == EGL_NO_SURFACE) LOGE("eglCreateWindowSurface 0x%x", eglGetError());
+      else {
+        eglMakeCurrent(gDpy, gWin, gWin, gCtx);
+        eglQuerySurface(gDpy, gWin, EGL_WIDTH, &gW);
+        eglQuerySurface(gDpy, gWin, EGL_HEIGHT, &gH);
+        eglSwapInterval(gDpy, 0);
+      }
+    }
+    std::lock_guard<std::mutex> lk(gMu);
+    gHasWindow = gWin != EGL_NO_SURFACE;
+    return;
+  }
   if (win) ANativeWindow_acquire(win);
   std::unique_lock<std::mutex> lk(gMu);
   gWinNew = win;
@@ -201,6 +242,19 @@ void compWindowSize(int* w, int* h) {
   std::lock_guard<std::mutex> lk(gMu);
   *w = gHasWindow ? gW : 0;
   *h = gHasWindow ? gH : 0;
+}
+
+// Inline mode: draw the layers and swap on the calling (JS) thread.
+void compDrawInline(const CompFrame& f) {
+  if (gWin == EGL_NO_SURFACE) return;
+  double t0 = nowMs();
+  if (!gProg) setupGL();
+  draw(f);
+  glBindVertexArray(0);
+  eglSwapBuffers(gDpy, gWin);
+  std::lock_guard<std::mutex> lk(gMu);
+  gStatsC.frames++;
+  gStatsC.ms += nowMs() - t0;
 }
 
 // Hands a frame over; a frame still waiting is dropped (its buffers come back without a fence).

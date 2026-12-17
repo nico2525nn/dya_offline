@@ -54,7 +54,10 @@ bool gfxInitContext() {
   gPbuffer = eglCreatePbufferSurface(gDisplay, gConfig, pb);
   if (!eglMakeCurrent(gDisplay, gPbuffer, gPbuffer, gContext)) { LOGE("eglMakeCurrent failed"); return false; }
   LOGI("GL %s / %s", glGetString(GL_VERSION), glGetString(GL_RENDERER));
-  return compStart(gDisplay, gConfig, gContext);
+  const char* r = (const char*)glGetString(GL_RENDERER);
+  bool threaded = r && (strstr(r, "SwiftShader") || strstr(r, "Emulator"));
+  LOGI("composition: %s", threaded ? "compositor thread" : "inline on the JS thread");
+  return compStart(gDisplay, gConfig, gContext, gPbuffer, !threaded);
 }
 
 static GLuint gTexProg = 0, gTexVao = 0, gTexVbo = 0;

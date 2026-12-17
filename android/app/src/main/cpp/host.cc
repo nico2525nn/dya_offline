@@ -205,7 +205,7 @@ static jmethodID hostMethod(JNIEnv* e, const char* name, const char* sig) {
 }
 
 // Counters for measurements (read and reset by __host.stats())
-static struct { double frames = 0, composites = 0, frameMs = 0, compositeMs = 0, cpuFrame = 0, cpuJs = 0, cpuComposite = 0, cpuMicro = 0; } gStats;
+static struct { double frames = 0, composites = 0, frameMs = 0, compositeMs = 0, cpuFrame = 0, cpuJs = 0, cpuComposite = 0, cpuMicro = 0, renderFrames = 0, cpuRender = 0, slow8 = 0, slow12 = 0, wallMax = 0; } gStats;
 static double cpuMs() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
 
 static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
@@ -222,6 +222,11 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   o->Set(ctx, v8str(iso, "cpuComposite"), v8::Number::New(iso, gStats.cpuComposite)).Check();
   o->Set(ctx, v8str(iso, "threadCpu"), v8::Number::New(iso, cpuMs())).Check();
   o->Set(ctx, v8str(iso, "webglRestores"), v8::Number::New(iso, gWebglRestores)).Check();
+  o->Set(ctx, v8str(iso, "renderFrames"), v8::Number::New(iso, gStats.renderFrames)).Check();
+  o->Set(ctx, v8str(iso, "cpuRender"), v8::Number::New(iso, gStats.cpuRender)).Check();
+  o->Set(ctx, v8str(iso, "slow8"), v8::Number::New(iso, gStats.slow8)).Check();
+  o->Set(ctx, v8str(iso, "slow12"), v8::Number::New(iso, gStats.slow12)).Check();
+  o->Set(ctx, v8str(iso, "wallMax"), v8::Number::New(iso, gStats.wallMax)).Check();
   bool reset = a.Length() > 0 && a[0]->BooleanValue(iso);
   CompStats cs = compStats(reset);
   o->Set(ctx, v8str(iso, "compositorFrames"), v8::Number::New(iso, cs.frames)).Check();
@@ -519,6 +524,27 @@ static void composite() {
   c2dFlush();
   CompFrame f;
   float d = gRt->density;
+  if (compInline()) {
+    // same context: the canvases' own textures are drawn as they are, in order
+    for (auto& l : gRt->layers) {
+      Canvas* c = canvasById(l.canvas);
+      if (!c || c->kind == CanvasKind::None || !c->tex || l.w <= 0 || l.h <= 0) continue;
+      GLuint tex;
+      if (c->kind == CanvasKind::C2D) { canvasResolve(c); tex = c->tex; }   // drawn in order: no copy needed
+      else tex = canvasPresent(c, &f.refs);   // WebGL keeps its buffer swap (cleared after it is shown)
+      if (!tex) continue;
+      f.layers.push_back({tex, l.x * d, l.y * d, l.w * d, l.h * d, c->kind == CanvasKind::WebGL && c->opaque});
+      c->changed = false;
+    }
+    webglRestoreState();
+    compDrawInline(f);
+    for (auto& r : f.refs) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r.buf); }
+    gStats.composites++;
+    gStats.compositeMs += monoMs() - t0;
+    gRt->dirty = false;
+    gRt->layersChanged = false;
+    return;
+  }
   for (auto& l : gRt->layers) {
     Canvas* c = canvasById(l.canvas);
     if (!c || c->kind == CanvasKind::None || l.w <= 0 || l.h <= 0) continue;
@@ -667,8 +693,14 @@ JNIEXPORT jboolean JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
   double c1 = cpuMs();
   afterTask();
   double c2 = cpuMs();
+  bool drew = gRt->dirty;
   if (gRt->dirty) composite();
   double c3 = cpuMs();
+  if (drew) { gStats.renderFrames++; gStats.cpuRender += c3 - c0; }
+  double wall = monoMs() - t0;
+  if (wall > 8) gStats.slow8++;
+  if (wall > 12) gStats.slow12++;
+  if (wall > gStats.wallMax) gStats.wallMax = wall;
   gStats.cpuJs += c1 - c0;
   gStats.cpuMicro += c2 - c1;
   gStats.cpuComposite += c3 - c2;
