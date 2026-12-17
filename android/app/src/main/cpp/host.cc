@@ -662,6 +662,8 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
   gRt->ctx.Reset(gRt->iso, ctx);
   ctx->Enter();
   auto iso = gRt->iso;
+  std::string bootJson = fromJ(e, boot);
+  gDebugLog = bootJson.find("\"debug\":true") != std::string::npos;
   auto host = v8::Object::New(iso);
   setFn(iso, host, "log", H_log);
   setFn(iso, host, "now", H_now);
@@ -690,9 +692,11 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
   setFn(iso, host, "utf8Decode", H_utf8Decode);
   setFn(iso, host, "utf8Encode", H_utf8Encode);
   setFn(iso, host, "randomBytes", H_randomBytes);
-  setFn(iso, host, "stats", H_stats);
-  setFn(iso, host, "profStart", H_profStart);
-  setFn(iso, host, "profStop", H_profStop);
+  if (gDebugLog) {   // measurement hooks: debuggable builds only
+    setFn(iso, host, "stats", H_stats);
+    setFn(iso, host, "profStart", H_profStart);
+    setFn(iso, host, "profStop", H_profStop);
+  }
   setFn(iso, host, "decodeAudio", H_decodeAudio);
   setFn(iso, host, "webglSetAlpha", H_webglSetAlpha);
   installWebGL(iso, host);
@@ -700,8 +704,6 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
   installAudio(iso, host);
   ctx->Global()->Set(ctx, v8str(iso, "__host"), host).Check();
   // boot parameters (JSON) for the prelude
-  std::string bootJson = fromJ(e, boot);
-  gDebugLog = bootJson.find("\"debug\":true") != std::string::npos;
   ctx->Global()->Set(ctx, v8str(iso, "__boot"), v8str(iso, bootJson.c_str())).Check();
   std::string prelude = readAsset(am, "runtime/prelude.js");
   v8::Local<v8::Value> rtv;
@@ -712,6 +714,11 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
     return JNI_FALSE;
   }
   gRt->rtObj.Reset(iso, rtv.As<v8::Object>());
+  // The page cannot reach the host interface: the prelude keeps its own references. (Debuggable
+  // builds keep them on the global for the debug channel's measurements.)
+  if (!gDebugLog) {
+    for (const char* k : {"__host", "__boot", "__rt"}) (void)ctx->Global()->Delete(ctx, v8str(iso, k));
+  }
   return JNI_TRUE;
 }
 
