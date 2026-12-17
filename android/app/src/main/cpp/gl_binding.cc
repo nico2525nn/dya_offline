@@ -278,10 +278,15 @@ static bool checkDrawArrays(WebGL* g, GLint first, GLsizei count, GLsizei instan
   return attribsCover(g, (int64_t)first + count, instances);
 }
 
+static const int64_t kMaxOffset = 0x7fffffff;   // larger than any buffer; keeps the sums below from overflowing
+
+// A byte offset from the page; NaN and values no buffer can hold become -1 (INVALID_VALUE).
+static int64_t offsetOf(double d) { return d >= 0 && d <= (double)kMaxOffset ? (int64_t)d : -1; }
+
 static bool checkDrawElements(WebGL* g, GLsizei count, GLenum type, int64_t offset, GLsizei instances) {
   int ts = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
   if (!ts) { setErr(g, GL_INVALID_ENUM); return false; }
-  if (count < 0 || offset < 0 || instances < 0) { setErr(g, GL_INVALID_VALUE); return false; }
+  if (count < 0 || offset < 0 || offset > kMaxOffset || instances < 0) { setErr(g, GL_INVALID_VALUE); return false; }
   if (offset % ts) { setErr(g, GL_INVALID_OPERATION); return false; }
   if (!g->elementBuffer) { setErr(g, GL_INVALID_OPERATION); return false; }
   if (count == 0 || instances == 0) return false;
@@ -388,7 +393,7 @@ static void bufferData(const FunctionCallbackInfo<Value>& a) {
   std::vector<uint8_t> zeros;
   if (a[1]->IsNumber()) {
     double d = num(ctx, a[1]);
-    if (d < 0) { setErr(g, GL_INVALID_VALUE); return; }
+    if (!(d >= 0)) { setErr(g, GL_INVALID_VALUE); return; }
     if (d > kMaxUpload) { setErr(g, GL_OUT_OF_MEMORY); return; }
     n = (size_t)d;
     zeros.assign(n, 0);   // WebGL buffers start zeroed
@@ -411,7 +416,7 @@ static void bufferSubData(const FunctionCallbackInfo<Value>& a) {
   if (!info) return;
   double off = num(ctx, a[1]);
   if (!viewBytes(a[2], &b)) { setErr(g, GL_INVALID_VALUE); return; }
-  if (off < 0 || off + (double)b.n > (double)info->size) { setErr(g, GL_INVALID_VALUE); return; }
+  if (!(off >= 0) || off + (double)b.n > (double)info->size) { setErr(g, GL_INVALID_VALUE); return; }
   glBufferSubData(t, (GLintptr)off, (GLsizeiptr)b.n, b.p);
   info->maxIndex.clear();
   if (t == GL_ELEMENT_ARRAY_BUFFER && info->data.size() >= (size_t)off + b.n) memcpy(info->data.data() + (size_t)off, b.p, b.n);
@@ -510,8 +515,8 @@ static void drawArrays(const FunctionCallbackInfo<Value>& a) {
 }
 static void drawElements(const FunctionCallbackInfo<Value>& a) {
   CTX; auto g = G(a); if (!g) return;
-  double off = num(ctx, a[3]);
-  if (!checkDrawElements(g, I(1), U(2), (int64_t)off, 1)) return;
+  int64_t off = offsetOf(num(ctx, a[3]));
+  if (!checkDrawElements(g, I(1), U(2), off, 1)) return;
   lazyClear(g); glDrawElements(U(0), I(1), U(2), (const void*)(intptr_t)off); drew(g);
 }
 static void finish(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; glFinish(); }
@@ -605,8 +610,8 @@ static void getExtension(const FunctionCallbackInfo<Value>& a) {
       lazyClear(g); glDrawArraysInstanced(U(0), I(1), I(2), I(3)); drew(g); }, data);
     setFn(iso, o, "drawElementsInstancedANGLE", [](const FunctionCallbackInfo<Value>& a) {
       CTX; auto g = G(a); if (!g) return;
-      double off = num(ctx, a[3]);
-      if (!checkDrawElements(g, I(1), U(2), (int64_t)off, I(4))) return;
+      int64_t off = offsetOf(num(ctx, a[3]));
+      if (!checkDrawElements(g, I(1), U(2), off, I(4))) return;
       lazyClear(g); glDrawElementsInstanced(U(0), I(1), U(2), (const void*)(intptr_t)off, I(4)); drew(g); }, data);
     setFn(iso, o, "vertexAttribDivisorANGLE", [](const FunctionCallbackInfo<Value>& a) {
       CTX; auto g = G(a); if (!g) return;
@@ -744,7 +749,12 @@ static void pixelStorei(const FunctionCallbackInfo<Value>& a) {
   if (p == 0x9240) g->flipY = num(ctx, a[1]) != 0;
   else if (p == 0x9241) g->premultiply = num(ctx, a[1]) != 0;
   else if (p == 0x9243) {}
-  else { if (p == GL_UNPACK_ALIGNMENT) g->unpackAlignment = I(1); if (p == GL_PACK_ALIGNMENT) g->packAlignment = I(1); glPixelStorei(p, I(1)); }
+  else if (p == GL_UNPACK_ALIGNMENT || p == GL_PACK_ALIGNMENT) {
+    GLint v = I(1);
+    if (v != 1 && v != 2 && v != 4 && v != 8) { setErr(g, GL_INVALID_VALUE); return; }   // row sizes are computed with it
+    (p == GL_UNPACK_ALIGNMENT ? g->unpackAlignment : g->packAlignment) = v;
+    glPixelStorei(p, v);
+  } else setErr(g, GL_INVALID_ENUM);
 }
 static void polygonOffset(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->polyFactor = F(0); g->polyUnits = F(1); glPolygonOffset(F(0), F(1)); }
 static void readPixels(const FunctionCallbackInfo<Value>& a) {
@@ -1079,11 +1089,11 @@ static void vertexAttrib4f(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a
 static void vertexAttribPointer(const FunctionCallbackInfo<Value>& a) {
   CTX; auto g = G(a); if (!g) return;
   GLuint i = U(0); GLint size = I(1); GLenum type = U(2); GLsizei stride = I(4);
-  double off = num(ctx, a[5]);
+  int64_t off = offsetOf(num(ctx, a[5]));
   int ts = (type == GL_UNSIGNED_INT || type == GL_INT) ? 0 : typeSize(type);   // WebGL 1 has no 32-bit integer attributes
   if (!ts) { setErr(g, GL_INVALID_ENUM); return; }
   if (i >= (GLuint)kMaxAttribs || size < 1 || size > 4 || stride < 0 || stride > 255 || off < 0) { setErr(g, GL_INVALID_VALUE); return; }
-  if ((int64_t)off % ts || stride % ts) { setErr(g, GL_INVALID_OPERATION); return; }
+  if (off % ts || stride % ts) { setErr(g, GL_INVALID_OPERATION); return; }
   // without a buffer, GL would take the offset as a client memory address
   if (!g->arrayBuffer) { setErr(g, GL_INVALID_OPERATION); return; }
   Attrib& at = g->attribs[i];
