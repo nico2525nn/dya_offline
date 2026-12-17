@@ -111,7 +111,7 @@ public class MainActivity extends Activity {
     private boolean busy = false;
     private boolean debuggable = false;
 
-    /** Engine setting: "webview" (default) or "native" (the experimental native runtime). */
+    /** Engine setting: "native" (default; falls back to WebView if the runtime cannot load) or "webview". */
     private static final String PREFS = "settings";
     private static final String PREF_ENGINE = "engine";
     private FrameLayout root;
@@ -188,7 +188,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean nativeEngine() {
-        return "native".equals(getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_ENGINE, "webview"))
+        return "native".equals(getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_ENGINE, "native"))
                 && NativeRuntime.available();
     }
 
@@ -551,7 +551,7 @@ public class MainActivity extends Activity {
     private void showSettings() {
         if (!canShowDialog()) return;
         boolean nativeOn = nativeEngine();
-        String engine = "実行エンジン: " + (nativeOn ? "ネイティブ（試験中）" : "WebView（標準）") + " → 切り替える";
+        String engine = "実行エンジン: " + (nativeOn ? "ネイティブ（標準）" : "WebView（予備）") + " → 切り替える";
         String[] items = NativeRuntime.available()
                 ? new String[] {"データ更新", engine}
                 : new String[] {"データ更新"};
