@@ -1,0 +1,738 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// JNI entry points, V8 setup, the __host object the JavaScript prelude builds on, and compositing.
+#include <android/asset_manager_jni.h>
+#include <android/bitmap.h>
+#include <android/native_window_jni.h>
+#include <libplatform/libplatform.h>
+#include <stdlib.h>
+#include <time.h>
+
+#include <cmath>
+#include <cstring>
+
+#include "rt.h"
+
+namespace rt {
+
+struct Layer { int canvas; float x, y, w, h; };
+
+struct Runtime {
+  JavaVM* vm = nullptr;
+  jclass host = nullptr;               // jp.dya.offline.rt.Host (static callbacks)
+  v8::Isolate* iso = nullptr;
+  v8::Global<v8::Context> ctx;
+  v8::Global<v8::Object> rtObj;        // globalThis.__rt (prelude entry points)
+  std::map<int, std::unique_ptr<Canvas>> canvases;
+  std::map<int, std::unique_ptr<Image>> images;
+  int nextCanvas = 1;
+  v8::ArrayBuffer::Allocator* allocator = nullptr;
+  std::vector<Layer> layers;
+  float density = 1;
+  bool dirty = false;
+  bool layersChanged = true;
+  double t0 = 0;
+  std::string siteDir;
+};
+
+static Runtime* gRt = nullptr;
+static std::unique_ptr<v8::Platform> gPlatform;
+static JavaVM* gVm = nullptr;
+static v8::StartupData gSnapshot{nullptr, 0};
+
+Runtime* current() { return gRt; }
+Canvas* canvasById(int id) { auto it = gRt->canvases.find(id); return it == gRt->canvases.end() ? nullptr : it->second.get(); }
+Image* imageById(int id) { auto it = gRt->images.find(id); return it == gRt->images.end() ? nullptr : it->second.get(); }
+JNIEnv* env() { JNIEnv* e = nullptr; gVm->GetEnv((void**)&e, JNI_VERSION_1_6); return e; }
+jclass hostClass() { return gRt->host; }
+void markDirty() { gRt->dirty = true; }
+
+static double monoMs() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
+
+std::string str(v8::Isolate* iso, v8::Local<v8::Value> v) { v8::String::Utf8Value s(iso, v); return *s ? std::string(*s, s.length()) : std::string(); }
+double num(v8::Local<v8::Context> ctx, v8::Local<v8::Value> v, double def) { double d; return v->NumberValue(ctx).To(&d) ? d : def; }
+v8::Local<v8::String> v8str(v8::Isolate* iso, const char* s) { return v8::String::NewFromUtf8(iso, s).ToLocalChecked(); }
+void setFn(v8::Isolate* iso, v8::Local<v8::Object> obj, const char* name, v8::FunctionCallback cb, v8::Local<v8::Value> data) {
+  auto ctx = iso->GetCurrentContext();
+  obj->Set(ctx, v8str(iso, name), v8::FunctionTemplate::New(iso, cb, data)->GetFunction(ctx).ToLocalChecked()).Check();
+}
+
+static jstring jstr(JNIEnv* e, const std::string& s) {
+  // JNI NewStringUTF wants modified UTF-8; go through Java's decoder for real UTF-8.
+  jbyteArray b = e->NewByteArray((jsize)s.size());
+  e->SetByteArrayRegion(b, 0, (jsize)s.size(), (const jbyte*)s.data());
+  jclass sc = e->FindClass("java/lang/String");
+  jmethodID ctor = e->GetMethodID(sc, "<init>", "([BLjava/lang/String;)V");
+  jstring r = (jstring)e->NewObject(sc, ctor, b, e->NewStringUTF("UTF-8"));
+  e->DeleteLocalRef(b);
+  e->DeleteLocalRef(sc);
+  return r;
+}
+static std::string fromJ(JNIEnv* e, jstring s) {
+  if (!s) return std::string();
+  jclass sc = e->FindClass("java/lang/String");
+  jmethodID gb = e->GetMethodID(sc, "getBytes", "(Ljava/lang/String;)[B");
+  jbyteArray b = (jbyteArray)e->CallObjectMethod(s, gb, e->NewStringUTF("UTF-8"));
+  jsize n = e->GetArrayLength(b);
+  std::string r(n, '\0');
+  e->GetByteArrayRegion(b, 0, n, (jbyte*)r.data());
+  e->DeleteLocalRef(b);
+  e->DeleteLocalRef(sc);
+  return r;
+}
+
+static void reportException(v8::Isolate* iso, v8::TryCatch& tc) {
+  v8::HandleScope hs(iso);
+  auto ctx = iso->GetCurrentContext();
+  std::string msg = str(iso, tc.Exception());
+  v8::Local<v8::Value> stack;
+  if (tc.StackTrace(ctx).ToLocal(&stack) && stack->IsString()) msg = str(iso, stack);
+  auto m = tc.Message();
+  if (!m.IsEmpty()) {
+    msg += " @ " + str(iso, m->GetScriptResourceName()) + ":" + std::to_string(m->GetLineNumber(ctx).FromMaybe(0));
+  }
+  LOGE("JS exception: %s", msg.c_str());
+  // keep the last errors for the debug channel
+  auto rt = v8::Local<v8::Object>::New(iso, gRt->rtObj);
+  v8::Local<v8::Value> fn;
+  if (!rt.IsEmpty() && rt->Get(ctx, v8str(iso, "onError")).ToLocal(&fn) && fn->IsFunction()) {
+    v8::Local<v8::Value> a[] = {v8::String::NewFromUtf8(iso, msg.c_str()).ToLocalChecked()};
+    v8::TryCatch tc2(iso);
+    (void)fn.As<v8::Function>()->Call(ctx, rt, 1, a);
+  }
+}
+
+// Calls __rt[name](args...) and returns the result (empty on exception).
+static v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* argv) {
+  auto iso = gRt->iso;
+  v8::EscapableHandleScope hs(iso);
+  auto ctx = iso->GetCurrentContext();
+  auto rt = v8::Local<v8::Object>::New(iso, gRt->rtObj);
+  v8::Local<v8::Value> fn;
+  if (!rt->Get(ctx, v8str(iso, name)).ToLocal(&fn) || !fn->IsFunction()) return {};
+  v8::TryCatch tc(iso);
+  v8::Local<v8::Value> r;
+  if (!fn.As<v8::Function>()->Call(ctx, rt, argc, argv).ToLocal(&r)) { reportException(iso, tc); return {}; }
+  return hs.Escape(r);
+}
+
+static bool runScript(const std::string& src, const std::string& name) {
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  auto ctx = iso->GetCurrentContext();
+  v8::TryCatch tc(iso);
+  v8::ScriptOrigin origin(iso, v8str(iso, name.c_str()));
+  v8::Local<v8::String> s;
+  if (!v8::String::NewFromUtf8(iso, src.data(), v8::NewStringType::kNormal, (int)src.size()).ToLocal(&s)) return false;
+  v8::Local<v8::Script> script;
+  if (!v8::Script::Compile(ctx, s, &origin).ToLocal(&script)) { reportException(iso, tc); return false; }
+  v8::Local<v8::Value> r;
+  if (!script->Run(ctx).ToLocal(&r)) { reportException(iso, tc); return false; }
+  return true;
+}
+
+static std::string readAsset(AAssetManager* am, const char* path) {
+  AAsset* a = AAssetManager_open(am, path, AASSET_MODE_BUFFER);
+  if (!a) return std::string();
+  std::string s((const char*)AAsset_getBuffer(a), AAsset_getLength(a));
+  AAsset_close(a);
+  return s;
+}
+
+static bool readFile(const std::string& path, std::string* out) {
+  FILE* f = fopen(path.c_str(), "rb");
+  if (!f) return false;
+  fseek(f, 0, SEEK_END);
+  long n = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  out->resize(n > 0 ? n : 0);
+  size_t got = n > 0 ? fread(&(*out)[0], 1, n, f) : 0;
+  fclose(f);
+  return got == (size_t)n;
+}
+
+// Rejects anything that could leave the site directory (the prelude only passes relative paths).
+static bool safeRel(const std::string& rel) {
+  if (rel.empty() || rel[0] == '/' || rel.find("..") != std::string::npos) return false;
+  return true;
+}
+
+// ---------------------------------------------------------------- __host functions
+
+static void H_log(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  int lvl = (int)num(iso->GetCurrentContext(), a[0], 0);
+  std::string m = str(iso, a[1]);
+  __android_log_print(lvl >= 2 ? ANDROID_LOG_ERROR : lvl == 1 ? ANDROID_LOG_WARN : ANDROID_LOG_INFO, "DYAJS", "%s", m.c_str());
+}
+static void H_now(const v8::FunctionCallbackInfo<v8::Value>& a) { a.GetReturnValue().Set(monoMs() - gRt->t0); }
+static void H_wallNow(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  timespec t; clock_gettime(CLOCK_REALTIME, &t); a.GetReturnValue().Set(t.tv_sec * 1000.0 + t.tv_nsec / 1e6);
+}
+
+// Script loading: synchronous read of a stored game file (relative to the game directory).
+static void H_readText(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  std::string rel = str(iso, a[0]), s;
+  if (!safeRel(rel) || !readFile(gRt->siteDir + "/game/" + rel, &s)) { a.GetReturnValue().SetNull(); return; }
+  if (s.size() >= 3 && (uint8_t)s[0] == 0xEF && (uint8_t)s[1] == 0xBB && (uint8_t)s[2] == 0xBF) s.erase(0, 3);
+  a.GetReturnValue().Set(v8::String::NewFromUtf8(iso, s.data(), v8::NewStringType::kNormal, (int)s.size()).ToLocalChecked());
+}
+static void H_readBinary(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  std::string rel = str(iso, a[0]), s;
+  if (!safeRel(rel) || !readFile(gRt->siteDir + "/game/" + rel, &s)) { a.GetReturnValue().SetNull(); return; }
+  auto ab = v8::ArrayBuffer::New(iso, s.size());
+  memcpy(ab->GetBackingStore()->Data(), s.data(), s.size());
+  a.GetReturnValue().Set(ab);
+}
+static void H_eval(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  a.GetReturnValue().Set(runScript(str(iso, a[0]), str(iso, a[1])));
+}
+
+static void callStaticV(const char* name, const char* sig, ...) {
+  JNIEnv* e = env();
+  jmethodID m = e->GetStaticMethodID(gRt->host, name, sig);
+  va_list ap;
+  va_start(ap, sig);
+  e->CallStaticVoidMethodV(gRt->host, m, ap);
+  va_end(ap);
+  if (e->ExceptionCheck()) { e->ExceptionDescribe(); e->ExceptionClear(); }
+}
+
+static void H_requestFrame(const v8::FunctionCallbackInfo<v8::Value>& a) { callStaticV("requestFrame", "()V"); }
+static void H_setWake(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  callStaticV("setWake", "(D)V", (jdouble)num(a.GetIsolate()->GetCurrentContext(), a[0], -1));
+}
+
+static jbyteArray bytesOf(JNIEnv* e, v8::Isolate* iso, v8::Local<v8::Value> v) {
+  if (v->IsArrayBuffer()) {
+    auto bs = v.As<v8::ArrayBuffer>()->GetBackingStore();
+    jbyteArray b = e->NewByteArray((jsize)bs->ByteLength());
+    e->SetByteArrayRegion(b, 0, (jsize)bs->ByteLength(), (const jbyte*)bs->Data());
+    return b;
+  }
+  if (v->IsArrayBufferView()) {
+    auto view = v.As<v8::ArrayBufferView>();
+    std::vector<uint8_t> tmp(view->ByteLength());
+    view->CopyContents(tmp.data(), tmp.size());
+    jbyteArray b = e->NewByteArray((jsize)tmp.size());
+    e->SetByteArrayRegion(b, 0, (jsize)tmp.size(), (const jbyte*)tmp.data());
+    return b;
+  }
+  if (v->IsString()) {
+    std::string s = str(iso, v);
+    jbyteArray b = e->NewByteArray((jsize)s.size());
+    e->SetByteArrayRegion(b, 0, (jsize)s.size(), (const jbyte*)s.data());
+    return b;
+  }
+  return nullptr;
+}
+
+// Asynchronous file read (XHR to stored files): Host.readFileAsync(id, path) -> nFileDone
+static void H_readFileAsync(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  JNIEnv* e = env();
+  std::string rel = str(iso, a[1]);
+  if (!safeRel(rel)) rel = "\x01";   // Java answers 404 for this
+  jstring p = jstr(e, rel);
+  callStaticV("readFileAsync", "(ILjava/lang/String;)V", (jint)num(iso->GetCurrentContext(), a[0]), p);
+  e->DeleteLocalRef(p);
+}
+// HTTP(S) to the allowed online hosts: Host.http(id, method, url, headers "k: v\n...", body|null)
+static void H_http(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  JNIEnv* e = env();
+  jstring m = jstr(e, str(iso, a[1])), u = jstr(e, str(iso, a[2])), h = jstr(e, str(iso, a[3]));
+  jbyteArray body = a[4]->IsNullOrUndefined() ? nullptr : bytesOf(e, iso, a[4]);
+  callStaticV("http", "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)V", (jint)num(iso->GetCurrentContext(), a[0]), m, u, h, body);
+  e->DeleteLocalRef(m); e->DeleteLocalRef(u); e->DeleteLocalRef(h);
+  if (body) e->DeleteLocalRef(body);
+}
+static void H_decodeImage(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  JNIEnv* e = env();
+  jbyteArray b = bytesOf(e, iso, a[1]);
+  callStaticV("decodeImage", "(I[B)V", (jint)num(iso->GetCurrentContext(), a[0]), b);
+  if (b) e->DeleteLocalRef(b);
+}
+static void H_wsOpen(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  JNIEnv* e = env();
+  jstring u = jstr(e, str(iso, a[1]));
+  callStaticV("wsOpen", "(ILjava/lang/String;)V", (jint)num(iso->GetCurrentContext(), a[0]), u);
+  e->DeleteLocalRef(u);
+}
+static void H_wsSend(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  JNIEnv* e = env();
+  jstring d = jstr(e, str(iso, a[1]));
+  callStaticV("wsSend", "(ILjava/lang/String;)V", (jint)num(iso->GetCurrentContext(), a[0]), d);
+  e->DeleteLocalRef(d);
+}
+static void H_wsClose(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  callStaticV("wsClose", "(I)V", (jint)num(a.GetIsolate()->GetCurrentContext(), a[0]));
+}
+static void H_saveCookies(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  JNIEnv* e = env();
+  jstring s = jstr(e, str(a.GetIsolate(), a[0]));
+  callStaticV("saveCookies", "(Ljava/lang/String;)V", s);
+  e->DeleteLocalRef(s);
+}
+static void H_navigate(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  JNIEnv* e = env();
+  jstring s = jstr(e, str(a.GetIsolate(), a[0]));
+  callStaticV("navigate", "(Ljava/lang/String;)V", s);
+  e->DeleteLocalRef(s);
+}
+// Blocking dialogs, like the WebView's: kind 0 alert, 1 confirm, 2 prompt.
+static void H_dialog(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  JNIEnv* e = env();
+  jstring msg = jstr(e, str(iso, a[1])), def = jstr(e, a[2]->IsNullOrUndefined() ? "" : str(iso, a[2]));
+  jmethodID m = e->GetStaticMethodID(gRt->host, "dialog", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+  jstring r = (jstring)e->CallStaticObjectMethod(gRt->host, m, (jint)num(iso->GetCurrentContext(), a[0]), msg, def);
+  if (e->ExceptionCheck()) { e->ExceptionDescribe(); e->ExceptionClear(); }
+  if (r) a.GetReturnValue().Set(v8str(iso, fromJ(e, r).c_str())); else a.GetReturnValue().SetNull();
+  e->DeleteLocalRef(msg); e->DeleteLocalRef(def);
+  if (r) e->DeleteLocalRef(r);
+}
+
+// Canvases
+static void H_canvasCreate(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto c = std::make_unique<Canvas>();
+  c->id = gRt->nextCanvas++;
+  int id = c->id;
+  gRt->canvases[id] = std::move(c);
+  a.GetReturnValue().Set(id);
+}
+static void H_canvasSize(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto ctx = a.GetIsolate()->GetCurrentContext();
+  Canvas* c = canvasById((int)num(ctx, a[0]));
+  if (!c) return;
+  int w = (int)num(ctx, a[1], 300), h = (int)num(ctx, a[2], 150);
+  if (w < 0) w = 0;
+  if (h < 0) h = 0;
+  // Setting width/height always resets the bitmap (like the HTML spec), even to the same size.
+  c->w = w;
+  c->h = h;
+  if (c->kind != CanvasKind::None) {
+    canvasAllocate(c);
+    if (c->kind == CanvasKind::WebGL) webglBeginCanvasUse(c);
+    else c2dResetGLState();
+    gRt->dirty = true;
+  }
+}
+static void H_canvasFree(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  int id = (int)num(a.GetIsolate()->GetCurrentContext(), a[0]);
+  Canvas* c = canvasById(id);
+  if (!c) return;
+  canvasFree(c);
+  gRt->canvases.erase(id);
+}
+// getContext(canvasId, '2d'|'webgl') -> native context object (or null)
+static void H_getContext(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  auto ctx = iso->GetCurrentContext();
+  Canvas* c = canvasById((int)num(ctx, a[0]));
+  std::string kind = str(iso, a[1]);
+  if (!c) { a.GetReturnValue().SetNull(); return; }
+  if (kind == "2d") {
+    if (c->kind == CanvasKind::WebGL) { a.GetReturnValue().SetNull(); return; }
+    if (c->kind == CanvasKind::None) { c->kind = CanvasKind::C2D; canvasAllocate(c); c->ctx = c2dCreate(c); }
+  } else if (kind == "webgl" || kind == "experimental-webgl") {
+    if (c->kind == CanvasKind::C2D) { a.GetReturnValue().SetNull(); return; }
+    if (c->kind == CanvasKind::None) { c->kind = CanvasKind::WebGL; canvasAllocate(c); c->ctx = webglCreate(c); }
+  } else {
+    a.GetReturnValue().SetNull();
+    return;
+  }
+  a.GetReturnValue().Set(true);
+}
+// The compositor's layer list in CSS pixels, bottom to top: [canvasId, x, y, w, h, ...]
+static void H_setLayers(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto ctx = a.GetIsolate()->GetCurrentContext();
+  if (!a[0]->IsArray()) return;
+  auto arr = a[0].As<v8::Array>();
+  gRt->layers.clear();
+  for (uint32_t i = 0; i + 4 < arr->Length(); i += 5) {
+    Layer l;
+    l.canvas = (int)num(ctx, arr->Get(ctx, i).ToLocalChecked());
+    l.x = (float)num(ctx, arr->Get(ctx, i + 1).ToLocalChecked());
+    l.y = (float)num(ctx, arr->Get(ctx, i + 2).ToLocalChecked());
+    l.w = (float)num(ctx, arr->Get(ctx, i + 3).ToLocalChecked());
+    l.h = (float)num(ctx, arr->Get(ctx, i + 4).ToLocalChecked());
+    gRt->layers.push_back(l);
+  }
+  gRt->layersChanged = true;
+  gRt->dirty = true;
+}
+static void H_imageInfo(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  Image* im = imageById((int)num(a.GetIsolate()->GetCurrentContext(), a[0]));
+  if (!im) { a.GetReturnValue().SetNull(); return; }
+  a.GetReturnValue().Set(im->w * 65536 + im->h);
+}
+static void H_imageFree(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  int id = (int)num(a.GetIsolate()->GetCurrentContext(), a[0]);
+  Image* im = imageById(id);
+  if (!im) return;
+  if (im->premulTex) glDeleteTextures(1, &im->premulTex);
+  gRt->images.erase(id);
+}
+static void H_randomBytes(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  if (!a[0]->IsArrayBufferView()) return;
+  auto v = a[0].As<v8::ArrayBufferView>();
+  auto bs = v->Buffer()->GetBackingStore();
+  arc4random_buf((uint8_t*)bs->Data() + v->ByteOffset(), v->ByteLength());
+}
+static void H_decodeAudio(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  JNIEnv* e = env();
+  jbyteArray b = bytesOf(e, iso, a[1]);
+  callStaticV("decodeAudio", "(I[B)V", (jint)num(iso->GetCurrentContext(), a[0]), b);
+  if (b) e->DeleteLocalRef(b);
+}
+static void H_webglSetAlpha(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  Canvas* c = canvasById((int)num(a.GetIsolate()->GetCurrentContext(), a[0]));
+  if (!c) return;
+  bool opaque = !a[1]->BooleanValue(a.GetIsolate());
+  if (c->opaque == opaque) return;
+  c->opaque = opaque;
+  // alpha:false drawing buffers have no alpha channel (DST_ALPHA reads 1, like the browser's)
+  canvasAllocate(c);
+  webglBeginCanvasUse(c);
+}
+static void H_utf8Decode(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  if (!a[0]->IsArrayBufferView() && !a[0]->IsArrayBuffer()) { a.GetReturnValue().Set(v8str(iso, "")); return; }
+  std::vector<char> tmp;
+  if (a[0]->IsArrayBuffer()) {
+    auto bs = a[0].As<v8::ArrayBuffer>()->GetBackingStore();
+    tmp.assign((char*)bs->Data(), (char*)bs->Data() + bs->ByteLength());
+  } else {
+    auto v = a[0].As<v8::ArrayBufferView>();
+    tmp.resize(v->ByteLength());
+    v->CopyContents(tmp.data(), tmp.size());
+  }
+  a.GetReturnValue().Set(v8::String::NewFromUtf8(iso, tmp.data(), v8::NewStringType::kNormal, (int)tmp.size()).ToLocalChecked());
+}
+static void H_utf8Encode(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  std::string s = str(iso, a[0]);
+  auto ab = v8::ArrayBuffer::New(iso, s.size());
+  memcpy(ab->GetBackingStore()->Data(), s.data(), s.size());
+  a.GetReturnValue().Set(v8::Uint8Array::New(ab, 0, s.size()));
+}
+
+// ---------------------------------------------------------------- compositing
+
+static void composite() {
+  int sw, sh;
+  gfxSurfaceSize(&sw, &sh);
+  if (!sw) return;
+  for (auto& l : gRt->layers) {
+    Canvas* c = canvasById(l.canvas);
+    if (c && c->kind == CanvasKind::C2D) canvasResolve(c);
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glViewport(0, 0, sw, sh);
+  glDisable(GL_SCISSOR_TEST);
+  glDisable(GL_DEPTH_TEST);
+  glDisable(GL_STENCIL_TEST);
+  glDisable(GL_CULL_FACE);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glClearColor(0, 0, 0, 1);   // the page background
+  glClear(GL_COLOR_BUFFER_BIT);
+  glEnable(GL_BLEND);
+  glBlendEquation(GL_FUNC_ADD);
+  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // premultiplied "source-over"
+  const float id[6] = {1, 0, 0, 1, 0, 0};
+  float d = gRt->density;
+  for (auto& l : gRt->layers) {
+    Canvas* c = canvasById(l.canvas);
+    if (!c || c->kind == CanvasKind::None || !c->tex || l.w <= 0 || l.h <= 0) continue;
+    // WebGL with alpha:false is opaque; both canvas textures are stored bottom row first.
+    drawTextured(c->tex, c->w, c->h, id, 0, 0, (float)c->w, (float)c->h, l.x * d, l.y * d, l.w * d, l.h * d, sw, sh, 1.0f,
+                 c->kind == CanvasKind::WebGL && c->opaque, true, false);
+    c->changed = false;
+  }
+  webglRestoreState();
+  gfxSwap();
+  gRt->dirty = false;
+  gRt->layersChanged = false;
+}
+
+static void afterTask() {
+  gRt->iso->PerformMicrotaskCheckpoint();
+  while (v8::platform::PumpMessageLoop(gPlatform.get(), gRt->iso)) {}
+}
+
+// ---------------------------------------------------------------- JNI
+
+extern "C" {
+
+JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) { gVm = vm; return JNI_VERSION_1_6; }
+
+#define RTFN(name) Java_jp_dya_offline_rt_NativeRuntime_##name
+
+JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstring siteDir, jfloat density, jstring boot) {
+  if (gRt) return JNI_TRUE;
+  AAssetManager* am = AAssetManager_fromJava(e, assets);
+  if (!gPlatform) {
+#if defined(__aarch64__)
+    const char* snapPath = "v8/arm64-v8a/snapshot_blob.bin";
+#else
+    const char* snapPath = "v8/x86_64/snapshot_blob.bin";
+#endif
+    static std::string snap = readAsset(am, snapPath);
+    if (snap.empty()) { LOGE("missing %s", snapPath); return JNI_FALSE; }
+    gSnapshot.data = snap.data();
+    gSnapshot.raw_size = (int)snap.size();
+    v8::V8::SetSnapshotDataBlob(&gSnapshot);
+    gPlatform = v8::platform::NewDefaultPlatform();
+    v8::V8::InitializePlatform(gPlatform.get());
+    v8::V8::Initialize();
+  }
+  if (!gfxInitContext()) return JNI_FALSE;
+  gRt = new Runtime();
+  gRt->vm = gVm;
+  jclass hc = e->FindClass("jp/dya/offline/rt/Host");
+  gRt->host = (jclass)e->NewGlobalRef(hc);
+  gRt->density = density;
+  gRt->siteDir = fromJ(e, siteDir);
+  gRt->t0 = monoMs();
+  v8::Isolate::CreateParams p;
+  p.array_buffer_allocator = gRt->allocator = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
+  gRt->iso = v8::Isolate::New(p);
+  gRt->iso->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
+  gRt->iso->Enter();
+  v8::HandleScope hs(gRt->iso);
+  auto ctx = v8::Context::New(gRt->iso);
+  gRt->ctx.Reset(gRt->iso, ctx);
+  ctx->Enter();
+  auto iso = gRt->iso;
+  auto host = v8::Object::New(iso);
+  setFn(iso, host, "log", H_log);
+  setFn(iso, host, "now", H_now);
+  setFn(iso, host, "wallNow", H_wallNow);
+  setFn(iso, host, "readText", H_readText);
+  setFn(iso, host, "readBinary", H_readBinary);
+  setFn(iso, host, "eval", H_eval);
+  setFn(iso, host, "requestFrame", H_requestFrame);
+  setFn(iso, host, "setWake", H_setWake);
+  setFn(iso, host, "readFileAsync", H_readFileAsync);
+  setFn(iso, host, "http", H_http);
+  setFn(iso, host, "decodeImage", H_decodeImage);
+  setFn(iso, host, "wsOpen", H_wsOpen);
+  setFn(iso, host, "wsSend", H_wsSend);
+  setFn(iso, host, "wsClose", H_wsClose);
+  setFn(iso, host, "saveCookies", H_saveCookies);
+  setFn(iso, host, "navigate", H_navigate);
+  setFn(iso, host, "dialog", H_dialog);
+  setFn(iso, host, "canvasCreate", H_canvasCreate);
+  setFn(iso, host, "canvasSize", H_canvasSize);
+  setFn(iso, host, "canvasFree", H_canvasFree);
+  setFn(iso, host, "getContext", H_getContext);
+  setFn(iso, host, "setLayers", H_setLayers);
+  setFn(iso, host, "imageInfo", H_imageInfo);
+  setFn(iso, host, "imageFree", H_imageFree);
+  setFn(iso, host, "utf8Decode", H_utf8Decode);
+  setFn(iso, host, "utf8Encode", H_utf8Encode);
+  setFn(iso, host, "randomBytes", H_randomBytes);
+  setFn(iso, host, "decodeAudio", H_decodeAudio);
+  setFn(iso, host, "webglSetAlpha", H_webglSetAlpha);
+  installWebGL(iso, host);
+  installCanvas2D(iso, host);
+  installAudio(iso, host);
+  ctx->Global()->Set(ctx, v8str(iso, "__host"), host).Check();
+  // boot parameters (JSON) for the prelude
+  std::string bootJson = fromJ(e, boot);
+  ctx->Global()->Set(ctx, v8str(iso, "__boot"), v8str(iso, bootJson.c_str())).Check();
+  std::string prelude = readAsset(am, "runtime/prelude.js");
+  if (prelude.empty() || !runScript(prelude, "dya-runtime/prelude.js")) { LOGE("prelude failed"); return JNI_FALSE; }
+  v8::Local<v8::Value> rtv;
+  if (!ctx->Global()->Get(ctx, v8str(iso, "__rt")).ToLocal(&rtv) || !rtv->IsObject()) { LOGE("no __rt"); return JNI_FALSE; }
+  gRt->rtObj.Reset(iso, rtv.As<v8::Object>());
+  return JNI_TRUE;
+}
+
+// Loads the page: runs the scripts of m.html in order, then fires load.
+JNIEXPORT void JNICALL RTFN(nStart)(JNIEnv* e, jclass) {
+  v8::HandleScope hs(gRt->iso);
+  callRt("start", 0, nullptr);
+  afterTask();
+  if (gRt->dirty) composite();
+}
+
+JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
+  ANativeWindow* win = surface ? ANativeWindow_fromSurface(e, surface) : nullptr;
+  gfxSetWindow(win);
+  if (win) ANativeWindow_release(win);
+  webglRestoreState();
+  gRt->dirty = true;
+  if (win) {
+    v8::HandleScope hs(gRt->iso);
+    composite();
+  }
+}
+
+// One Choreographer frame: runs requestAnimationFrame callbacks; returns true if more are pending.
+JNIEXPORT jboolean JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
+  v8::HandleScope hs(gRt->iso);
+  // Choreographer frame time (CLOCK_MONOTONIC ms) in performance.now() terms
+  v8::Local<v8::Value> a[] = {v8::Number::New(gRt->iso, ts - gRt->t0)};
+  auto r = callRt("frame", 1, a);
+  afterTask();
+  if (gRt->dirty) composite();
+  return !r.IsEmpty() && r->BooleanValue(gRt->iso);
+}
+
+// Timers: returns the delay to the next timer in ms (or -1).
+JNIEXPORT jdouble JNICALL RTFN(nTimers)(JNIEnv* e, jclass) {
+  v8::HandleScope hs(gRt->iso);
+  auto r = callRt("timers", 0, nullptr);
+  afterTask();
+  if (gRt->dirty) composite();
+  return r.IsEmpty() ? -1 : num(gRt->iso->GetCurrentContext(), r, -1);
+}
+
+// Touch: type 0 start, 1 move, 2 end, 3 cancel; arrays of all pointers (CSS px) and the changed one.
+JNIEXPORT void JNICALL RTFN(nTouch)(JNIEnv* e, jclass, jint type, jintArray ids, jfloatArray xs, jfloatArray ys, jint changed) {
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  auto ctx = iso->GetCurrentContext();
+  jsize n = e->GetArrayLength(ids);
+  std::vector<jint> id(n);
+  std::vector<jfloat> x(n), y(n);
+  e->GetIntArrayRegion(ids, 0, n, id.data());
+  e->GetFloatArrayRegion(xs, 0, n, x.data());
+  e->GetFloatArrayRegion(ys, 0, n, y.data());
+  auto arr = v8::Array::New(iso, n * 3);
+  for (int i = 0; i < n; i++) {
+    arr->Set(ctx, i * 3, v8::Integer::New(iso, id[i])).Check();
+    arr->Set(ctx, i * 3 + 1, v8::Number::New(iso, x[i])).Check();
+    arr->Set(ctx, i * 3 + 2, v8::Number::New(iso, y[i])).Check();
+  }
+  v8::Local<v8::Value> a[] = {v8::Integer::New(iso, type), arr, v8::Integer::New(iso, changed)};
+  callRt("touch", 3, a);
+  afterTask();
+  if (gRt->dirty) composite();
+}
+
+JNIEXPORT void JNICALL RTFN(nFileDone)(JNIEnv* e, jclass, jint id, jint status, jstring headers, jbyteArray body) {
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  v8::Local<v8::Value> b = v8::Null(iso);
+  if (body) {
+    jsize n = e->GetArrayLength(body);
+    auto ab = v8::ArrayBuffer::New(iso, n);
+    e->GetByteArrayRegion(body, 0, n, (jbyte*)ab->GetBackingStore()->Data());
+    b = ab;
+  }
+  std::string h = fromJ(e, headers);
+  v8::Local<v8::Value> a[] = {v8::Integer::New(iso, id), v8::Integer::New(iso, status), v8str(iso, h.c_str()), b};
+  callRt("onHttp", 4, a);
+  afterTask();
+  if (gRt->dirty) composite();
+}
+
+JNIEXPORT void JNICALL RTFN(nImageDone)(JNIEnv* e, jclass, jint id, jobject bitmap) {
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  bool ok = false;
+  int w = 0, h = 0;
+  if (bitmap) {
+    AndroidBitmapInfo info;
+    void* px = nullptr;
+    if (AndroidBitmap_getInfo(e, bitmap, &info) == 0 && info.format == ANDROID_BITMAP_FORMAT_RGBA_8888 &&
+        AndroidBitmap_lockPixels(e, bitmap, &px) == 0) {
+      auto img = std::make_unique<Image>();
+      img->w = w = (int)info.width;
+      img->h = h = (int)info.height;
+      img->rgba.resize((size_t)w * h * 4);
+      for (int row = 0; row < h; row++) memcpy(&img->rgba[(size_t)row * w * 4], (uint8_t*)px + (size_t)row * info.stride, (size_t)w * 4);
+      AndroidBitmap_unlockPixels(e, bitmap);
+      gRt->images[id] = std::move(img);
+      ok = true;
+    }
+  }
+  v8::Local<v8::Value> a[] = {v8::Integer::New(iso, id), v8::Boolean::New(iso, ok), v8::Integer::New(iso, w), v8::Integer::New(iso, h)};
+  callRt("onImage", 4, a);
+  afterTask();
+  if (gRt->dirty) composite();
+}
+
+JNIEXPORT void JNICALL RTFN(nWsEvent)(JNIEnv* e, jclass, jint id, jint type, jstring data) {
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  std::string d = fromJ(e, data);
+  v8::Local<v8::Value> a[] = {v8::Integer::New(iso, id), v8::Integer::New(iso, type),
+                              v8::String::NewFromUtf8(iso, d.data(), v8::NewStringType::kNormal, (int)d.size()).ToLocalChecked()};
+  callRt("onWs", 3, a);
+  afterTask();
+  if (gRt->dirty) composite();
+}
+
+// Calls __rt[name](args) with simple string payload (lifecycle, back key, audio decode results...)
+JNIEXPORT void JNICALL RTFN(nEvent)(JNIEnv* e, jclass, jstring name, jstring payload) {
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  std::string n = fromJ(e, name), p = fromJ(e, payload);
+  v8::Local<v8::Value> a[] = {v8str(iso, n.c_str()), v8::String::NewFromUtf8(iso, p.data(), v8::NewStringType::kNormal, (int)p.size()).ToLocalChecked()};
+  callRt("event", 2, a);
+  afterTask();
+  if (gRt->dirty) composite();
+}
+
+JNIEXPORT void JNICALL RTFN(nPause)(JNIEnv* e, jclass, jboolean paused) { audioPause(paused); }
+
+// Tears the page down: V8 isolate, GL context (with every object the page made), audio.
+JNIEXPORT void JNICALL RTFN(nDestroy)(JNIEnv* e, jclass) {
+  if (!gRt) return;
+  auto iso = gRt->iso;
+  audioReset();
+  gRt->canvases.clear();
+  gRt->images.clear();
+  webglReset();
+  c2dReset();
+  {
+    v8::HandleScope hs(iso);
+    auto ctx = v8::Local<v8::Context>::New(iso, gRt->ctx);
+    gRt->rtObj.Reset();
+    ctx->Exit();
+  }
+  gRt->ctx.Reset();
+  iso->Exit();
+  iso->Dispose();
+  delete gRt->allocator;
+  gfxDestroy();
+  e->DeleteGlobalRef(gRt->host);
+  delete gRt;
+  gRt = nullptr;
+}
+
+// Debug channel: evaluates code and returns the result as a string (debuggable builds only).
+JNIEXPORT jstring JNICALL RTFN(nEval)(JNIEnv* e, jclass, jstring code) {
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  auto ctx = iso->GetCurrentContext();
+  std::string src = fromJ(e, code);
+  v8::TryCatch tc(iso);
+  v8::Local<v8::Script> s;
+  v8::Local<v8::Value> r;
+  std::string out;
+  v8::ScriptOrigin origin(iso, v8str(iso, "debug-eval"));
+  if (!v8::Script::Compile(ctx, v8::String::NewFromUtf8(iso, src.data(), v8::NewStringType::kNormal, (int)src.size()).ToLocalChecked(), &origin).ToLocal(&s) ||
+      !s->Run(ctx).ToLocal(&r)) {
+    out = "ERR " + str(iso, tc.Exception());
+  } else {
+    out = str(iso, r);
+  }
+  afterTask();
+  if (gRt->dirty) composite();
+  return jstr(e, out);
+}
+
+}  // extern "C"
+
+}  // namespace rt
