@@ -1,0 +1,107 @@
+# Native runtime (experimental)
+
+A browser-like host that runs the downloaded, patched game files (m.html scripts, dya.js,
+socket.js, three.js r109, GLTFLoader, SkeletonUtils) without a WebView. The game code is not
+ported or rewritten; the runtime provides the web APIs it calls. The WebView path stays the
+default; the native runtime is selected by a setting.
+
+## M0: web APIs the game and three.js r109 use
+
+From a static scan of the files and from instrumenting every DOM/BOM/Canvas/WebGL/audio/network
+prototype in the WebView build while playing (title, a CPU game with fielding and batting, the
+online lobby). Only the members below were touched.
+
+- **Window**: setTimeout (functions and strings), clearTimeout, requestAnimationFrame, scrollTo,
+  addEventListener (load, resize), onload/onunload/onbeforeunload, innerWidth/innerHeight,
+  devicePixelRatio, scrollY, parent/top/self, navigator, location, alert/confirm/prompt
+  (feedback and account dialogs), open (share), fetch (static only).
+- **Document**: body, cookie (save data; no localStorage), domain, readyState,
+  createElement (canvas, div, a, img), createElementNS (canvas, from three.js),
+  getElementById, querySelector('#myCanvas'), addEventListener (touchstart/move/end/cancel,
+  gesture*, contextmenu), oncontextmenu.
+- **Elements**: id, innerHTML (one canvas element markup), appendChild, style (display,
+  position, size, margins, background), width/height of canvases, getContext('2d' | 'webgl').
+  The only non-canvas markup is the offline "da" panel (divs with a background image and a
+  close image linking to `javascript:da_back()`).
+- **Events**: TouchEvent touches/changedTouches, Touch pageX/pageY, preventDefault.
+- **Canvas2D**: save, restore, translate, rotate, transform, beginPath, closePath, moveTo, lineTo,
+  arc, fill, stroke, fillRect, clearRect, drawImage (3/5/9 args; images and canvases),
+  fillText, measureText(width), fillStyle/strokeStyle (#rgb/#rrggbb), globalAlpha,
+  globalCompositeOperation (source-over, lighter), lineWidth, lineCap, font
+  ("[bold ]<n>px sans-serif"), letterSpacing.
+- **WebGL 1**: about 60 entry points (buffers, shaders/programs, textures incl. cube maps,
+  uniforms 1f/1i/3f/3fv/Matrix3fv/Matrix4fv, attributes, draw arrays/elements, state:
+  enable/disable BLEND, CULL_FACE, DEPTH_TEST, STENCIL_TEST, POLYGON_OFFSET_FILL, depthFunc,
+  blendEquation, blendFuncSeparate, colorMask, depthMask, scissor, viewport, clear*),
+  pixelStorei (FLIP_Y, PREMULTIPLY_ALPHA, UNPACK_ALIGNMENT), texImage2D from typed arrays,
+  images and canvases, generateMipmap, getParameter/getShaderPrecisionFormat/getExtension
+  (OES_texture_float(_linear), OES_texture_half_float(_linear), WEBGL_depth_texture,
+  OES_standard_derivatives, OES_element_index_uint, ANGLE_instanced_arrays,
+  EXT_texture_filter_anisotropic).
+- **Images**: Image/img with src to stored files and blob: URLs (GLTFLoader), onload,
+  complete, width/height, crossOrigin; Blob and URL.createObjectURL.
+- **Network**: XMLHttpRequest (GET of stored files as arraybuffer; socket.io 0.9 handshake and
+  POSTs to the allowed hosts; requests elsewhere fail as they do under the WebView CSP),
+  WebSocket (socket.io 0.9 to sv2.splaxserver.net), FormData, URL/URLSearchParams.
+- **Audio**: AudioContext/webkitAudioContext, decodeAudioData (one MP3), createBufferSource,
+  createGain, gain.value, connect, destination, start(when, offset, duration), state/resume.
+- **Navigator**: userAgent (must match the WebView's), language, onLine.
+- **Location**: href (read; writes are navigations: share routing, manual), host, hostname,
+  pathname, protocol, port.
+
+## Design
+
+- C++ host (`android/app/src/main/cpp`) embedding V8 10.0 with JIT (prebuilt from
+  v8-android-buildscripts, fetched by tools/fetch_v8.sh, not committed).
+- One JS/GL thread with a Looper; Choreographer drives requestAnimationFrame. Each canvas is a
+  GL framebuffer; at the end of a frame the WebGL canvas and the 2D canvas are composited onto
+  one SurfaceView surface the way the WebView's compositor stacks them.
+- DOM/BOM objects are a small JavaScript prelude (assets/runtime) over native functions;
+  WebGL and Canvas2D are native objects.
+- Java does what needs the platform: text rasterization and measurement (Paint), image decoding
+  (BitmapFactory, the same Skia decoders as the WebView), MP3 decoding (MediaCodec), HTTPS and
+  WebSocket over TLS, dialogs, share routing, lifecycle. (Java rather than Kotlin: the app is
+  Java already and no Kotlin-only API is needed.)
+
+### Threads and frames
+
+- **dya-js** (Java HandlerThread, Looper): V8, the prelude, all WebGL/Canvas2D GL calls (its own
+  EGL context on a pbuffer), timers, input. Choreographer on this thread runs
+  requestAnimationFrame callbacks with the vsync time.
+- Composition depends on the GPU (chosen from `GL_RENDERER` at start):
+  - **Real GPUs (inline)**: the JS thread draws the canvases onto the SurfaceView itself and
+    swaps, right after the frame's callbacks. Swapping costs about 1 ms there, so a second thread
+    would only add work: no second context, no copies, no fences. 2D canvases are drawn from
+    their own textures; the WebGL drawing buffer still alternates between two buffers like
+    `preserveDrawingBuffer: false`.
+  - **Emulator / SwiftShader (dya-compositor thread)**: a second EGL context in the same share
+    group draws the presented canvas textures and swaps, because there a swap waits for the host
+    renderer. The JS thread hands over a frame (textures + a GL fence); a newer frame replaces
+    one not yet drawn. WebGL drawing buffers rotate (up to three); a 2D canvas is copied when it
+    changed.
+  - Either way, a WebGL buffer that becomes the drawing buffer after presentation is cleared
+    lazily, at its next use; three.js's full `clear()` at the start of a frame replaces that
+    clear, so there is no extra render pass.
+- Composites happen only when a visible canvas was drawn (WebGL draw/clear on the default
+  framebuffer, any 2D drawing).
+- ADPF hint session (API 31+) for both threads with the display's frame time as target.
+
+### Canvas 2D details that follow Chrome
+
+- Quads (images, rectangles, text) are batched; paths use stencil-then-cover on 4x MSAA
+  (`EXT_multisampled_render_to_texture` on tilers, a resolve blit elsewhere).
+- Images: premultiplied like Skia ((c·a+127)/255); sampling clamped to the source rectangle.
+- Text: Android Paint at the exact (fractional) size, outlines filled as plain coverage, then
+  Skia's A8 gamma (exponent 1.4, contrast 0; fitted against the WebView) in the shader; x in
+  quarter pixels, baseline on whole pixels; measureText uses the exact run advance.
+- Font: for a lang="ja" page Blink uses the font drawing U+4E00 (Japanese) as the primary
+  sans-serif font when it can match it by family. Observed: Sony "UD Gothic" (single TTF) is used
+  on the Xperia; Roboto stays on the emulator (variable Noto CJK collection). The runtime does the
+  same (single, non-variable TTF → primary font with synthesized bold; otherwise Roboto).
+
+### Selecting the engine
+
+Exit dialog → 設定 → 実行エンジン (WebView default / native). For tests:
+`adb shell am start -n jp.dya.offline/.MainActivity --es engine native|webview` (persisted).
+Debuggable builds open a debug socket: `adb forward tcp:9334 localabstract:dyart_debug`, then one
+JSON string of JavaScript per line; the reply is one JSON string per line.

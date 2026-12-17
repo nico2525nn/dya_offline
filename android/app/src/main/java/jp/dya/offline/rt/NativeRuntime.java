@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package jp.dya.offline.rt;
+
+import android.app.Activity;
+import android.content.res.AssetManager;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Choreographer;
+import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+
+import java.util.ArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * The native runtime: runs the stored game's JavaScript on V8 (libdyart) and draws its WebGL and
+ * 2D canvases with GLES into one SurfaceView. All JavaScript runs on one thread ("dya-js"), which
+ * also owns the GL context; Choreographer on that thread drives requestAnimationFrame.
+ */
+public final class NativeRuntime {
+
+    private static final String TAG = "DYART";
+    private static boolean loaded;
+
+    /** Callbacks into the app (UI thread). */
+    public interface Shell {
+        /** The page navigated (location.href = ..., window.open, link). */
+        void onNavigate(String url);
+    }
+
+    final Activity activity;
+    final Shell shell;
+    final String siteDir;
+    public final SurfaceView view;
+    private final HandlerThread thread;
+    final Handler js;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private Choreographer choreographer;
+    private boolean framePosted;
+    private boolean paused;
+    private boolean destroyed;
+    private final ArrayList<Runnable> heldWhilePaused = new ArrayList<>();
+    private final float density;
+    private final Runnable timerTask = this::runTimers;
+
+    static synchronized boolean load() {
+        if (!loaded) {
+            try {
+                System.loadLibrary("c++_shared");
+                System.loadLibrary("v8android");
+                System.loadLibrary("dyart");
+                loaded = true;
+            } catch (UnsatisfiedLinkError e) {
+                Log.e(TAG, "native runtime not available", e);
+            }
+        }
+        return loaded;
+    }
+
+    public static boolean available() {
+        return load();
+    }
+
+    public NativeRuntime(Activity activity, String siteDir, Shell shell) {
+        this.activity = activity;
+        this.shell = shell;
+        this.siteDir = siteDir;
+        this.density = activity.getResources().getDisplayMetrics().density;
+        this.view = new SurfaceView(activity);
+        this.thread = new HandlerThread("dya-js", android.os.Process.THREAD_PRIORITY_DISPLAY);
+        thread.start();
+        this.js = new Handler(thread.getLooper());
+        view.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder h) { }
+            @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hgt) {
+                final Surface s = h.getSurface();
+                js.post(() -> { if (!destroyed) nSurface(s); });
+            }
+            @Override public void surfaceDestroyed(SurfaceHolder h) {
+                // Detach before the surface goes away. The JS thread may be blocked in a dialog
+                // that waits for this (UI) thread, so do not wait forever.
+                final CountDownLatch done = new CountDownLatch(1);
+                js.postAtFrontOfQueue(() -> { if (!destroyed) nSurface(null); done.countDown(); });
+                try { done.await(1, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+            }
+        });
+        view.setOnTouchListener((v, e) -> { onTouch(e); return true; });
+    }
+
+    /** Starts the page once the view is laid out (the viewport size comes from it). */
+    public void start(String bootJson) {
+        Host.attach(this);
+        js.post(() -> {
+            choreographer = Choreographer.getInstance();
+            AssetManager am = activity.getAssets();
+            if (!nCreate(am, siteDir, density, bootJson)) {
+                Log.e(TAG, "runtime failed to start");
+                return;
+            }
+            startHints();
+            nStart();
+        });
+    }
+
+    public float density() { return density; }
+
+    // ------------------------------------------------------------ lifecycle
+
+    public void pause() {
+        js.post(() -> {
+            paused = true;
+            nEvent("visibility", "hidden");
+            nPause(true);
+        });
+    }
+
+    public void resume() {
+        js.post(() -> {
+            if (!paused) return;
+            paused = false;
+            nPause(false);
+            nEvent("visibility", "visible");
+            ArrayList<Runnable> held = new ArrayList<>(heldWhilePaused);
+            heldWhilePaused.clear();
+            for (Runnable r : held) r.run();
+            if (framePosted) { framePosted = false; requestFrame(); }
+            runTimers();
+        });
+    }
+
+    /** Ends the page (navigation away or app exit). Blocks until the JS thread is done. */
+    public void destroy() {
+        final CountDownLatch done = new CountDownLatch(1);
+        js.post(() -> {
+            if (!destroyed) {
+                try { nEvent("unload", ""); } catch (Throwable ignored) { }
+                destroyed = true;
+                closeHints();
+                js.removeCallbacks(timerTask);
+                nDestroy();
+            }
+            done.countDown();
+        });
+        try { done.await(3, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+        Host.detach(this);
+        thread.quitSafely();
+    }
+
+    /** Delivers a page event (online/offline, ...) on the JS thread. */
+    public void event(String name, String payload) {
+        post(() -> nEvent(name, payload));
+    }
+
+    /** Runs r on the JS thread; while paused (like WebView.pauseTimers) it waits for resume. */
+    void post(Runnable r) {
+        js.post(() -> {
+            if (destroyed) return;
+            if (paused) heldWhilePaused.add(r); else r.run();
+        });
+    }
+
+    void postUi(Runnable r) { ui.post(r); }
+
+    // ------------------------------------------------------------ frames and timers (JS thread)
+
+    private final Choreographer.FrameCallback frameCallback = new Choreographer.FrameCallback() {
+        @Override public void doFrame(long frameTimeNanos) {
+            framePosted = false;
+            if (destroyed) return;
+            if (paused) { framePosted = true; return; }   // re-posted on resume
+            long t0 = System.nanoTime();
+            boolean more = nFrame(frameTimeNanos / 1e6);
+            reportWork(System.nanoTime() - t0);
+            if (more) requestFrame();
+        }
+    };
+
+    // ADPF: tell the system how long each frame's work takes on the JS and compositor threads, so
+    // the CPU is clocked for the display's frame deadline (as HWUI does for its RenderThread).
+    private Object hintSession;
+
+    private void startHints() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return;
+        try {
+            android.os.PerformanceHintManager phm = activity.getSystemService(android.os.PerformanceHintManager.class);
+            if (phm == null) return;
+            int comp = nCompositorTid();
+            int[] tids = comp > 0 ? new int[] {android.os.Process.myTid(), comp} : new int[] {android.os.Process.myTid()};
+            float hz = activity.getDisplay() != null ? activity.getDisplay().getRefreshRate() : 60f;
+            hintSession = phm.createHintSession(tids, (long) (1e9 / Math.max(30f, hz)));
+        } catch (Throwable t) {
+            hintSession = null;
+        }
+    }
+
+    private void reportWork(long nanos) {
+        if (hintSession == null || android.os.Build.VERSION.SDK_INT < 31) return;
+        try { ((android.os.PerformanceHintManager.Session) hintSession).reportActualWorkDuration(Math.max(1, nanos)); } catch (Throwable ignored) { }
+    }
+
+    private void closeHints() {
+        if (hintSession == null || android.os.Build.VERSION.SDK_INT < 31) return;
+        try { ((android.os.PerformanceHintManager.Session) hintSession).close(); } catch (Throwable ignored) { }
+        hintSession = null;
+    }
+
+    void requestFrame() {
+        if (framePosted || choreographer == null) return;
+        framePosted = true;
+        choreographer.postFrameCallback(frameCallback);
+    }
+
+    void setWake(double delayMs) {
+        js.removeCallbacks(timerTask);
+        if (delayMs >= 0) js.postAtTime(timerTask, SystemClock.uptimeMillis() + (long) Math.ceil(delayMs));
+    }
+
+    private void runTimers() {
+        js.removeCallbacks(timerTask);
+        if (destroyed || paused) return;
+        double next = nTimers();
+        if (next >= 0) js.postAtTime(timerTask, SystemClock.uptimeMillis() + (long) Math.ceil(next));
+    }
+
+    // ------------------------------------------------------------ input (UI thread -> JS thread)
+
+    private void onTouch(MotionEvent e) {
+        int action = e.getActionMasked();
+        int type;
+        switch (action) {
+            case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: type = 0; break;
+            case MotionEvent.ACTION_MOVE: type = 1; break;
+            case MotionEvent.ACTION_UP: case MotionEvent.ACTION_POINTER_UP: type = 2; break;
+            case MotionEvent.ACTION_CANCEL: type = 3; break;
+            default: return;
+        }
+        int n = e.getPointerCount();
+        final int[] ids = new int[n];
+        final float[] xs = new float[n], ys = new float[n];
+        for (int i = 0; i < n; i++) {
+            ids[i] = e.getPointerId(i);
+            xs[i] = e.getX(i) / density;
+            ys[i] = e.getY(i) / density;
+        }
+        final int changed = type == 1 ? -1 : e.getPointerId(e.getActionIndex());
+        if (type == 3) {
+            // every pointer is cancelled
+            for (int i = 0; i < n; i++) {
+                final int id = ids[i];
+                post(() -> nTouch(3, ids, xs, ys, id));
+            }
+            return;
+        }
+        final int t = type;
+        post(() -> nTouch(t, ids, xs, ys, changed));
+    }
+
+    // ------------------------------------------------------------ debug channel helpers
+
+    /** Evaluates code on the JS thread and returns the result (debuggable builds only). */
+    public String evalBlocking(String code) {
+        final String[] out = {null};
+        final CountDownLatch done = new CountDownLatch(1);
+        js.post(() -> {
+            try { out[0] = destroyed ? "ERR destroyed" : nEval(code); } catch (Throwable t) { out[0] = "ERR " + t; }
+            done.countDown();
+        });
+        try { done.await(30, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+        return out[0];
+    }
+
+    // ------------------------------------------------------------ natives (libdyart)
+
+    static native boolean nCreate(AssetManager assets, String siteDir, float density, String bootJson);
+    static native void nStart();
+    static native void nSurface(Surface surface);
+    static native boolean nFrame(double frameTimeMs);
+    static native double nTimers();
+    static native void nTouch(int type, int[] ids, float[] xs, float[] ys, int changed);
+    static native void nFileDone(int id, int status, String headers, byte[] body);
+    static native void nImageDone(int id, android.graphics.Bitmap bitmap);
+    static native void nWsEvent(int id, int type, String data);
+    static native void nEvent(String name, String payload);
+    static native String nEval(String code);
+    static native void nAudioPcm(int id, short[] pcm, int rate, int channels);
+    static native void nPause(boolean paused);
+    static native int nCompositorTid();
+    static native void nDestroy();
+}

@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Shared declarations of the native runtime.
+#pragma once
+
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <android/log.h>
+#include <android/native_window.h>
+#include <jni.h>
+#include <v8.h>
+
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#define RT_TAG "DYART"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, RT_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, RT_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, RT_TAG, __VA_ARGS__)
+
+namespace rt {
+
+// ---- images decoded by the platform (unpremultiplied RGBA8, top row first)
+struct Image {
+  int w = 0, h = 0;
+  std::vector<uint8_t> rgba;
+  GLuint premulTex = 0;   // premultiplied texture for Canvas2D, made on first use
+};
+
+// ---- canvases: every <canvas> has a GL framebuffer once it has a context
+enum class CanvasKind { None, C2D, WebGL };
+// A colour buffer the compositor can show. refs: frames handed to the compositor that use it.
+struct ShowBuf { GLuint tex = 0, fbo = 0, ds = 0; int refs = 0; };
+struct Canvas {
+  int id = 0;
+  int w = 300, h = 150;
+  CanvasKind kind = CanvasKind::None;
+  // shared: resolved, single-sample colour texture (premultiplied for 2D)
+  GLuint tex = 0, fbo = 0;
+  // 2D: multisampled colour + stencil we draw into; resolved into tex when read
+  GLuint msFbo = 0, msColor = 0, msStencil = 0;
+  bool msDirty = false;
+  // WebGL drawing buffer depth/stencil
+  GLuint depthStencil = 0;
+  bool changed = false;   // drawn since the last composite
+  bool opaque = false;    // WebGL with alpha:false
+  bool inLayers = false;  // shown by the compositor (drawing into it needs a new composite)
+  // Presentation. WebGL: drawing buffers (tex/fbo/depthStencil above are show[back]); the
+  // presented one is handed to the compositor and a free one becomes the new, cleared, back
+  // buffer (preserveDrawingBuffer: false). 2D: copies of tex taken when the canvas changed.
+  ShowBuf show[3];
+  int back = 0, shown = -1;
+  bool presentDirty = true;   // drawn since the last presentation
+  bool needClear = false;     // WebGL: the drawing buffer is to be cleared before its next use (done lazily)
+  void* ctx = nullptr;    // Canvas2D* or WebGL*
+};
+
+struct Runtime;
+Runtime* current();
+
+// Who set the GL state last: WebGL restores its shadow state, Canvas2D its own, when they
+// find another owner (anything else that touches GL sets GL_OWNER_NONE via webglRestoreState).
+enum { GL_OWNER_NONE = 0, GL_OWNER_WEBGL = 1, GL_OWNER_C2D = 2 };
+extern int gGLOwner;
+extern int gWebglRestores;
+
+// gfx.cc
+bool gfxInitContext();                      // EGL context with a pbuffer surface
+void gfxDestroy();                          // drops the context (and every GL object)
+void canvasAllocate(Canvas* c);             // (re)create GL storage for the current size and kind
+void canvasResolve(Canvas* c);              // MSAA -> tex for 2D canvases
+void canvasFree(Canvas* c);
+GLuint imagePremulTexture(Image* img);
+// Draw a texture into the bound framebuffer: dst rect in framebuffer pixels (y down), src in texels.
+struct Quad { float x0, y0, x1, y1; };
+void drawTextured(GLuint tex, int texW, int texH, const float m[6], float sx, float sy, float sw, float sh,
+                  float dx, float dy, float dw, float dh, int fbW, int fbH, float alpha, bool opaque,
+                  bool flipSrcY, bool strict);
+GLuint compileProgram(const char* vs, const char* fs);
+
+// compositor.cc
+struct CompLayer { GLuint tex; float x, y, w, h; bool opaque; };   // rect in window pixels
+struct CompRef { int canvas, buf; };
+struct CompFrame { std::vector<CompLayer> layers; std::vector<CompRef> refs; GLsync fence = nullptr; };
+struct CompDone { std::vector<CompRef> refs; GLsync fence; };
+struct CompStats { double frames = 0, ms = 0; };
+bool compStart(EGLDisplay dpy, EGLConfig cfg, EGLContext share, EGLSurface sharePbuffer, bool inlineMode);
+bool compInline();
+void compDrawInline(const CompFrame& f);
+void compStop();
+void compSetWindow(ANativeWindow* win);
+bool compHasWindow();
+void compWindowSize(int* w, int* h);
+void compSubmit(CompFrame&& f);
+std::vector<CompDone> compTakeDone(bool wait);
+CompStats compStats(bool reset);
+int compTid();
+// gfx.cc (presentation)
+GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs);   // texture to show (0 if none)
+void canvasRelease(Canvas* c, int buf);
+void canvasEnsureCleared(Canvas* c);
+
+// gl_binding.cc
+void installWebGL(v8::Isolate* iso, v8::Local<v8::Object> host);
+void* webglCreate(Canvas* c);
+void webglBeginCanvasUse(Canvas* c);        // rebind the drawing buffer if WebGL had it bound
+void webglRestoreState();                   // after the runtime drew with its own GL state
+void webglReset();
+
+// canvas2d.cc
+void installCanvas2D(v8::Isolate* iso, v8::Local<v8::Object> host);
+void* c2dCreate(Canvas* c);
+void c2dResetGLState();
+void c2dReset();
+void c2dFlush();                            // draws the pending batch (before a canvas is read)
+
+// audio.cc
+void installAudio(v8::Isolate* iso, v8::Local<v8::Object> host);
+void audioPause(bool paused);
+void audioReset();
+
+// host.cc helpers usable by the bindings
+Canvas* canvasById(int id);
+Image* imageById(int id);
+JNIEnv* env();
+jclass hostClass();
+std::string str(v8::Isolate* iso, v8::Local<v8::Value> v);
+double num(v8::Local<v8::Context> ctx, v8::Local<v8::Value> v, double def = 0);
+v8::Local<v8::String> v8str(v8::Isolate* iso, const char* s);
+void setFn(v8::Isolate* iso, v8::Local<v8::Object> obj, const char* name, v8::FunctionCallback cb, v8::Local<v8::Value> data = {});
+void markDirty();       // something visible changed; composite at the end of this task
+
+}  // namespace rt

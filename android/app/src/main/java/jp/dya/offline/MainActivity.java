@@ -5,9 +5,12 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.net.ConnectivityManager;
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
@@ -42,16 +45,26 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+
+import jp.dya.offline.rt.Boot;
+import jp.dya.offline.rt.NativeRuntime;
+
+import org.json.JSONArray;
+import org.json.JSONException;
 
 /**
  * ダイナマイト野球 オフライン版（個人用）。
@@ -98,6 +111,16 @@ public class MainActivity extends Activity {
     private boolean busy = false;
     private boolean debuggable = false;
 
+    /** Engine setting: "webview" (default) or "native" (the experimental native runtime). */
+    private static final String PREFS = "settings";
+    private static final String PREF_ENGINE = "engine";
+    private FrameLayout root;
+    private NativeRuntime runtime;
+    /** The WebView shows the manual while the native runtime is the engine. */
+    private boolean manualInWebView = false;
+    private ConnectivityManager.NetworkCallback netCallback;
+    private LocalServerSocket debugServer;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -111,7 +134,8 @@ public class MainActivity extends Activity {
 
         // No background on the root: the window background (black) is the only layer under the
         // WebView, and hideSetup() drops that too (see there).
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
+        applyEngineExtra(getIntent());
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.BLACK);
@@ -143,12 +167,161 @@ public class MainActivity extends Activity {
 
         // Shows the panel only while something is actually being fetched or patched.
         startSync(false);
+        watchNetwork();
+        if (debuggable) startDebugServer();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        applyEngineExtra(intent);
+    }
+
+    // ------------------------------------------------------------ engine selection
+
+    /** am start ... --es engine native|webview (persisted; for tests and measurements) */
+    private void applyEngineExtra(Intent intent) {
+        String e = intent != null ? intent.getStringExtra("engine") : null;
+        if ("native".equals(e) || "webview".equals(e)) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_ENGINE, e).apply();
+        }
+    }
+
+    private boolean nativeEngine() {
+        return "native".equals(getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_ENGINE, "webview"))
+                && NativeRuntime.available();
+    }
+
+    /** Opens the game with the selected engine. */
+    private void startGame() {
+        if (!nativeEngine()) {
+            stopNative();
+            webView.onResume();
+            webView.resumeTimers();
+            webView.setVisibility(View.VISIBLE);
+            webView.loadUrl(START_URL);
+            return;
+        }
+        startNative();
+    }
+
+    private void startNative() {
+        stopNative();
+        manualInWebView = false;
+        webView.loadUrl("about:blank");
+        webView.clearHistory();
+        webView.setVisibility(View.GONE);
+        // the hidden WebView would keep asking for frames (and timers) while the game runs natively
+        webView.onPause();
+        webView.pauseTimers();
+        final NativeRuntime rt = new NativeRuntime(this, SiteSync.siteDir(this).getPath(), this::onRuntimeNavigate);
+        runtime = rt;
+        root.addView(rt.view, 1, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        rt.view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (r - l <= 0 || b - t <= 0) return;
+                v.removeOnLayoutChangeListener(this);
+                if (runtime != rt) return;
+                rt.start(Boot.build(MainActivity.this, r - l, b - t, isOnline(), debuggable));
+            }
+        });
+    }
+
+    private void stopNative() {
+        if (runtime == null) return;
+        NativeRuntime rt = runtime;
+        runtime = null;
+        rt.destroy();
+        root.removeView(rt.view);
+    }
+
+    /** Navigations from the native runtime, routed like the WebView's shouldOverrideUrlLoading. */
+    private void onRuntimeNavigate(String url) {
+        if (!alive || runtime == null) return;
+        Uri uri = Uri.parse(url);
+        String[] route = localRoute(uri);
+        if (route != null && "game".equals(route[0]) && "m.html".equals(route[1])) {
+            startNative();   // reload
+            return;
+        }
+        if (route != null && !isPdf(uri)) {
+            // the manual (or another stored page) opens in the WebView, leaving the game
+            stopNative();
+            manualInWebView = true;
+            webView.onResume();
+            webView.resumeTimers();
+            webView.setVisibility(View.VISIBLE);
+            webView.loadUrl(url);
+            return;
+        }
+        if (openShare(uri)) return;
+        String scheme = uri.getScheme();
+        if (("http".equals(scheme) || "https".equals(scheme)) && canShowDialog()) {
+            Toast.makeText(this, "アプリ内では開けません", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void watchNetwork() {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (cm == null) return;
+        netCallback = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network n) { ui.post(() -> notifyOnline()); }
+            @Override public void onLost(Network n) { ui.post(() -> notifyOnline()); }
+        };
+        try { cm.registerDefaultNetworkCallback(netCallback); } catch (RuntimeException e) { netCallback = null; }
+    }
+
+    private void notifyOnline() {
+        if (runtime != null) runtime.event(isOnline() ? "online" : "offline", "");
+    }
+
+    /** Debuggable builds: evaluates JavaScript in the native runtime over adb (localabstract:dyart_debug). */
+    private void startDebugServer() {
+        Thread t = new Thread(() -> {
+            try {
+                debugServer = new LocalServerSocket("dyart_debug");
+                while (alive) {
+                    LocalSocket s = debugServer.accept();
+                    Thread c = new Thread(() -> serveDebug(s), "dyart-debug-client");
+                    c.setDaemon(true);
+                    c.start();
+                }
+            } catch (IOException e) {
+                Log.d(TAG, "debug server stopped");
+            }
+        }, "dyart-debug");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void serveDebug(LocalSocket s) {
+        try (LocalSocket sock = s) {
+            BufferedReader in = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
+            OutputStream out = sock.getOutputStream();
+            for (String line; (line = in.readLine()) != null; ) {
+                String code;
+                try { code = new JSONArray("[" + line + "]").getString(0); } catch (JSONException e) { code = line; }
+                NativeRuntime rt = runtime;
+                String r = rt != null ? rt.evalBlocking(code) : "ERR no runtime";
+                out.write((new JSONArray().put(r == null ? "null" : r).toString() + "\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+        } catch (IOException ignored) {
+        }
     }
 
     @Override
     protected void onDestroy() {
         alive = false;
         worker.shutdownNow();
+        stopNative();
+        if (netCallback != null) {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            try { cm.unregisterNetworkCallback(netCallback); } catch (RuntimeException ignored) { }
+        }
+        if (debugServer != null) { try { debugServer.close(); } catch (IOException ignored) { } }
         if (exitDialog != null) {
             exitDialog.dismiss();
             exitDialog = null;
@@ -201,7 +374,7 @@ public class MainActivity extends Activity {
         setupContinue.setText("今のデータで続ける");
         setupContinue.setOnClickListener(v -> {
             hideSetup();
-            webView.loadUrl(START_URL);
+            startGame();
         });
         setupContinue.setVisibility(View.GONE);
         setupPanel.addView(setupContinue);
@@ -227,7 +400,7 @@ public class MainActivity extends Activity {
                     if (!alive) return;
                     busy = false;
                     hideSetup();
-                    webView.loadUrl(START_URL);
+                    startGame();
                 });
             } catch (Exception e) {
                 Log.w(TAG, "site sync failed", e);
@@ -321,15 +494,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView != null) {
+        if (webView != null && runtime == null) {
             webView.onResume();
             webView.resumeTimers();
         }
+        if (runtime != null) runtime.resume();
         enterImmersiveMode();
     }
 
     @Override
     protected void onPause() {
+        if (runtime != null) runtime.pause();
         if (webView != null) {
             webView.onPause();
             webView.pauseTimers();
@@ -350,16 +525,48 @@ public class MainActivity extends Activity {
             return;
         }
         if (webView != null && webView.canGoBack() && isManualUrl(webView.getUrl())) {
-            webView.goBack();
+            // with the native engine the page before the first manual page is not the game
+            android.webkit.WebBackForwardList list = webView.copyBackForwardList();
+            int i = list.getCurrentIndex();
+            String prev = i > 0 ? list.getItemAtIndex(i - 1).getUrl() : null;
+            if (!manualInWebView || isManualUrl(prev)) {
+                webView.goBack();
+                return;
+            }
+        }
+        if (manualInWebView && nativeEngine() && webView != null) {
+            // back from the manual to the game (the WebView build goes back to m.html, reloading it)
+            startNative();
             return;
         }
         exitDialog = new AlertDialog.Builder(this)
                 .setMessage("ゲームを終了しますか？")
                 .setPositiveButton("終了", (dialog, which) -> finish())
                 .setNegativeButton("キャンセル", null)
-                .setNeutralButton("データ更新", (dialog, which) -> refreshData())
+                .setNeutralButton("設定", (dialog, which) -> showSettings())
                 .create();
         exitDialog.show();
+    }
+
+    private void showSettings() {
+        if (!canShowDialog()) return;
+        boolean nativeOn = nativeEngine();
+        String engine = "実行エンジン: " + (nativeOn ? "ネイティブ（試験中）" : "WebView（標準）") + " → 切り替える";
+        String[] items = NativeRuntime.available()
+                ? new String[] {"データ更新", engine}
+                : new String[] {"データ更新"};
+        new AlertDialog.Builder(this)
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) {
+                        refreshData();
+                    } else {
+                        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                .putString(PREF_ENGINE, nativeOn ? "webview" : "native").apply();
+                        if (!busy) startGame();
+                    }
+                })
+                .setNegativeButton("閉じる", null)
+                .show();
     }
 
     private void refreshData() {
@@ -367,6 +574,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "オフラインのため更新できません", Toast.LENGTH_SHORT).show();
             return;
         }
+        stopNative();
         if (webView != null) {
             webView.loadUrl("about:blank");
         }
@@ -585,6 +793,11 @@ public class MainActivity extends Activity {
             Uri uri = request.getUrl();
             // Game and manual pages stay in the WebView. PDFs cannot be shown here.
             if (isLocalUrl(uri) && !isPdf(uri)) {
+                String[] route = localRoute(uri);
+                if (manualInWebView && nativeEngine() && "game".equals(route[0]) && "m.html".equals(route[1])) {
+                    view.post(MainActivity.this::startNative);   // the game runs in the native runtime
+                    return true;
+                }
                 return false;
             }
             if (MainActivity.this.openShare(uri)) {
