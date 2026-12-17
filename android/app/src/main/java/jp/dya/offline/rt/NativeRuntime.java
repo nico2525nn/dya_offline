@@ -90,10 +90,12 @@ public final class NativeRuntime {
                 js.post(() -> { if (!destroyed) nSurface(s); });
             }
             @Override public void surfaceDestroyed(SurfaceHolder h) {
-                // Detach before the surface goes away. The JS thread may be blocked in a dialog
-                // that waits for this (UI) thread, so do not wait forever.
+                // Detach before the surface goes away. Nothing to wait for when the JS thread has
+                // ended, and it cannot answer while it is blocked in a dialog (which needs this
+                // thread); otherwise wait briefly.
                 final CountDownLatch done = new CountDownLatch(1);
-                js.postAtFrontOfQueue(() -> { if (!destroyed) nSurface(null); done.countDown(); });
+                if (!js.postAtFrontOfQueue(() -> { if (!destroyed) nSurface(null); done.countDown(); })) return;
+                if (closing || dialogWait != null) return;
                 try { done.await(1, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
             }
         });

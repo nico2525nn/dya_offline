@@ -239,8 +239,10 @@ public class MainActivity extends Activity {
         if (runtime == null) return;
         NativeRuntime rt = runtime;
         runtime = null;
-        rt.destroy();
+        // the view first: its surface is detached while the JS thread still runs (no wait on a
+        // thread that has already quit), then the page ends
         root.removeView(rt.view);
+        rt.destroy();
     }
 
     /** The native runtime could not start: the game opens in the WebView instead (for this process). */
