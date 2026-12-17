@@ -32,6 +32,7 @@ struct Attrib {
   GLsizei stride = 0;
   GLintptr offset = 0;
   GLuint divisor = 0;
+  bool normalized = false;
 };
 static const int kMaxAttribs = 16;   // WebGL reports at most this many (getParameter)
 
@@ -70,7 +71,9 @@ struct WebGL {
 
 static const GLenum kCaps[8] = {GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_SCISSOR_TEST, GL_POLYGON_OFFSET_FILL,
                                 GL_DITHER, GL_SAMPLE_ALPHA_TO_COVERAGE};
-static WebGL* gGL = nullptr;          // one WebGL context (the game has one)
+// Each WebGL canvas has its own context state (bindings, capabilities, ...); gCurGL is the one
+// whose state is in GL now (all of them share the one GL context and its object names).
+static WebGL* gCurGL = nullptr;
 static v8::Global<v8::FunctionTemplate> gCtxTpl;
 static v8::Global<v8::ObjectTemplate> gObjTpl;   // WebGLBuffer, WebGLTexture, ... (1 internal field)
 
@@ -95,8 +98,7 @@ void webglRestoreState() { gGLOwner = GL_OWNER_NONE; }
 
 void webglReset() {
   gTexSpecs.clear();
-  delete gGL;
-  gGL = nullptr;
+  gCurGL = nullptr;
   gGLOwner = GL_OWNER_NONE;
   gCtxTpl.Reset();
   gObjTpl.Reset();
@@ -105,12 +107,26 @@ void webglReset() {
 int gWebglRestores = 0;
 static void restore(WebGL* g) {
   gWebglRestores++;
+  bool other = gCurGL != g;   // another WebGL context's state is in GL: everything it set goes
   applyFramebuffer(g);
   glBindVertexArray(0);
   glUseProgram(g->program);
+  if (other) {
+    // vertex attributes and the index buffer are state of the default vertex array (shared)
+    for (int i = 0; i < kMaxAttribs; i++) {
+      const Attrib& at = g->attribs[i];
+      if (at.buffer) {
+        glBindBuffer(GL_ARRAY_BUFFER, at.buffer);
+        glVertexAttribPointer(i, at.size, at.type, at.normalized, at.stride, (const void*)(intptr_t)at.offset);
+      }
+      if (at.enabled) glEnableVertexAttribArray(i); else glDisableVertexAttribArray(i);
+      glVertexAttribDivisor(i, at.divisor);
+    }
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g->elementBuffer);
+  }
   glBindBuffer(GL_ARRAY_BUFFER, g->arrayBuffer);
   glBindRenderbuffer(GL_RENDERBUFFER, g->renderbuffer);
-  for (int i = 0; i < 2; i++) {   // the runtime's own drawing only uses units 0 and 1
+  for (int i = 0; i < (other ? 32 : 2); i++) {   // the runtime's own drawing only uses units 0 and 1
     glActiveTexture(GL_TEXTURE0 + i);
     glBindTexture(GL_TEXTURE_2D, g->tex2d[i]);
     glBindTexture(GL_TEXTURE_CUBE_MAP, g->texCube[i]);
@@ -142,18 +158,33 @@ static void restore(WebGL* g) {
   glPixelStorei(GL_UNPACK_ALIGNMENT, g->unpackAlignment);
   glPixelStorei(GL_PACK_ALIGNMENT, g->packAlignment);
   gGLOwner = GL_OWNER_WEBGL;
+  gCurGL = g;
 }
 
 void webglBeginCanvasUse(Canvas* c) { gGLOwner = GL_OWNER_NONE; }
 
 // ---------------------------------------------------------------- helpers
 
-// The context for a WebGL call, with its GL state current; null (the call does nothing) when the
-// page has no WebGL context or the canvas has no drawing buffer.
+// The WebGL context of a call: from the receiver (a context object holds its canvas id) or, for
+// extension functions, from the function's data; null when the canvas is gone.
+static WebGL* glOf(const FunctionCallbackInfo<Value>& a) {
+  Local<Value> idv = a.Data();
+  if (idv.IsEmpty() || !idv->IsInt32()) {
+    auto self = a.This();
+    if (self->InternalFieldCount() < 1) return nullptr;
+    idv = self->GetInternalField(0).As<Value>();
+    if (!idv->IsInt32()) return nullptr;
+  }
+  Canvas* c = canvasById(idv.As<v8::Int32>()->Value());
+  if (!c || c->kind != CanvasKind::WebGL || !c->ctx) return nullptr;
+  return (WebGL*)c->ctx;
+}
+// The context for a WebGL call, with its GL state current; null (the call does nothing) when
+// there is none.
 static inline WebGL* G(const FunctionCallbackInfo<Value>& a) {
-  WebGL* g = gGL;
-  if (!g || !g->canvas) return nullptr;
-  if (gGLOwner != GL_OWNER_WEBGL) restore(g);
+  WebGL* g = glOf(a);
+  if (!g) return nullptr;
+  if (gGLOwner != GL_OWNER_WEBGL || gCurGL != g) restore(g);
   return g;
 }
 #define CTX auto ctx = a.GetIsolate()->GetCurrentContext()
@@ -550,7 +581,9 @@ static void getExtension(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
   auto ctx = iso->GetCurrentContext();
   std::string n = str(iso, a[0]);
-  if (!gGL || !webglExtensionSupported(n)) { a.GetReturnValue().SetNull(); return; }
+  WebGL* g0 = G(a);
+  if (!g0 || !webglExtensionSupported(n)) { a.GetReturnValue().SetNull(); return; }
+  auto data = v8::Integer::New(iso, g0->canvas->id);   // extension functions act on this context
   auto o = v8::Object::New(iso);
   auto setc = [&](const char* k, uint32_t v) { o->Set(ctx, v8str(iso, k), v8::Integer::NewFromUnsigned(iso, v)).Check(); };
   if (n == "OES_texture_float" || n == "OES_texture_float_linear" || n == "OES_texture_half_float_linear" ||
@@ -569,18 +602,18 @@ static void getExtension(const FunctionCallbackInfo<Value>& a) {
     setFn(iso, o, "drawArraysInstancedANGLE", [](const FunctionCallbackInfo<Value>& a) {
       CTX; auto g = G(a); if (!g) return;
       if (!checkDrawArrays(g, I(1), I(2), I(3))) return;
-      lazyClear(g); glDrawArraysInstanced(U(0), I(1), I(2), I(3)); drew(g); });
+      lazyClear(g); glDrawArraysInstanced(U(0), I(1), I(2), I(3)); drew(g); }, data);
     setFn(iso, o, "drawElementsInstancedANGLE", [](const FunctionCallbackInfo<Value>& a) {
       CTX; auto g = G(a); if (!g) return;
       double off = num(ctx, a[3]);
       if (!checkDrawElements(g, I(1), U(2), (int64_t)off, I(4))) return;
-      lazyClear(g); glDrawElementsInstanced(U(0), I(1), U(2), (const void*)(intptr_t)off, I(4)); drew(g); });
+      lazyClear(g); glDrawElementsInstanced(U(0), I(1), U(2), (const void*)(intptr_t)off, I(4)); drew(g); }, data);
     setFn(iso, o, "vertexAttribDivisorANGLE", [](const FunctionCallbackInfo<Value>& a) {
       CTX; auto g = G(a); if (!g) return;
       GLuint i = U(0);
       if (i >= (GLuint)kMaxAttribs) { setErr(g, GL_INVALID_VALUE); return; }
       g->attribs[i].divisor = U(1);
-      glVertexAttribDivisor(i, U(1)); });
+      glVertexAttribDivisor(i, U(1)); }, data);
   } else {
     a.GetReturnValue().SetNull();
     return;
@@ -1054,8 +1087,8 @@ static void vertexAttribPointer(const FunctionCallbackInfo<Value>& a) {
   // without a buffer, GL would take the offset as a client memory address
   if (!g->arrayBuffer) { setErr(g, GL_INVALID_OPERATION); return; }
   Attrib& at = g->attribs[i];
-  at.buffer = g->arrayBuffer; at.size = size; at.type = type; at.stride = stride; at.offset = (GLintptr)off;
-  glVertexAttribPointer(i, size, type, B(3), stride, (const void*)(intptr_t)off);
+  at.buffer = g->arrayBuffer; at.size = size; at.type = type; at.stride = stride; at.offset = (GLintptr)off; at.normalized = B(3);
+  glVertexAttribPointer(i, size, type, at.normalized, stride, (const void*)(intptr_t)off);
 }
 static void viewport(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; for (int i = 0; i < 4; i++) g->viewport[i] = I(i); glViewport(I(0), I(1), I(2), I(3)); }
 static void isEnabled(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; a.GetReturnValue().Set((bool)glIsEnabled(U(0))); }
@@ -1072,20 +1105,32 @@ static void getSupportedExtensions(const FunctionCallbackInfo<Value>& a) {
 }
 
 void* webglCreate(Canvas* c) {
-  if (gGL) { gGL->canvas = c; return gGL; }   // the game creates one WebGL canvas
-  gGL = new WebGL();
-  gGL->canvas = c;
-  gGL->viewport[2] = gGL->scissor[2] = c->w;
-  gGL->viewport[3] = gGL->scissor[3] = c->h;
-  gGL->caps[6] = true;   // DITHER is on by default
+  WebGL* g = new WebGL();
+  g->canvas = c;
+  g->viewport[2] = g->scissor[2] = c->w;
+  g->viewport[3] = g->scissor[3] = c->h;
+  g->caps[6] = true;   // DITHER is on by default
   gGLOwner = GL_OWNER_NONE;
-  return gGL;
+  return g;
 }
 
+void webglDestroy(void* p) {
+  WebGL* g = (WebGL*)p;
+  if (!g) return;
+  if (gCurGL == g) { gCurGL = nullptr; gGLOwner = GL_OWNER_NONE; }
+  delete g;
+}
+
+// webglContext(canvasId) -> the context object of a WebGL canvas
 static void contextObject(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
+  auto ctx = iso->GetCurrentContext();
+  Canvas* c = canvasById((int)num(ctx, a[0]));
+  if (!c || c->kind != CanvasKind::WebGL || !c->ctx) { a.GetReturnValue().SetNull(); return; }
   auto tpl = Local<v8::FunctionTemplate>::New(iso, gCtxTpl);
-  a.GetReturnValue().Set(tpl->InstanceTemplate()->NewInstance(iso->GetCurrentContext()).ToLocalChecked());
+  auto o = tpl->InstanceTemplate()->NewInstance(ctx).ToLocalChecked();
+  o->SetInternalField(0, v8::Integer::New(iso, c->id));
+  a.GetReturnValue().Set(o);
 }
 static void illegalConstructor(const FunctionCallbackInfo<Value>& a) {
   a.GetIsolate()->ThrowException(v8::Exception::TypeError(v8str(a.GetIsolate(), "Illegal constructor")));
@@ -1098,6 +1143,7 @@ void installWebGL(v8::Isolate* iso, Local<v8::Object> host) {
   gObjTpl.Reset(iso, objTpl);
   auto ft = v8::FunctionTemplate::New(iso, illegalConstructor);
   ft->SetClassName(v8str(iso, "WebGLRenderingContext"));
+  ft->InstanceTemplate()->SetInternalFieldCount(1);   // the canvas id
   auto sig = v8::Signature::New(iso, ft);   // methods only on context objects made by contextObject
   auto proto = ft->PrototypeTemplate();
   struct E { const char* n; v8::FunctionCallback f; };

@@ -105,6 +105,7 @@ void canvasEnsureCleared(Canvas* c);
 // gl_binding.cc
 void installWebGL(v8::Isolate* iso, v8::Local<v8::Object> host);
 void* webglCreate(Canvas* c);
+void webglDestroy(void* g);                 // a WebGL canvas' context state, when the canvas goes
 void webglBeginCanvasUse(Canvas* c);        // rebind the drawing buffer if WebGL had it bound
 void webglRestoreState();                   // after the runtime drew with its own GL state
 void webglReset();
@@ -112,6 +113,7 @@ void webglReset();
 // canvas2d.cc
 void installCanvas2D(v8::Isolate* iso, v8::Local<v8::Object> host);
 void* c2dCreate(Canvas* c);
+void c2dDestroy(void* c);                   // a 2D canvas' context, when the canvas goes
 void c2dResetGLState();
 void c2dReset();
 void c2dFlush();                            // draws the pending batch (before a canvas is read)

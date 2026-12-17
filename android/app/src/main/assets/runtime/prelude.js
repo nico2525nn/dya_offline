@@ -464,13 +464,15 @@ function onImage(id, ok, w, h) {
 }
 
 // ---- canvases
-var canvases = {};
+// a canvas element nobody references any more (its context keeps it alive through .canvas) frees
+// its bitmap and context, as a browser's garbage collector would
+var canvasRegistry = typeof FinalizationRegistry === 'function' ? new FinalizationRegistry(function (id) { H.canvasFree(id); }) : null;
 function HTMLCanvasElement() {
   Element.call(this, 'canvas');
   this.__canvasId = H.canvasCreate();
   this._w = 300; this._h = 150;
   this._ctx = null; this._kind = null;
-  canvases[this.__canvasId] = this;
+  if (canvasRegistry) canvasRegistry.register(this, this.__canvasId);
 }
 HTMLCanvasElement.prototype = Object.create(Element.prototype);
 HTMLCanvasElement.prototype.constructor = HTMLCanvasElement;
@@ -495,7 +497,7 @@ HTMLCanvasElement.prototype.getContext = function (kind, attrs) {
   this._kind = kind;
   if (kind === '2d') { this._ctx = H.context2d(this.__canvasId); }
   else {
-    this._ctx = H.webglContext();
+    this._ctx = H.webglContext(this.__canvasId);
     this._glAttrs = { alpha: !(attrs && attrs.alpha === false) ? true : false, antialias: attrs ? attrs.antialias !== false : true,
                       depth: true, stencil: !!(attrs && attrs.stencil), premultipliedAlpha: !(attrs && attrs.premultipliedAlpha === false),
                       preserveDrawingBuffer: !!(attrs && attrs.preserveDrawingBuffer), powerPreference: (attrs && attrs.powerPreference) || 'default',

@@ -944,6 +944,15 @@ void* c2dCreate(Canvas* cv) {
   return c;
 }
 
+void c2dDestroy(void* p) {
+  auto c = (Canvas2D*)p;
+  if (!c) return;
+  if (gBatchTarget == c->canvas) c2dFlush();
+  if (gBound == c->canvas) { gBound = nullptr; gGLOwner = GL_OWNER_NONE; }
+  if (gCur == c) gCur = nullptr;
+  delete c;
+}
+
 static void contextObject(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
   auto ctx = iso->GetCurrentContext();

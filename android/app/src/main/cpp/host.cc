@@ -410,11 +410,20 @@ static void H_canvasSize(const v8::FunctionCallbackInfo<v8::Value>& a) {
     gRt->dirty = true;
   }
 }
+// A canvas' context (2D or WebGL state) and GL resources.
+static void freeCanvas(Canvas* c) {
+  canvasFree(c);
+  if (c->kind == CanvasKind::C2D) c2dDestroy(c->ctx);
+  else if (c->kind == CanvasKind::WebGL) webglDestroy(c->ctx);
+  c->ctx = nullptr;
+}
+// canvasFree(id): the canvas element was collected (FinalizationRegistry in the prelude)
 static void H_canvasFree(const v8::FunctionCallbackInfo<v8::Value>& a) {
   int id = (int)num(a.GetIsolate()->GetCurrentContext(), a[0]);
   Canvas* c = canvasById(id);
   if (!c) return;
-  canvasFree(c);
+  for (auto& l : gRt->layers) if (l.canvas == id) return;   // still shown
+  freeCanvas(c);
   gRt->canvases.erase(id);
 }
 // getContext(canvasId, '2d'|'webgl') -> native context object (or null)
@@ -624,6 +633,12 @@ static void destroyRuntime(JNIEnv* e) {
   if (!gRt) { gfxDestroy(); return; }
   auto iso = gRt->iso;
   audioReset();
+  for (auto& kv : gRt->canvases) {   // contexts (GL resources go with the context below)
+    Canvas* c = kv.second.get();
+    if (c->kind == CanvasKind::C2D) c2dDestroy(c->ctx);
+    else if (c->kind == CanvasKind::WebGL) webglDestroy(c->ctx);
+    c->ctx = nullptr;
+  }
   gRt->canvases.clear();
   gRt->images.clear();
   webglReset();
