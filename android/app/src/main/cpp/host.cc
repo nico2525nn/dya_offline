@@ -11,6 +11,11 @@
 #include <stdlib.h>
 #include <time.h>
 
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cmath>
 #include <cstring>
 
@@ -157,22 +162,40 @@ static std::string readAsset(AAssetManager* am, const char* path) {
   return s;
 }
 
+// Reads a regular file (no directories, at most 256 MB).
 static bool readFile(const std::string& path, std::string* out) {
-  FILE* f = fopen(path.c_str(), "rb");
-  if (!f) return false;
-  fseek(f, 0, SEEK_END);
-  long n = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  out->resize(n > 0 ? n : 0);
-  size_t got = n > 0 ? fread(&(*out)[0], 1, n, f) : 0;
-  fclose(f);
-  return got == (size_t)n;
+  int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > (256 << 20)) { close(fd); return false; }
+  out->resize((size_t)st.st_size);
+  size_t got = 0;
+  while (got < out->size()) {
+    ssize_t r = read(fd, &(*out)[got], out->size() - got);
+    if (r <= 0) break;
+    got += (size_t)r;
+  }
+  close(fd);
+  if (got != out->size()) { out->clear(); return false; }
+  return true;
 }
 
 // Rejects anything that could leave the site directory (the prelude only passes relative paths).
 static bool safeRel(const std::string& rel) {
-  if (rel.empty() || rel[0] == '/' || rel.find("..") != std::string::npos) return false;
+  if (rel.empty() || rel[0] == '/' || rel.find("..") != std::string::npos || rel.find('\0') != std::string::npos) return false;
   return true;
+}
+
+// A stored game file: like Java's resolveInside, the canonical path (links resolved) must stay
+// inside the canonical game directory.
+static bool readGameFile(const std::string& rel, std::string* out) {
+  if (!safeRel(rel)) return false;
+  char dir[PATH_MAX], file[PATH_MAX];
+  if (!realpath((gRt->siteDir + "/game").c_str(), dir)) return false;
+  if (!realpath((gRt->siteDir + "/game/" + rel).c_str(), file)) return false;
+  std::string d(dir), f(file);
+  if (f.size() <= d.size() + 1 || f.compare(0, d.size(), d) != 0 || f[d.size()] != '/') return false;
+  return readFile(f, out);
 }
 
 // ---------------------------------------------------------------- __host functions
@@ -193,14 +216,14 @@ static void H_wallNow(const v8::FunctionCallbackInfo<v8::Value>& a) {
 static void H_readText(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   std::string rel = str(iso, a[0]), s;
-  if (!safeRel(rel) || !readFile(gRt->siteDir + "/game/" + rel, &s)) { a.GetReturnValue().SetNull(); return; }
+  if (!readGameFile(rel, &s)) { a.GetReturnValue().SetNull(); return; }
   if (s.size() >= 3 && (uint8_t)s[0] == 0xEF && (uint8_t)s[1] == 0xBB && (uint8_t)s[2] == 0xBF) s.erase(0, 3);
   a.GetReturnValue().Set(v8::String::NewFromUtf8(iso, s.data(), v8::NewStringType::kNormal, (int)s.size()).ToLocalChecked());
 }
 static void H_readBinary(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   std::string rel = str(iso, a[0]), s;
-  if (!safeRel(rel) || !readFile(gRt->siteDir + "/game/" + rel, &s)) { a.GetReturnValue().SetNull(); return; }
+  if (!readGameFile(rel, &s)) { a.GetReturnValue().SetNull(); return; }
   auto ab = v8::ArrayBuffer::New(iso, s.size());
   memcpy(ab->GetBackingStore()->Data(), s.data(), s.size());
   a.GetReturnValue().Set(ab);
