@@ -459,8 +459,25 @@ void c2dReset() {   // the GL context is going away with all its objects
 
 // ---------------------------------------------------------------- bindings
 
-static Canvas2D* C(const FunctionCallbackInfo<Value>& a) {
-  return (Canvas2D*)a.This()->GetAlignedPointerFromInternalField(0);
+// Every method and accessor goes through gate(): the receiver must be a context object made by
+// contextObject (the Signature checks that) whose canvas still exists; the context then is gCur
+// for the call (saved and restored, so a nested call from a toString() does not change it).
+static Canvas2D* gCur = nullptr;
+static Canvas2D* C(const FunctionCallbackInfo<Value>&) { return gCur; }
+static void gate(const FunctionCallbackInfo<Value>& a) {
+  auto self = a.This();
+  if (self->InternalFieldCount() < 1) return;
+  auto v = self->GetInternalField(0).As<Value>();
+  if (!v->IsInt32()) return;
+  Canvas* cv = canvasById(v.As<v8::Int32>()->Value());
+  if (!cv || cv->kind != CanvasKind::C2D || !cv->ctx) return;
+  Canvas2D* prev = gCur;
+  gCur = (Canvas2D*)cv->ctx;
+  ((v8::FunctionCallback)a.Data().As<v8::External>()->Value())(a);
+  gCur = prev;
+}
+static void illegalConstructor(const FunctionCallbackInfo<Value>& a) {
+  a.GetIsolate()->ThrowException(v8::Exception::TypeError(v8str(a.GetIsolate(), "Illegal constructor")));
 }
 #define CTXN auto ctx = a.GetIsolate()->GetCurrentContext()
 #define N(i) ((float)num(ctx, a[i]))
@@ -916,16 +933,20 @@ static void contextObject(const FunctionCallbackInfo<Value>& a) {
   Canvas* cv = canvasById((int)num(ctx, a[0]));
   if (!cv || cv->kind != CanvasKind::C2D || !cv->ctx) { a.GetReturnValue().SetNull(); return; }
   auto tpl = Local<v8::FunctionTemplate>::New(iso, gTpl);
-  auto o = tpl->GetFunction(ctx).ToLocalChecked()->NewInstance(ctx).ToLocalChecked();
-  o->SetAlignedPointerInInternalField(0, cv->ctx);
+  auto o = tpl->InstanceTemplate()->NewInstance(ctx).ToLocalChecked();
+  o->SetInternalField(0, v8::Integer::New(iso, cv->id));   // the canvas id, looked up on each call
   a.GetReturnValue().Set(o);
 }
 
 void installCanvas2D(v8::Isolate* iso, Local<v8::Object> host) {
   auto ctx = iso->GetCurrentContext();
-  auto ft = v8::FunctionTemplate::New(iso);
+  auto ft = v8::FunctionTemplate::New(iso, illegalConstructor);
   ft->SetClassName(v8str(iso, "CanvasRenderingContext2D"));
   ft->InstanceTemplate()->SetInternalFieldCount(1);
+  auto sig = v8::Signature::New(iso, ft);
+  auto method = [&](v8::FunctionCallback f) {
+    return v8::FunctionTemplate::New(iso, gate, v8::External::New(iso, (void*)f), sig);
+  };
   auto proto = ft->PrototypeTemplate();
   struct E { const char* n; v8::FunctionCallback f; };
   const E fns[] = {
@@ -935,7 +956,7 @@ void installCanvas2D(v8::Isolate* iso, Local<v8::Object> host) {
       X(drawImage) X(fillText) X(strokeText) X(measureText) X(getImageData)
 #undef X
   };
-  for (auto& e : fns) proto->Set(iso, e.n, v8::FunctionTemplate::New(iso, e.f));
+  for (auto& e : fns) proto->Set(iso, e.n, method(e.f));
   struct P { const char* n; v8::FunctionCallback g, s; };
   const P props[] = {
 #define Y(n) {#n, get_##n, set_##n},
@@ -943,7 +964,7 @@ void installCanvas2D(v8::Isolate* iso, Local<v8::Object> host) {
       Y(font) Y(textAlign) Y(textBaseline) Y(letterSpacing) Y(imageSmoothingEnabled)
 #undef Y
   };
-  for (auto& p : props) proto->SetAccessorProperty(v8str(iso, p.n), v8::FunctionTemplate::New(iso, p.g), v8::FunctionTemplate::New(iso, p.s));
+  for (auto& p : props) proto->SetAccessorProperty(v8str(iso, p.n), method(p.g), method(p.s));
   gTpl.Reset(iso, ft);
   kImgId.Set(iso, v8::String::NewFromUtf8Literal(iso, "__imgId", v8::NewStringType::kInternalized));
   kCanvasId.Set(iso, v8::String::NewFromUtf8Literal(iso, "__canvasId", v8::NewStringType::kInternalized));

@@ -1085,7 +1085,10 @@ void* webglCreate(Canvas* c) {
 static void contextObject(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
   auto tpl = Local<v8::FunctionTemplate>::New(iso, gCtxTpl);
-  a.GetReturnValue().Set(tpl->GetFunction(iso->GetCurrentContext()).ToLocalChecked()->NewInstance(iso->GetCurrentContext()).ToLocalChecked());
+  a.GetReturnValue().Set(tpl->InstanceTemplate()->NewInstance(iso->GetCurrentContext()).ToLocalChecked());
+}
+static void illegalConstructor(const FunctionCallbackInfo<Value>& a) {
+  a.GetIsolate()->ThrowException(v8::Exception::TypeError(v8str(a.GetIsolate(), "Illegal constructor")));
 }
 
 void installWebGL(v8::Isolate* iso, Local<v8::Object> host) {
@@ -1093,8 +1096,9 @@ void installWebGL(v8::Isolate* iso, Local<v8::Object> host) {
   auto objTpl = v8::ObjectTemplate::New(iso);
   objTpl->SetInternalFieldCount(2);
   gObjTpl.Reset(iso, objTpl);
-  auto ft = v8::FunctionTemplate::New(iso);
+  auto ft = v8::FunctionTemplate::New(iso, illegalConstructor);
   ft->SetClassName(v8str(iso, "WebGLRenderingContext"));
+  auto sig = v8::Signature::New(iso, ft);   // methods only on context objects made by contextObject
   auto proto = ft->PrototypeTemplate();
   struct E { const char* n; v8::FunctionCallback f; };
   const E fns[] = {
@@ -1117,7 +1121,7 @@ void installWebGL(v8::Isolate* iso, Local<v8::Object> host) {
       X(vertexAttrib4f) X(vertexAttribPointer) X(viewport) X(getSupportedExtensions)
 #undef X
   };
-  for (auto& e : fns) proto->Set(iso, e.n, v8::FunctionTemplate::New(iso, e.f));
+  for (auto& e : fns) proto->Set(iso, e.n, v8::FunctionTemplate::New(iso, e.f, Local<Value>(), sig));
   gCtxTpl.Reset(iso, ft);
   host->Set(ctx, v8str(iso, "WebGLRenderingContext"), ft->GetFunction(ctx).ToLocalChecked()).Check();
   setFn(iso, host, "webglContext", contextObject);
