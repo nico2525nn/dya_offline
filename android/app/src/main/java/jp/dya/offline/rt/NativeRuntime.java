@@ -197,6 +197,7 @@ public final class NativeRuntime {
             if (destroyed) return;
             if (paused) { framePosted = true; return; }   // re-posted on resume
             long t0 = System.nanoTime();
+            flushMove();
             int r = nFrame(frameTimeNanos / 1e6);
             reportWork(System.nanoTime() - t0);
             if ((r & 1) != 0) requestFrame();
@@ -271,16 +272,47 @@ public final class NativeRuntime {
             ys[i] = e.getY(i) / density;
         }
         final int changed = type == 1 ? -1 : e.getPointerId(e.getActionIndex());
+        if (type == 1) {
+            // Like Chrome's rAF-aligned input: moves are delivered once per frame, right before the
+            // animation frame callbacks, with the latest positions.
+            synchronized (moveLock) {
+                pendingMove = new float[][] {xs, ys};
+                pendingMoveIds = ids;
+                if (movePosted) return;
+                movePosted = true;
+            }
+            post(this::requestFrame);
+            return;
+        }
         if (type == 3) {
             // every pointer is cancelled
             for (int i = 0; i < n; i++) {
                 final int id = ids[i];
-                post(() -> nTouch(3, ids, xs, ys, id));
+                post(() -> { flushMove(); nTouch(3, ids, xs, ys, id); });
             }
             return;
         }
         final int t = type;
-        post(() -> nTouch(t, ids, xs, ys, changed));
+        post(() -> { flushMove(); nTouch(t, ids, xs, ys, changed); });   // a move still pending goes first
+    }
+
+    private final Object moveLock = new Object();
+    private float[][] pendingMove;
+    private int[] pendingMoveIds;
+    private boolean movePosted;
+
+    /** JS thread: delivers the move waiting for the next frame (if any). */
+    private void flushMove() {
+        float[][] m;
+        int[] ids;
+        synchronized (moveLock) {
+            m = pendingMove;
+            ids = pendingMoveIds;
+            pendingMove = null;
+            pendingMoveIds = null;
+            movePosted = false;
+        }
+        if (m != null) nTouch(1, ids, m[0], m[1], -1);
     }
 
     // ------------------------------------------------------------ debug channel helpers
