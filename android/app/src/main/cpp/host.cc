@@ -248,6 +248,14 @@ static jmethodID hostMethod(JNIEnv* e, const char* name, const char* sig) {
 static struct { double frames = 0, composites = 0, frameMs = 0, compositeMs = 0, cpuFrame = 0, cpuJs = 0, cpuComposite = 0, cpuMicro = 0, renderFrames = 0, cpuRender = 0, slow8 = 0, slow12 = 0, wallMax = 0, canvasSize = 0, canvasSameSize = 0; } gStats;
 static double cpuMs() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
 
+// garbage collections on the JS thread (debuggable builds count them)
+static struct { double minor = 0, major = 0, ms = 0, t0 = 0; } gGc;
+static void gcStart(v8::Isolate*, v8::GCType type, v8::GCCallbackFlags) {
+  if (type & v8::kGCTypeScavenge) gGc.minor++; else gGc.major++;
+  gGc.t0 = monoMs();
+}
+static void gcEnd(v8::Isolate*, v8::GCType, v8::GCCallbackFlags) { gGc.ms += monoMs() - gGc.t0; }
+
 static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   auto ctx = iso->GetCurrentContext();
@@ -269,11 +277,22 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   o->Set(ctx, v8str(iso, "canvasSameSize"), v8::Number::New(iso, gStats.canvasSameSize)).Check();
   o->Set(ctx, v8str(iso, "slow12"), v8::Number::New(iso, gStats.slow12)).Check();
   o->Set(ctx, v8str(iso, "wallMax"), v8::Number::New(iso, gStats.wallMax)).Check();
+  {
+    v8::HeapStatistics hs;
+    iso->GetHeapStatistics(&hs);
+    o->Set(ctx, v8str(iso, "heapUsed"), v8::Number::New(iso, (double)hs.used_heap_size())).Check();
+#if V8_MAJOR_VERSION >= 12
+    o->Set(ctx, v8str(iso, "heapAllocated"), v8::Number::New(iso, (double)hs.total_allocated_bytes())).Check();
+#endif
+    o->Set(ctx, v8str(iso, "gcMinor"), v8::Number::New(iso, gGc.minor)).Check();
+    o->Set(ctx, v8str(iso, "gcMajor"), v8::Number::New(iso, gGc.major)).Check();
+    o->Set(ctx, v8str(iso, "gcMs"), v8::Number::New(iso, gGc.ms)).Check();
+  }
   bool reset = a.Length() > 0 && a[0]->BooleanValue(iso);
   CompStats cs = compStats(reset);
   o->Set(ctx, v8str(iso, "compositorFrames"), v8::Number::New(iso, cs.frames)).Check();
   o->Set(ctx, v8str(iso, "compositorMs"), v8::Number::New(iso, cs.ms)).Check();
-  if (reset) gStats = {};
+  if (reset) { gStats = {}; gGc = {}; }
   a.GetReturnValue().Set(o);
 }
 
@@ -521,9 +540,21 @@ static void H_profStop(const v8::FunctionCallbackInfo<v8::Value>& a) {
   for (auto& kv : self) { v.push_back({kv.second, kv.first}); total += kv.second; }
   std::sort(v.rbegin(), v.rend());
   double ms = (p->GetEndTime() - p->GetStartTime()) / 1000.0;
+  // self time by script too: three.min.js, dya.js, the prelude, natives (no script), ...
+  std::map<std::string, int> byScript;
+  for (auto& kv : self) {
+    size_t sp = kv.first.rfind(' ');
+    std::string sc = sp == std::string::npos ? kv.first : kv.first.substr(sp + 1);
+    size_t colon = sc.rfind(':');
+    if (colon != std::string::npos) sc = sc.substr(0, colon);
+    if (sc.empty()) sc = kv.first.rfind("(", 0) == 0 ? kv.first.substr(0, kv.first.find(')') + 1) : "(native)";
+    byScript[sc] += kv.second;
+  }
+  int top = a.Length() > 0 ? (int)num(iso->GetCurrentContext(), a[0], 60) : 60;
   std::ostringstream o;
   o << "samples " << total << " over " << ms << " ms\n";
-  for (size_t i = 0; i < v.size() && i < 60; i++) o << v[i].first << "\t" << v[i].second << "\n";
+  for (auto& kv : byScript) o << "#script\t" << kv.second << "\t" << kv.first << "\n";
+  for (size_t i = 0; i < v.size() && (int)i < top; i++) o << v[i].first << "\t" << v[i].second << "\n";
   p->Delete();
   a.GetReturnValue().Set(v8str(iso, o.str().c_str()));
 }
@@ -759,6 +790,8 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
     setFn(iso, host, "stats", H_stats);
     setFn(iso, host, "profStart", H_profStart);
     setFn(iso, host, "profStop", H_profStop);
+    iso->AddGCPrologueCallback(gcStart);
+    iso->AddGCEpilogueCallback(gcEnd);
   }
   setFn(iso, host, "decodeAudio", H_decodeAudio);
   setFn(iso, host, "webglSetAlpha", H_webglSetAlpha);
