@@ -133,7 +133,8 @@ depot_tools and V8 at the pinned commit with its Android DEPS in `~/.cache/dya-v
 (`DYA_V8_HOME`), builds a monolithic static library for arm64-v8a and x86_64 with gn/ninja and
 copies headers, libraries, `args.gn`, the embedder defines and SHA256SUMS to `dist/`. The build
 stops when less than 15 GB of disk is free (`DYA_V8_MIN_FREE_GB`). A full sync and both ABIs take
-about 25 GB and an hour or more; `clean` removes the build directories and keeps `dist/`.
+about 25 GB and an hour or more; `clean` deletes the object files (the checkout and `dist/`
+stay).
 
 - Settings: release, symbol level 0, JIT tiers (Ignition, Sparkplug, Maglev, TurboFan),
   pointer compression, built-in snapshot; no ICU (the game uses no Intl), no WebAssembly, no
