@@ -116,7 +116,7 @@ G.window = G; G.self = G; G.top = G; G.parent = G; G.frames = G; G.globalThis = 
 var errors = [];
 function reportError(err) {
   var s = err && err.stack ? err.stack : String(err);
-  H.log(2, 'Uncaught ' + s);
+  if (BOOT.debug) H.log(2, 'Uncaught ' + s);   // like the WebView: page errors reach logcat in debug builds only
   errors.push(s);
   if (errors.length > 50) errors.shift();
   try { if (typeof G.onerror === 'function') G.onerror(String(err && err.message || err), BASE, 0, 0, err); } catch (e) {}
@@ -613,9 +613,9 @@ function parseHTML(html, parent, top) {
       cur().appendChild(s);
       if (attrs.src !== undefined) {
         var abs = resolveURL(attrs.src), rel = localPath(abs);
-        if (rel === null) { H.log(1, 'script not loaded: ' + abs.replace(/\?.*$/, '')); continue; }
+        if (rel === null) { if (BOOT.debug) H.log(1, 'script not loaded: ' + abs.replace(/\?.*$/, '')); continue; }
         var code = H.readText(rel);
-        if (code === null) { H.log(2, 'missing script ' + rel); continue; }
+        if (code === null) { if (BOOT.debug) H.log(2, 'missing script ' + rel); continue; }
         currentScript = s;
         H.eval(code, abs.replace(/\?.*$/, ''));
       } else {

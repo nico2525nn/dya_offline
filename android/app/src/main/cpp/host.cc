@@ -84,6 +84,10 @@ static std::string fromJ(JNIEnv* e, jstring s) {
   return r;
 }
 
+// Debuggable builds only: JS errors and page logs in logcat (a release build, like the WebView,
+// writes none of the page's messages, stacks or paths there).
+static bool gDebugLog = false;
+
 static void reportException(v8::Isolate* iso, v8::TryCatch& tc) {
   v8::HandleScope hs(iso);
   auto ctx = iso->GetCurrentContext();
@@ -94,7 +98,7 @@ static void reportException(v8::Isolate* iso, v8::TryCatch& tc) {
   if (!m.IsEmpty()) {
     msg += " @ " + str(iso, m->GetScriptResourceName()) + ":" + std::to_string(m->GetLineNumber(ctx).FromMaybe(0));
   }
-  LOGE("JS exception: %s", msg.c_str());
+  if (gDebugLog) LOGE("JS exception: %s", msg.c_str());
   // keep the last errors for the debug channel
   auto rt = v8::Local<v8::Object>::New(iso, gRt->rtObj);
   v8::Local<v8::Value> fn;
@@ -165,6 +169,7 @@ static bool safeRel(const std::string& rel) {
 
 static void H_log(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
+  if (!gDebugLog) return;
   int lvl = (int)num(iso->GetCurrentContext(), a[0], 0);
   std::string m = str(iso, a[1]);
   __android_log_print(lvl >= 2 ? ANDROID_LOG_ERROR : lvl == 1 ? ANDROID_LOG_WARN : ANDROID_LOG_INFO, "DYAJS", "%s", m.c_str());
@@ -683,6 +688,7 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
   ctx->Global()->Set(ctx, v8str(iso, "__host"), host).Check();
   // boot parameters (JSON) for the prelude
   std::string bootJson = fromJ(e, boot);
+  gDebugLog = bootJson.find("\"debug\":true") != std::string::npos;
   ctx->Global()->Set(ctx, v8str(iso, "__boot"), v8str(iso, bootJson.c_str())).Check();
   std::string prelude = readAsset(am, "runtime/prelude.js");
   v8::Local<v8::Value> rtv;

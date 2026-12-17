@@ -378,7 +378,7 @@ public final class Host {
                 NativeRuntime.nAudioPcm(id, samples, rate, channels);
                 ok = true;
             } catch (Exception e) {
-                Log.w(TAG, "audio decode failed: " + e);
+                Log.w(TAG, "audio decode failed: " + e.getClass().getSimpleName());
             } finally {
                 if (codec != null) { try { codec.stop(); } catch (Exception ignored) { } codec.release(); }
                 ex.release();
