@@ -54,6 +54,7 @@ public final class NativeRuntime {
     android.app.Dialog dialog;
     private final ArrayList<Runnable> heldWhilePaused = new ArrayList<>();
     private final float density;
+    private int viewW = -1, viewH = -1;   // viewport in CSS px last given to the page (UI thread)
     private final Runnable timerTask = this::runTimers;
 
     static synchronized boolean load() {
@@ -88,6 +89,10 @@ public final class NativeRuntime {
             @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hgt) {
                 final Surface s = h.getSurface();
                 js.post(() -> { if (!destroyed) nSurface(s); });
+                // the viewport follows the view (split screen, folding): a resize event like the WebView's
+                int cw = (int) Math.floor(w / density + 1e-4), ch = (int) Math.floor(hgt / density + 1e-4);
+                if (viewW < 0) { viewW = cw; viewH = ch; }
+                else if (cw != viewW || ch != viewH) { viewW = cw; viewH = ch; event("resize", cw + "," + ch); }
             }
             @Override public void surfaceDestroyed(SurfaceHolder h) {
                 // Detach before the surface goes away. Nothing to wait for when the JS thread has
