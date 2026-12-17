@@ -525,10 +525,16 @@ public class MainActivity extends Activity {
             return;
         }
         if (webView != null && webView.canGoBack() && isManualUrl(webView.getUrl())) {
-            webView.goBack();
-            return;
+            // with the native engine the page before the first manual page is not the game
+            android.webkit.WebBackForwardList list = webView.copyBackForwardList();
+            int i = list.getCurrentIndex();
+            String prev = i > 0 ? list.getItemAtIndex(i - 1).getUrl() : null;
+            if (!manualInWebView || isManualUrl(prev)) {
+                webView.goBack();
+                return;
+            }
         }
-        if (manualInWebView && nativeEngine() && webView != null && isManualUrl(webView.getUrl())) {
+        if (manualInWebView && nativeEngine() && webView != null) {
             // back from the manual to the game (the WebView build goes back to m.html, reloading it)
             startNative();
             return;
