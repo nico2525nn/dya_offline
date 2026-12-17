@@ -5,6 +5,7 @@
 // compositing) is restored from a shadow copy before the next WebGL call.
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 
 #include "rt.h"
 
@@ -14,8 +15,32 @@ using v8::FunctionCallbackInfo;
 using v8::Local;
 using v8::Value;
 
+// What WebGL validation needs to know about a buffer: its size, the target it was first bound to
+// (WebGL 1 does not allow both), and for index buffers a copy of the data, so that draws can be
+// checked against the vertex data (as Chrome does) instead of letting GL read out of range.
+struct BufInfo {
+  GLsizeiptr size = 0;
+  GLenum target = 0;
+  std::vector<uint8_t> data;                        // ELEMENT_ARRAY_BUFFER only
+  std::unordered_map<uint64_t, uint32_t> maxIndex;  // (type, offset, count) -> largest index
+};
+struct Attrib {
+  bool enabled = false;
+  GLuint buffer = 0;
+  GLint size = 4;
+  GLenum type = GL_FLOAT;
+  GLsizei stride = 0;
+  GLintptr offset = 0;
+  GLuint divisor = 0;
+};
+static const int kMaxAttribs = 16;   // WebGL reports at most this many (getParameter)
+
 struct WebGL {
   Canvas* canvas = nullptr;
+  GLenum error = GL_NO_ERROR;   // first error found by the binding's own checks (getError reports it first)
+  GLuint elementBuffer = 0;
+  std::unordered_map<GLuint, BufInfo> bufs;
+  Attrib attribs[kMaxAttribs];
   bool flipY = false, premultiply = false;
   int unpackAlignment = 4, packAlignment = 4;
   // shadow of the state WebGL code set
@@ -123,9 +148,12 @@ void webglBeginCanvasUse(Canvas* c) { gGLOwner = GL_OWNER_NONE; }
 
 // ---------------------------------------------------------------- helpers
 
+// The context for a WebGL call, with its GL state current; null (the call does nothing) when the
+// page has no WebGL context or the canvas has no drawing buffer.
 static inline WebGL* G(const FunctionCallbackInfo<Value>& a) {
   WebGL* g = gGL;
-  if (gGLOwner != GL_OWNER_WEBGL && g) restore(g);
+  if (!g || !g->canvas) return nullptr;
+  if (gGLOwner != GL_OWNER_WEBGL) restore(g);
   return g;
 }
 #define CTX auto ctx = a.GetIsolate()->GetCurrentContext()
@@ -174,39 +202,190 @@ static bool viewBytes(Local<Value> v, Bytes* b) {
   return false;
 }
 
+// ---------------------------------------------------------------- validation (WebGL 1 rules)
+
+// Records an error like GL would (the first one until getError reads it).
+static void setErr(WebGL* g, GLenum e) { if (g->error == GL_NO_ERROR) g->error = e; }
+
+static int typeSize(GLenum type) {
+  switch (type) {
+    case GL_BYTE: case GL_UNSIGNED_BYTE: return 1;
+    case GL_SHORT: case GL_UNSIGNED_SHORT: return 2;
+    case GL_FLOAT: case GL_UNSIGNED_INT: case GL_INT: return 4;
+    default: return 0;
+  }
+}
+
+// How many vertices an attribute's buffer holds from its offset on (0 if not even one).
+static int64_t attribVertices(WebGL* g, const Attrib& at) {
+  auto it = g->bufs.find(at.buffer);
+  if (it == g->bufs.end()) return 0;
+  int64_t elem = (int64_t)typeSize(at.type) * at.size;
+  int64_t stride = at.stride ? at.stride : elem;
+  int64_t size = it->second.size;
+  if (elem <= 0 || at.offset + elem > size) return 0;
+  return (size - at.offset - elem) / stride + 1;
+}
+
+// Every enabled attribute must have a buffer holding vertex `vertexEnd - 1` (and, for instanced
+// attributes, the data for `instances`). Otherwise GL would read past the buffer (or, with no
+// buffer bound, from client memory).
+static bool attribsCover(WebGL* g, int64_t vertexEnd, int64_t instances) {
+  for (auto& at : g->attribs) {
+    if (!at.enabled) continue;
+    if (!at.buffer) { setErr(g, GL_INVALID_OPERATION); return false; }
+    int64_t n = attribVertices(g, at);
+    int64_t need = at.divisor ? (instances + at.divisor - 1) / at.divisor : vertexEnd;
+    if (need > n) { setErr(g, GL_INVALID_OPERATION); return false; }
+  }
+  return true;
+}
+
+static bool checkDrawArrays(WebGL* g, GLint first, GLsizei count, GLsizei instances) {
+  if (first < 0 || count < 0 || instances < 0) { setErr(g, GL_INVALID_VALUE); return false; }
+  if (count == 0 || instances == 0) return false;   // nothing to draw (not an error)
+  return attribsCover(g, (int64_t)first + count, instances);
+}
+
+static bool checkDrawElements(WebGL* g, GLsizei count, GLenum type, int64_t offset, GLsizei instances) {
+  int ts = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
+  if (!ts) { setErr(g, GL_INVALID_ENUM); return false; }
+  if (count < 0 || offset < 0 || instances < 0) { setErr(g, GL_INVALID_VALUE); return false; }
+  if (offset % ts) { setErr(g, GL_INVALID_OPERATION); return false; }
+  if (!g->elementBuffer) { setErr(g, GL_INVALID_OPERATION); return false; }
+  if (count == 0 || instances == 0) return false;
+  auto& b = g->bufs[g->elementBuffer];
+  if (offset + (int64_t)count * ts > (int64_t)b.data.size()) { setErr(g, GL_INVALID_OPERATION); return false; }
+  uint64_t key = ((uint64_t)ts << 60) | ((uint64_t)offset << 30) | (uint64_t)count;
+  auto it = b.maxIndex.find(key);
+  uint32_t mx = 0;
+  if (it != b.maxIndex.end()) mx = it->second;
+  else {
+    const uint8_t* p = b.data.data() + offset;
+    for (GLsizei i = 0; i < count; i++) {
+      uint32_t v = ts == 1 ? p[i] : ts == 2 ? ((const uint16_t*)p)[i] : ((const uint32_t*)p)[i];
+      if (v > mx) mx = v;
+    }
+    if (b.maxIndex.size() > 4096) b.maxIndex.clear();
+    b.maxIndex.emplace(key, mx);
+  }
+  return attribsCover(g, (int64_t)mx + 1, instances);
+}
+
+// Bytes WebGL needs in a pixel array of w x h with the given row alignment (0 if invalid).
+static bool pixelBytes(GLenum format, GLenum type, GLsizei w, GLsizei h, int align, size_t* need) {
+  int ch = format == GL_RGBA ? 4 : format == GL_RGB ? 3 : format == GL_LUMINANCE_ALPHA ? 2 :
+           (format == GL_LUMINANCE || format == GL_ALPHA || format == 0x1902 /*DEPTH_COMPONENT*/) ? 1 :
+           format == 0x84F9 /*DEPTH_STENCIL*/ ? 1 : 0;
+  if (!ch) return false;
+  int bpp;
+  switch (type) {
+    case GL_UNSIGNED_BYTE: bpp = ch; break;
+    case GL_FLOAT: bpp = ch * 4; break;
+    case 0x8D61: case GL_HALF_FLOAT: bpp = ch * 2; break;   // HALF_FLOAT_OES
+    case GL_UNSIGNED_SHORT_5_6_5: case GL_UNSIGNED_SHORT_4_4_4_4: case GL_UNSIGNED_SHORT_5_5_5_1: bpp = 2; break;
+    case GL_UNSIGNED_SHORT: bpp = 2; break;
+    case GL_UNSIGNED_INT: case 0x84FA /*UNSIGNED_INT_24_8*/: bpp = 4; break;
+    default: return false;
+  }
+  if (w <= 0 || h <= 0) { *need = 0; return true; }
+  if (align != 1 && align != 2 && align != 4 && align != 8) align = 4;
+  size_t row = (size_t)w * bpp, stride = (row + align - 1) / align * align;
+  *need = stride * (size_t)(h - 1) + row;
+  return true;
+}
+
+// The typed array kind WebGL requires for pixel data of this type.
+static bool viewMatchesType(Local<Value> v, GLenum type) {
+  switch (type) {
+    case GL_UNSIGNED_BYTE: return v->IsUint8Array() || v->IsUint8ClampedArray();
+    case GL_FLOAT: return v->IsFloat32Array();
+    case GL_UNSIGNED_SHORT: case GL_UNSIGNED_SHORT_5_6_5: case GL_UNSIGNED_SHORT_4_4_4_4:
+    case GL_UNSIGNED_SHORT_5_5_5_1: case 0x8D61: return v->IsUint16Array();
+    case GL_UNSIGNED_INT: case 0x84FA: return v->IsUint32Array();
+    default: return false;
+  }
+}
+
+static const size_t kMaxUpload = (size_t)256 << 20;   // a single texture/buffer upload larger than this is refused
+
 // ---------------------------------------------------------------- functions
 
-static void activeTexture(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->activeTexture = U(0); glActiveTexture(g->activeTexture); }
-static void attachShader(const FunctionCallbackInfo<Value>& a) { G(a); glAttachShader(unwrap(a[0]), unwrap(a[1])); }
-static void bindAttribLocation(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glBindAttribLocation(unwrap(a[0]), U(1), str(a.GetIsolate(), a[2]).c_str()); }
+static void activeTexture(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->activeTexture = U(0); glActiveTexture(g->activeTexture); }
+static void attachShader(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; glAttachShader(unwrap(a[0]), unwrap(a[1])); }
+static void bindAttribLocation(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glBindAttribLocation(unwrap(a[0]), U(1), str(a.GetIsolate(), a[2]).c_str()); }
 static void bindBuffer(const FunctionCallbackInfo<Value>& a) {
-  CTX; auto g = G(a); GLenum t = U(0); GLuint b = unwrap(a[1]);
-  if (t == GL_ARRAY_BUFFER) g->arrayBuffer = b;
+  CTX; auto g = G(a); if (!g) return; GLenum t = U(0); GLuint b = unwrap(a[1]);
+  if (t != GL_ARRAY_BUFFER && t != GL_ELEMENT_ARRAY_BUFFER) { setErr(g, GL_INVALID_ENUM); return; }
+  if (b) {
+    auto& info = g->bufs[b];
+    if (info.target && info.target != t) { setErr(g, GL_INVALID_OPERATION); return; }   // WebGL 1: one target per buffer
+    info.target = t;
+  }
+  if (t == GL_ARRAY_BUFFER) g->arrayBuffer = b; else g->elementBuffer = b;
   glBindBuffer(t, b);
 }
-static void bindFramebuffer(const FunctionCallbackInfo<Value>& a) { auto g = G(a); g->framebuffer = unwrap(a[1]); applyFramebuffer(g); }
-static void bindRenderbuffer(const FunctionCallbackInfo<Value>& a) { auto g = G(a); g->renderbuffer = unwrap(a[1]); glBindRenderbuffer(GL_RENDERBUFFER, g->renderbuffer); }
+static void bindFramebuffer(const FunctionCallbackInfo<Value>& a) { auto g = G(a); if (!g) return; g->framebuffer = unwrap(a[1]); applyFramebuffer(g); }
+static void bindRenderbuffer(const FunctionCallbackInfo<Value>& a) { auto g = G(a); if (!g) return; g->renderbuffer = unwrap(a[1]); glBindRenderbuffer(GL_RENDERBUFFER, g->renderbuffer); }
 static void bindTexture(const FunctionCallbackInfo<Value>& a) {
-  CTX; auto g = G(a); GLenum t = U(0); GLuint tex = unwrap(a[1]);
+  CTX; auto g = G(a); if (!g) return; GLenum t = U(0); GLuint tex = unwrap(a[1]);
   int unit = g->activeTexture - GL_TEXTURE0;
   if (unit >= 0 && unit < 32) { if (t == GL_TEXTURE_2D) g->tex2d[unit] = tex; else if (t == GL_TEXTURE_CUBE_MAP) g->texCube[unit] = tex; }
   glBindTexture(t, tex);
 }
-static void blendColor(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); for (int i = 0; i < 4; i++) g->blendColor[i] = F(i); glBlendColor(F(0), F(1), F(2), F(3)); }
-static void blendEquation(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->blendEqRGB = g->blendEqA = U(0); glBlendEquation(U(0)); }
-static void blendEquationSeparate(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->blendEqRGB = U(0); g->blendEqA = U(1); glBlendEquationSeparate(U(0), U(1)); }
-static void blendFunc(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->bSrcRGB = g->bSrcA = U(0); g->bDstRGB = g->bDstA = U(1); glBlendFunc(U(0), U(1)); }
+static void blendColor(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; for (int i = 0; i < 4; i++) g->blendColor[i] = F(i); glBlendColor(F(0), F(1), F(2), F(3)); }
+static void blendEquation(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->blendEqRGB = g->blendEqA = U(0); glBlendEquation(U(0)); }
+static void blendEquationSeparate(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->blendEqRGB = U(0); g->blendEqA = U(1); glBlendEquationSeparate(U(0), U(1)); }
+static void blendFunc(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->bSrcRGB = g->bSrcA = U(0); g->bDstRGB = g->bDstA = U(1); glBlendFunc(U(0), U(1)); }
 static void blendFuncSeparate(const FunctionCallbackInfo<Value>& a) {
-  CTX; auto g = G(a); g->bSrcRGB = U(0); g->bDstRGB = U(1); g->bSrcA = U(2); g->bDstA = U(3);
+  CTX; auto g = G(a); if (!g) return; g->bSrcRGB = U(0); g->bDstRGB = U(1); g->bSrcA = U(2); g->bDstA = U(3);
   glBlendFuncSeparate(U(0), U(1), U(2), U(3));
 }
-static void bufferData(const FunctionCallbackInfo<Value>& a) {
-  CTX; G(a); Bytes b;
-  if (a[1]->IsNumber()) glBufferData(U(0), (GLsizeiptr)num(ctx, a[1]), nullptr, U(2));
-  else if (viewBytes(a[1], &b)) glBufferData(U(0), b.n, b.p, U(2));
+static BufInfo* boundBuffer(WebGL* g, GLenum t) {
+  GLuint b = t == GL_ARRAY_BUFFER ? g->arrayBuffer : t == GL_ELEMENT_ARRAY_BUFFER ? g->elementBuffer : 0;
+  if (t != GL_ARRAY_BUFFER && t != GL_ELEMENT_ARRAY_BUFFER) { setErr(g, GL_INVALID_ENUM); return nullptr; }
+  if (!b) { setErr(g, GL_INVALID_OPERATION); return nullptr; }
+  return &g->bufs[b];
 }
-static void bufferSubData(const FunctionCallbackInfo<Value>& a) { CTX; G(a); Bytes b; if (viewBytes(a[2], &b)) glBufferSubData(U(0), I(1), b.n, b.p); }
-static void checkFramebufferStatus(const FunctionCallbackInfo<Value>& a) { CTX; G(a); a.GetReturnValue().Set((uint32_t)glCheckFramebufferStatus(U(0))); }
+static void bufferData(const FunctionCallbackInfo<Value>& a) {
+  CTX; auto g = G(a); if (!g) return; Bytes b;
+  GLenum t = U(0);
+  BufInfo* info = boundBuffer(g, t);
+  if (!info) return;
+  const void* p = nullptr;
+  size_t n = 0;
+  std::vector<uint8_t> zeros;
+  if (a[1]->IsNumber()) {
+    double d = num(ctx, a[1]);
+    if (d < 0) { setErr(g, GL_INVALID_VALUE); return; }
+    if (d > kMaxUpload) { setErr(g, GL_OUT_OF_MEMORY); return; }
+    n = (size_t)d;
+    zeros.assign(n, 0);   // WebGL buffers start zeroed
+    p = zeros.data();
+  } else if (viewBytes(a[1], &b)) {
+    p = b.p; n = b.n;
+  } else {
+    setErr(g, GL_INVALID_VALUE);
+    return;
+  }
+  glBufferData(t, (GLsizeiptr)n, p, U(2));
+  info->size = (GLsizeiptr)n;
+  info->maxIndex.clear();
+  if (t == GL_ELEMENT_ARRAY_BUFFER) info->data.assign((const uint8_t*)p, (const uint8_t*)p + n);
+}
+static void bufferSubData(const FunctionCallbackInfo<Value>& a) {
+  CTX; auto g = G(a); if (!g) return; Bytes b;
+  GLenum t = U(0);
+  BufInfo* info = boundBuffer(g, t);
+  if (!info) return;
+  double off = num(ctx, a[1]);
+  if (!viewBytes(a[2], &b)) { setErr(g, GL_INVALID_VALUE); return; }
+  if (off < 0 || off + (double)b.n > (double)info->size) { setErr(g, GL_INVALID_VALUE); return; }
+  glBufferSubData(t, (GLintptr)off, (GLsizeiptr)b.n, b.p);
+  info->maxIndex.clear();
+  if (t == GL_ELEMENT_ARRAY_BUFFER && info->data.size() >= (size_t)off + b.n) memcpy(info->data.data() + (size_t)off, b.p, b.n);
+}
+static void checkFramebufferStatus(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; a.GetReturnValue().Set((uint32_t)glCheckFramebufferStatus(U(0))); }
 // Drawing into the drawing buffer (not into a framebuffer object) changes what is shown.
 static inline void drew(WebGL* g) {
   if (g && !g->framebuffer) { g->canvas->changed = true; g->canvas->presentDirty = true; if (g->canvas->inLayers) markDirty(); }
@@ -233,7 +412,7 @@ static void lazyClear(WebGL* g) {
   glClearStencil(g->clearStencil);
 }
 static void clear(const FunctionCallbackInfo<Value>& a) {
-  CTX; auto g = G(a);
+  CTX; auto g = G(a); if (!g) return;
   GLbitfield m = U(0);
   if (g && !g->framebuffer && g->canvas->needClear) {
     // a clear of the whole buffer (all of colour, depth and stencil, nothing masked) replaces ours
@@ -245,46 +424,71 @@ static void clear(const FunctionCallbackInfo<Value>& a) {
   glClear(m);
   drew(g);
 }
-static void clearColor(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); for (int i = 0; i < 4; i++) g->clearColor[i] = F(i); glClearColor(F(0), F(1), F(2), F(3)); }
-static void clearDepth(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->clearDepth = F(0); glClearDepthf(F(0)); }
-static void clearStencil(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->clearStencil = I(0); glClearStencil(I(0)); }
-static void colorMask(const FunctionCallbackInfo<Value>& a) { auto g = G(a); for (int i = 0; i < 4; i++) g->colorMask[i] = B(i); glColorMask(B(0), B(1), B(2), B(3)); }
-static void compileShader(const FunctionCallbackInfo<Value>& a) { G(a); glCompileShader(unwrap(a[0])); }
-static void createBuffer(const FunctionCallbackInfo<Value>& a) { G(a); GLuint n; glGenBuffers(1, &n); a.GetReturnValue().Set(wrap(a.GetIsolate(), n, K_BUFFER)); }
-static void createFramebuffer(const FunctionCallbackInfo<Value>& a) { G(a); GLuint n; glGenFramebuffers(1, &n); a.GetReturnValue().Set(wrap(a.GetIsolate(), n, K_FRAMEBUFFER)); }
-static void createProgram(const FunctionCallbackInfo<Value>& a) { G(a); a.GetReturnValue().Set(wrap(a.GetIsolate(), glCreateProgram(), K_PROGRAM)); }
-static void createRenderbuffer(const FunctionCallbackInfo<Value>& a) { G(a); GLuint n; glGenRenderbuffers(1, &n); a.GetReturnValue().Set(wrap(a.GetIsolate(), n, K_RENDERBUFFER)); }
-static void createShader(const FunctionCallbackInfo<Value>& a) { CTX; G(a); a.GetReturnValue().Set(wrap(a.GetIsolate(), glCreateShader(U(0)), K_SHADER)); }
-static void createTexture(const FunctionCallbackInfo<Value>& a) { G(a); GLuint n; glGenTextures(1, &n); a.GetReturnValue().Set(wrap(a.GetIsolate(), n, K_TEXTURE)); }
-static void cullFace(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->cullFace = U(0); glCullFace(U(0)); }
-static void deleteBuffer(const FunctionCallbackInfo<Value>& a) { auto g = G(a); GLuint n = unwrap(a[0]); if (g->arrayBuffer == n) g->arrayBuffer = 0; glDeleteBuffers(1, &n); }
-static void deleteFramebuffer(const FunctionCallbackInfo<Value>& a) { auto g = G(a); GLuint n = unwrap(a[0]); if (g->framebuffer == n) g->framebuffer = 0; glDeleteFramebuffers(1, &n); applyFramebuffer(g); }
-static void deleteProgram(const FunctionCallbackInfo<Value>& a) { auto g = G(a); GLuint n = unwrap(a[0]); if (g->program == n) g->program = 0; glDeleteProgram(n); }
-static void deleteRenderbuffer(const FunctionCallbackInfo<Value>& a) { auto g = G(a); GLuint n = unwrap(a[0]); if (g->renderbuffer == n) g->renderbuffer = 0; glDeleteRenderbuffers(1, &n); }
-static void deleteShader(const FunctionCallbackInfo<Value>& a) { G(a); glDeleteShader(unwrap(a[0])); }
+static void clearColor(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; for (int i = 0; i < 4; i++) g->clearColor[i] = F(i); glClearColor(F(0), F(1), F(2), F(3)); }
+static void clearDepth(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->clearDepth = F(0); glClearDepthf(F(0)); }
+static void clearStencil(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->clearStencil = I(0); glClearStencil(I(0)); }
+static void colorMask(const FunctionCallbackInfo<Value>& a) { auto g = G(a); if (!g) return; for (int i = 0; i < 4; i++) g->colorMask[i] = B(i); glColorMask(B(0), B(1), B(2), B(3)); }
+static void compileShader(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; glCompileShader(unwrap(a[0])); }
+static void createBuffer(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; GLuint n; glGenBuffers(1, &n); a.GetReturnValue().Set(wrap(a.GetIsolate(), n, K_BUFFER)); }
+static void createFramebuffer(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; GLuint n; glGenFramebuffers(1, &n); a.GetReturnValue().Set(wrap(a.GetIsolate(), n, K_FRAMEBUFFER)); }
+static void createProgram(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; a.GetReturnValue().Set(wrap(a.GetIsolate(), glCreateProgram(), K_PROGRAM)); }
+static void createRenderbuffer(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; GLuint n; glGenRenderbuffers(1, &n); a.GetReturnValue().Set(wrap(a.GetIsolate(), n, K_RENDERBUFFER)); }
+static void createShader(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; a.GetReturnValue().Set(wrap(a.GetIsolate(), glCreateShader(U(0)), K_SHADER)); }
+static void createTexture(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; GLuint n; glGenTextures(1, &n); a.GetReturnValue().Set(wrap(a.GetIsolate(), n, K_TEXTURE)); }
+static void cullFace(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->cullFace = U(0); glCullFace(U(0)); }
+static void deleteBuffer(const FunctionCallbackInfo<Value>& a) {
+  auto g = G(a); if (!g) return; GLuint n = unwrap(a[0]);
+  if (!n) return;
+  // GL unbinds a deleted buffer from the bindings and from the (default) vertex array's attributes
+  if (g->arrayBuffer == n) g->arrayBuffer = 0;
+  if (g->elementBuffer == n) g->elementBuffer = 0;
+  for (auto& at : g->attribs) if (at.buffer == n) at.buffer = 0;
+  g->bufs.erase(n);
+  glDeleteBuffers(1, &n);
+}
+static void deleteFramebuffer(const FunctionCallbackInfo<Value>& a) { auto g = G(a); if (!g) return; GLuint n = unwrap(a[0]); if (g->framebuffer == n) g->framebuffer = 0; glDeleteFramebuffers(1, &n); applyFramebuffer(g); }
+static void deleteProgram(const FunctionCallbackInfo<Value>& a) { auto g = G(a); if (!g) return; GLuint n = unwrap(a[0]); if (g->program == n) g->program = 0; glDeleteProgram(n); }
+static void deleteRenderbuffer(const FunctionCallbackInfo<Value>& a) { auto g = G(a); if (!g) return; GLuint n = unwrap(a[0]); if (g->renderbuffer == n) g->renderbuffer = 0; glDeleteRenderbuffers(1, &n); }
+static void deleteShader(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; glDeleteShader(unwrap(a[0])); }
 static void deleteTexture(const FunctionCallbackInfo<Value>& a) {
-  auto g = G(a); GLuint n = unwrap(a[0]);
+  auto g = G(a); if (!g) return; GLuint n = unwrap(a[0]);
   for (int i = 0; i < 32; i++) { if (g->tex2d[i] == n) g->tex2d[i] = 0; if (g->texCube[i] == n) g->texCube[i] = 0; }
   for (auto it = gTexSpecs.begin(); it != gTexSpecs.end();) { if ((it->first >> 24) == n) it = gTexSpecs.erase(it); else ++it; }
   glDeleteTextures(1, &n);
 }
-static void depthFunc(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->depthFunc = U(0); glDepthFunc(U(0)); }
-static void depthMask(const FunctionCallbackInfo<Value>& a) { auto g = G(a); g->depthMask = B(0); glDepthMask(B(0)); }
-static void depthRange(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->depthNear = F(0); g->depthFar = F(1); glDepthRangef(F(0), F(1)); }
-static void detachShader(const FunctionCallbackInfo<Value>& a) { G(a); glDetachShader(unwrap(a[0]), unwrap(a[1])); }
+static void depthFunc(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->depthFunc = U(0); glDepthFunc(U(0)); }
+static void depthMask(const FunctionCallbackInfo<Value>& a) { auto g = G(a); if (!g) return; g->depthMask = B(0); glDepthMask(B(0)); }
+static void depthRange(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->depthNear = F(0); g->depthFar = F(1); glDepthRangef(F(0), F(1)); }
+static void detachShader(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; glDetachShader(unwrap(a[0]), unwrap(a[1])); }
 static int capIndex(GLenum c) { for (int i = 0; i < 8; i++) if (kCaps[i] == c) return i; return -1; }
-static void disable(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); int i = capIndex(U(0)); if (i >= 0) g->caps[i] = false; glDisable(U(0)); }
-static void enable(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); int i = capIndex(U(0)); if (i >= 0) g->caps[i] = true; glEnable(U(0)); }
-static void disableVertexAttribArray(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glDisableVertexAttribArray(U(0)); }
-static void enableVertexAttribArray(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glEnableVertexAttribArray(U(0)); }
-static void drawArrays(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); lazyClear(g); glDrawArrays(U(0), I(1), I(2)); drew(g); }
-static void drawElements(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); lazyClear(g); glDrawElements(U(0), I(1), U(2), (const void*)(intptr_t)num(ctx, a[3])); drew(g); }
-static void finish(const FunctionCallbackInfo<Value>& a) { G(a); glFinish(); }
-static void flush(const FunctionCallbackInfo<Value>& a) { G(a); glFlush(); }
-static void framebufferRenderbuffer(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glFramebufferRenderbuffer(U(0), U(1), U(2), unwrap(a[3])); }
-static void framebufferTexture2D(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glFramebufferTexture2D(U(0), U(1), U(2), unwrap(a[3]), I(4)); }
-static void frontFace(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->frontFace = U(0); glFrontFace(U(0)); }
-static void generateMipmap(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glGenerateMipmap(U(0)); }
+static void disable(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; int i = capIndex(U(0)); if (i >= 0) g->caps[i] = false; glDisable(U(0)); }
+static void enable(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; int i = capIndex(U(0)); if (i >= 0) g->caps[i] = true; glEnable(U(0)); }
+static void setAttribEnabled(const FunctionCallbackInfo<Value>& a, bool on) {
+  CTX; auto g = G(a); if (!g) return;
+  GLuint i = U(0);
+  if (i >= (GLuint)kMaxAttribs) { setErr(g, GL_INVALID_VALUE); return; }
+  g->attribs[i].enabled = on;
+  if (on) glEnableVertexAttribArray(i); else glDisableVertexAttribArray(i);
+}
+static void disableVertexAttribArray(const FunctionCallbackInfo<Value>& a) { setAttribEnabled(a, false); }
+static void enableVertexAttribArray(const FunctionCallbackInfo<Value>& a) { setAttribEnabled(a, true); }
+static void drawArrays(const FunctionCallbackInfo<Value>& a) {
+  CTX; auto g = G(a); if (!g) return;
+  if (!checkDrawArrays(g, I(1), I(2), 1)) return;
+  lazyClear(g); glDrawArrays(U(0), I(1), I(2)); drew(g);
+}
+static void drawElements(const FunctionCallbackInfo<Value>& a) {
+  CTX; auto g = G(a); if (!g) return;
+  double off = num(ctx, a[3]);
+  if (!checkDrawElements(g, I(1), U(2), (int64_t)off, 1)) return;
+  lazyClear(g); glDrawElements(U(0), I(1), U(2), (const void*)(intptr_t)off); drew(g);
+}
+static void finish(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; glFinish(); }
+static void flush(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; glFlush(); }
+static void framebufferRenderbuffer(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glFramebufferRenderbuffer(U(0), U(1), U(2), unwrap(a[3])); }
+static void framebufferTexture2D(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glFramebufferTexture2D(U(0), U(1), U(2), unwrap(a[3]), I(4)); }
+static void frontFace(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->frontFace = U(0); glFrontFace(U(0)); }
+static void generateMipmap(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glGenerateMipmap(U(0)); }
 
 static Local<v8::Object> activeInfo(v8::Isolate* iso, GLint size, GLenum type, const char* name) {
   auto ctx = iso->GetCurrentContext();
@@ -295,24 +499,58 @@ static Local<v8::Object> activeInfo(v8::Isolate* iso, GLint size, GLenum type, c
   return o;
 }
 static void getActiveAttrib(const FunctionCallbackInfo<Value>& a) {
-  CTX; G(a); char name[256]; GLint size = 0; GLenum type = 0; GLsizei len = 0;
+  CTX; if (!G(a)) return; char name[256]; GLint size = 0; GLenum type = 0; GLsizei len = 0;
   glGetActiveAttrib(unwrap(a[0]), U(1), sizeof name, &len, &size, &type, name);
   if (len <= 0) { a.GetReturnValue().SetNull(); return; }
   a.GetReturnValue().Set(activeInfo(a.GetIsolate(), size, type, name));
 }
 static void getActiveUniform(const FunctionCallbackInfo<Value>& a) {
-  CTX; G(a); char name[256]; GLint size = 0; GLenum type = 0; GLsizei len = 0;
+  CTX; if (!G(a)) return; char name[256]; GLint size = 0; GLenum type = 0; GLsizei len = 0;
   glGetActiveUniform(unwrap(a[0]), U(1), sizeof name, &len, &size, &type, name);
   if (len <= 0) { a.GetReturnValue().SetNull(); return; }
   a.GetReturnValue().Set(activeInfo(a.GetIsolate(), size, type, name));
 }
-static void getAttribLocation(const FunctionCallbackInfo<Value>& a) { G(a); a.GetReturnValue().Set(glGetAttribLocation(unwrap(a[0]), str(a.GetIsolate(), a[1]).c_str())); }
-static void getError(const FunctionCallbackInfo<Value>& a) { G(a); a.GetReturnValue().Set((uint32_t)glGetError()); }
+static void getAttribLocation(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; a.GetReturnValue().Set(glGetAttribLocation(unwrap(a[0]), str(a.GetIsolate(), a[1]).c_str())); }
+static void getError(const FunctionCallbackInfo<Value>& a) {
+  auto g = G(a); if (!g) return;
+  GLenum e = g->error;
+  g->error = GL_NO_ERROR;
+  if (e == GL_NO_ERROR) e = glGetError();
+  a.GetReturnValue().Set((uint32_t)e);
+}
+
+// Whether the GL driver lists an extension (WebGL shaders go to it as GLSL ES 1.00, so shader
+// extensions must be the driver's own).
+static bool hasGLExtension(const char* name) {
+  static std::vector<std::string> exts;
+  static bool loaded = false;
+  if (!loaded) {
+    GLint n = 0; glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+    for (GLint i = 0; i < n; i++) { const char* e = (const char*)glGetStringi(GL_EXTENSIONS, i); if (e) exts.push_back(e); }
+    loaded = true;
+  }
+  for (auto& e : exts) if (e == name) return true;
+  return false;
+}
+// WebGL extensions offered: core in GLES 3 (instancing, uint indices, float/half-float textures,
+// depth textures) or present in the driver.
+static bool webglExtensionSupported(const std::string& n) {
+  if (n == "ANGLE_instanced_arrays" || n == "OES_element_index_uint" || n == "OES_texture_float" ||
+      n == "OES_texture_half_float" || n == "OES_texture_half_float_linear" || n == "WEBGL_depth_texture") return true;
+  if (n == "OES_texture_float_linear") return hasGLExtension("GL_OES_texture_float_linear");
+  if (n == "OES_standard_derivatives") return hasGLExtension("GL_OES_standard_derivatives");
+  if (n == "EXT_frag_depth") return hasGLExtension("GL_EXT_frag_depth");
+  if (n == "EXT_shader_texture_lod") return hasGLExtension("GL_EXT_shader_texture_lod");
+  if (n == "EXT_texture_filter_anisotropic" || n == "WEBKIT_EXT_texture_filter_anisotropic" || n == "MOZ_EXT_texture_filter_anisotropic")
+    return hasGLExtension("GL_EXT_texture_filter_anisotropic");
+  return false;
+}
 
 static void getExtension(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
   auto ctx = iso->GetCurrentContext();
   std::string n = str(iso, a[0]);
+  if (!gGL || !webglExtensionSupported(n)) { a.GetReturnValue().SetNull(); return; }
   auto o = v8::Object::New(iso);
   auto setc = [&](const char* k, uint32_t v) { o->Set(ctx, v8str(iso, k), v8::Integer::NewFromUnsigned(iso, v)).Check(); };
   if (n == "OES_texture_float" || n == "OES_texture_float_linear" || n == "OES_texture_half_float_linear" ||
@@ -324,16 +562,25 @@ static void getExtension(const FunctionCallbackInfo<Value>& a) {
   } else if (n == "OES_standard_derivatives") {
     setc("FRAGMENT_SHADER_DERIVATIVE_HINT_OES", 0x8B8B);
   } else if (n == "EXT_texture_filter_anisotropic" || n == "WEBKIT_EXT_texture_filter_anisotropic" || n == "MOZ_EXT_texture_filter_anisotropic") {
-    const char* ext = (const char*)glGetString(GL_EXTENSIONS);
-    if (!ext || !strstr(ext, "GL_EXT_texture_filter_anisotropic")) { a.GetReturnValue().SetNull(); return; }
     setc("TEXTURE_MAX_ANISOTROPY_EXT", 0x84FE);
     setc("MAX_TEXTURE_MAX_ANISOTROPY_EXT", 0x84FF);
   } else if (n == "ANGLE_instanced_arrays") {
     setc("VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE", 0x88FE);
-    setFn(iso, o, "drawArraysInstancedANGLE", [](const FunctionCallbackInfo<Value>& a) { CTX; G(a); glDrawArraysInstanced(U(0), I(1), I(2), I(3)); });
+    setFn(iso, o, "drawArraysInstancedANGLE", [](const FunctionCallbackInfo<Value>& a) {
+      CTX; auto g = G(a); if (!g) return;
+      if (!checkDrawArrays(g, I(1), I(2), I(3))) return;
+      lazyClear(g); glDrawArraysInstanced(U(0), I(1), I(2), I(3)); drew(g); });
     setFn(iso, o, "drawElementsInstancedANGLE", [](const FunctionCallbackInfo<Value>& a) {
-      CTX; G(a); glDrawElementsInstanced(U(0), I(1), U(2), (const void*)(intptr_t)num(ctx, a[3]), I(4)); });
-    setFn(iso, o, "vertexAttribDivisorANGLE", [](const FunctionCallbackInfo<Value>& a) { CTX; G(a); glVertexAttribDivisor(U(0), U(1)); });
+      CTX; auto g = G(a); if (!g) return;
+      double off = num(ctx, a[3]);
+      if (!checkDrawElements(g, I(1), U(2), (int64_t)off, I(4))) return;
+      lazyClear(g); glDrawElementsInstanced(U(0), I(1), U(2), (const void*)(intptr_t)off, I(4)); drew(g); });
+    setFn(iso, o, "vertexAttribDivisorANGLE", [](const FunctionCallbackInfo<Value>& a) {
+      CTX; auto g = G(a); if (!g) return;
+      GLuint i = U(0);
+      if (i >= (GLuint)kMaxAttribs) { setErr(g, GL_INVALID_VALUE); return; }
+      g->attribs[i].divisor = U(1);
+      glVertexAttribDivisor(i, U(1)); });
   } else {
     a.GetReturnValue().SetNull();
     return;
@@ -341,56 +588,102 @@ static void getExtension(const FunctionCallbackInfo<Value>& a) {
   a.GetReturnValue().Set(o);
 }
 
+static Local<Value> intArray(v8::Isolate* iso, const GLint* v, int n) {
+  auto ab = v8::ArrayBuffer::New(iso, n * 4); memcpy(ab->GetBackingStore()->Data(), v, n * 4);
+  return v8::Int32Array::New(ab, 0, n);
+}
+static Local<Value> floatArray(v8::Isolate* iso, const GLfloat* v, int n) {
+  auto ab = v8::ArrayBuffer::New(iso, n * 4); memcpy(ab->GetBackingStore()->Data(), v, n * 4);
+  return v8::Float32Array::New(ab, 0, n);
+}
+
+// The values WebGL 1 defines for getParameter, each with its WebGL result type; anything else is
+// INVALID_ENUM and null (GL is never asked for a name whose result size is not known here).
 static void getParameter(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
-  CTX; auto g = G(a);
+  CTX; auto g = G(a); if (!g) return;
   GLenum p = U(0);
+  auto ret = a.GetReturnValue();
   switch (p) {
-    case GL_VERSION: a.GetReturnValue().Set(v8str(iso, "WebGL 1.0 (OpenGL ES 2.0 Chromium)")); return;
-    case GL_SHADING_LANGUAGE_VERSION: a.GetReturnValue().Set(v8str(iso, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)")); return;
-    case GL_VENDOR: a.GetReturnValue().Set(v8str(iso, "WebKit")); return;
-    case GL_RENDERER: a.GetReturnValue().Set(v8str(iso, "WebKit WebGL")); return;
-    case 0x9240: a.GetReturnValue().Set(g->flipY); return;          // UNPACK_FLIP_Y_WEBGL
-    case 0x9241: a.GetReturnValue().Set(g->premultiply); return;    // UNPACK_PREMULTIPLY_ALPHA_WEBGL
-    case 0x9243: a.GetReturnValue().Set(0x9244); return;            // UNPACK_COLORSPACE_CONVERSION_WEBGL
+    case GL_VERSION: ret.Set(v8str(iso, "WebGL 1.0 (OpenGL ES 2.0 Chromium)")); return;
+    case GL_SHADING_LANGUAGE_VERSION: ret.Set(v8str(iso, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)")); return;
+    case GL_VENDOR: ret.Set(v8str(iso, "WebKit")); return;
+    case GL_RENDERER: ret.Set(v8str(iso, "WebKit WebGL")); return;
+    case 0x9240: ret.Set(g->flipY); return;          // UNPACK_FLIP_Y_WEBGL
+    case 0x9241: ret.Set(g->premultiply); return;    // UNPACK_PREMULTIPLY_ALPHA_WEBGL
+    case 0x9243: ret.Set(0x9244); return;            // UNPACK_COLORSPACE_CONVERSION_WEBGL: BROWSER_DEFAULT_WEBGL
     case GL_VIEWPORT: case GL_SCISSOR_BOX: case GL_MAX_VIEWPORT_DIMS: {
-      GLint v[4] = {0}; glGetIntegerv(p, v); int n = p == GL_MAX_VIEWPORT_DIMS ? 2 : 4;
-      auto ab = v8::ArrayBuffer::New(iso, n * 4); memcpy(ab->GetBackingStore()->Data(), v, n * 4);
-      a.GetReturnValue().Set(v8::Int32Array::New(ab, 0, n)); return;
+      GLint v[4] = {0}; glGetIntegerv(p, v);
+      ret.Set(intArray(iso, v, p == GL_MAX_VIEWPORT_DIMS ? 2 : 4)); return;
     }
     case GL_ALIASED_LINE_WIDTH_RANGE: case GL_ALIASED_POINT_SIZE_RANGE: case GL_DEPTH_RANGE: case GL_COLOR_CLEAR_VALUE: case GL_BLEND_COLOR: {
-      GLfloat v[4] = {0}; glGetFloatv(p, v); int n = (p == GL_COLOR_CLEAR_VALUE || p == GL_BLEND_COLOR) ? 4 : 2;
-      auto ab = v8::ArrayBuffer::New(iso, n * 4); memcpy(ab->GetBackingStore()->Data(), v, n * 4);
-      a.GetReturnValue().Set(v8::Float32Array::New(ab, 0, n)); return;
+      GLfloat v[4] = {0}; glGetFloatv(p, v);
+      ret.Set(floatArray(iso, v, (p == GL_COLOR_CLEAR_VALUE || p == GL_BLEND_COLOR) ? 4 : 2)); return;
     }
-    case 0x84FF: case GL_LINE_WIDTH: case GL_DEPTH_CLEAR_VALUE: case GL_POLYGON_OFFSET_FACTOR: case GL_POLYGON_OFFSET_UNITS: {
-      GLfloat f = 0; glGetFloatv(p, &f); a.GetReturnValue().Set(f); return;
+    case GL_COLOR_WRITEMASK: {
+      auto arr = v8::Array::New(iso, 4);
+      for (int i = 0; i < 4; i++) arr->Set(ctx, i, v8::Boolean::New(iso, g->colorMask[i])).Check();
+      ret.Set(arr); return;
+    }
+    case GL_COMPRESSED_TEXTURE_FORMATS: {   // no compressed formats are offered
+      ret.Set(v8::Uint32Array::New(v8::ArrayBuffer::New(iso, 0), 0, 0)); return;
+    }
+    case 0x84FF: {   // MAX_TEXTURE_MAX_ANISOTROPY_EXT
+      if (!hasGLExtension("GL_EXT_texture_filter_anisotropic")) break;
+      GLfloat f = 0; glGetFloatv(p, &f); ret.Set(f); return;
+    }
+    case GL_LINE_WIDTH: case GL_DEPTH_CLEAR_VALUE: case GL_POLYGON_OFFSET_FACTOR: case GL_POLYGON_OFFSET_UNITS: case GL_SAMPLE_COVERAGE_VALUE: {
+      GLfloat f = 0; glGetFloatv(p, &f); ret.Set(f); return;
     }
     case GL_BLEND: case GL_CULL_FACE: case GL_DEPTH_TEST: case GL_STENCIL_TEST: case GL_SCISSOR_TEST: case GL_DITHER:
-    case GL_POLYGON_OFFSET_FILL: case GL_DEPTH_WRITEMASK: {
-      GLboolean b = 0; glGetBooleanv(p, &b); a.GetReturnValue().Set((bool)b); return;
+    case GL_POLYGON_OFFSET_FILL: case GL_SAMPLE_ALPHA_TO_COVERAGE: case GL_SAMPLE_COVERAGE: case GL_SAMPLE_COVERAGE_INVERT:
+    case GL_DEPTH_WRITEMASK: {
+      GLboolean b = 0; glGetBooleanv(p, &b); ret.Set((bool)b); return;
     }
-    default: {
-      GLint v = 0; glGetIntegerv(p, &v); a.GetReturnValue().Set(v); return;
+    case GL_STENCIL_VALUE_MASK: case GL_STENCIL_WRITEMASK: case GL_STENCIL_BACK_VALUE_MASK: case GL_STENCIL_BACK_WRITEMASK: {
+      GLint v = 0; glGetIntegerv(p, &v); ret.Set((uint32_t)v); return;
     }
+    case GL_MAX_VERTEX_ATTRIBS: {
+      GLint v = 0; glGetIntegerv(p, &v); ret.Set(v < kMaxAttribs ? v : kMaxAttribs); return;
+    }
+    case GL_ACTIVE_TEXTURE: case GL_ALPHA_BITS: case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: case GL_DEPTH_BITS:
+    case GL_STENCIL_BITS: case GL_BLEND_DST_ALPHA: case GL_BLEND_DST_RGB: case GL_BLEND_EQUATION_ALPHA: case GL_BLEND_EQUATION_RGB:
+    case GL_BLEND_SRC_ALPHA: case GL_BLEND_SRC_RGB: case GL_CULL_FACE_MODE: case GL_DEPTH_FUNC: case GL_FRONT_FACE:
+    case GL_GENERATE_MIPMAP_HINT: case GL_IMPLEMENTATION_COLOR_READ_FORMAT: case GL_IMPLEMENTATION_COLOR_READ_TYPE:
+    case GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS: case GL_MAX_CUBE_MAP_TEXTURE_SIZE: case GL_MAX_FRAGMENT_UNIFORM_VECTORS:
+    case GL_MAX_RENDERBUFFER_SIZE: case GL_MAX_TEXTURE_IMAGE_UNITS: case GL_MAX_TEXTURE_SIZE: case GL_MAX_VARYING_VECTORS:
+    case GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS: case GL_MAX_VERTEX_UNIFORM_VECTORS: case GL_PACK_ALIGNMENT: case GL_UNPACK_ALIGNMENT:
+    case GL_SAMPLE_BUFFERS: case GL_SAMPLES: case GL_STENCIL_BACK_FAIL: case GL_STENCIL_BACK_FUNC: case GL_STENCIL_BACK_PASS_DEPTH_FAIL:
+    case GL_STENCIL_BACK_PASS_DEPTH_PASS: case GL_STENCIL_BACK_REF: case GL_STENCIL_CLEAR_VALUE: case GL_STENCIL_FAIL:
+    case GL_STENCIL_FUNC: case GL_STENCIL_PASS_DEPTH_FAIL: case GL_STENCIL_PASS_DEPTH_PASS: case GL_STENCIL_REF:
+    case GL_SUBPIXEL_BITS: case 0x8B8B /*FRAGMENT_SHADER_DERIVATIVE_HINT_OES*/: {
+      GLint v = 0; glGetIntegerv(p, &v); ret.Set(v); return;
+    }
+    // bindings are objects in WebGL; the page keeps its own (three.js does not ask)
+    case GL_ARRAY_BUFFER_BINDING: case GL_ELEMENT_ARRAY_BUFFER_BINDING: case GL_CURRENT_PROGRAM: case GL_FRAMEBUFFER_BINDING:
+    case GL_RENDERBUFFER_BINDING: case GL_TEXTURE_BINDING_2D: case GL_TEXTURE_BINDING_CUBE_MAP:
+      ret.SetNull(); return;
+    default: break;
   }
+  setErr(g, GL_INVALID_ENUM);
+  ret.SetNull();
 }
 static void getProgramInfoLog(const FunctionCallbackInfo<Value>& a) {
-  G(a); char log[4096] = {0}; glGetProgramInfoLog(unwrap(a[0]), sizeof log, nullptr, log); a.GetReturnValue().Set(v8str(a.GetIsolate(), log));
+  if (!G(a)) return; char log[4096] = {0}; glGetProgramInfoLog(unwrap(a[0]), sizeof log, nullptr, log); a.GetReturnValue().Set(v8str(a.GetIsolate(), log));
 }
 static void getProgramParameter(const FunctionCallbackInfo<Value>& a) {
-  CTX; G(a); GLint v = 0; GLenum p = U(1); glGetProgramiv(unwrap(a[0]), p, &v);
+  CTX; if (!G(a)) return; GLint v = 0; GLenum p = U(1); glGetProgramiv(unwrap(a[0]), p, &v);
   if (p == GL_LINK_STATUS || p == GL_DELETE_STATUS || p == GL_VALIDATE_STATUS) a.GetReturnValue().Set((bool)v); else a.GetReturnValue().Set(v);
 }
 static void getShaderInfoLog(const FunctionCallbackInfo<Value>& a) {
-  G(a); char log[4096] = {0}; glGetShaderInfoLog(unwrap(a[0]), sizeof log, nullptr, log); a.GetReturnValue().Set(v8str(a.GetIsolate(), log));
+  if (!G(a)) return; char log[4096] = {0}; glGetShaderInfoLog(unwrap(a[0]), sizeof log, nullptr, log); a.GetReturnValue().Set(v8str(a.GetIsolate(), log));
 }
 static void getShaderParameter(const FunctionCallbackInfo<Value>& a) {
-  CTX; G(a); GLint v = 0; GLenum p = U(1); glGetShaderiv(unwrap(a[0]), p, &v);
+  CTX; if (!G(a)) return; GLint v = 0; GLenum p = U(1); glGetShaderiv(unwrap(a[0]), p, &v);
   if (p == GL_COMPILE_STATUS || p == GL_DELETE_STATUS) a.GetReturnValue().Set((bool)v); else a.GetReturnValue().Set(v);
 }
 static void getShaderPrecisionFormat(const FunctionCallbackInfo<Value>& a) {
-  auto iso = a.GetIsolate(); CTX; G(a);
+  auto iso = a.GetIsolate(); CTX; if (!G(a)) return;
   GLint range[2] = {0, 0}, prec = 0;
   glGetShaderPrecisionFormat(U(0), U(1), range, &prec);
   auto o = v8::Object::New(iso);
@@ -400,64 +693,74 @@ static void getShaderPrecisionFormat(const FunctionCallbackInfo<Value>& a) {
   a.GetReturnValue().Set(o);
 }
 static void getShaderSource(const FunctionCallbackInfo<Value>& a) {
-  G(a); std::vector<char> s(65536); glGetShaderSource(unwrap(a[0]), (GLsizei)s.size(), nullptr, s.data()); a.GetReturnValue().Set(v8str(a.GetIsolate(), s.data()));
+  if (!G(a)) return; std::vector<char> s(65536); glGetShaderSource(unwrap(a[0]), (GLsizei)s.size(), nullptr, s.data()); a.GetReturnValue().Set(v8str(a.GetIsolate(), s.data()));
 }
 static void getUniformLocation(const FunctionCallbackInfo<Value>& a) {
-  G(a); GLint l = glGetUniformLocation(unwrap(a[0]), str(a.GetIsolate(), a[1]).c_str());
+  if (!G(a)) return; GLint l = glGetUniformLocation(unwrap(a[0]), str(a.GetIsolate(), a[1]).c_str());
   if (l < 0) { a.GetReturnValue().SetNull(); return; }
   auto o = wrap(a.GetIsolate(), 0, K_LOCATION);
   o->SetInternalField(0, v8::Integer::New(a.GetIsolate(), l));
   a.GetReturnValue().Set(o);
 }
-static void hint(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glHint(U(0), U(1)); }
+static void hint(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glHint(U(0), U(1)); }
 static void isContextLost(const FunctionCallbackInfo<Value>& a) { a.GetReturnValue().Set(false); }
-static void lineWidth(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->lineWidth = F(0); glLineWidth(F(0)); }
-static void linkProgram(const FunctionCallbackInfo<Value>& a) { G(a); glLinkProgram(unwrap(a[0])); }
+static void lineWidth(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->lineWidth = F(0); glLineWidth(F(0)); }
+static void linkProgram(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; glLinkProgram(unwrap(a[0])); }
 static void pixelStorei(const FunctionCallbackInfo<Value>& a) {
-  CTX; auto g = G(a); GLenum p = U(0);
+  CTX; auto g = G(a); if (!g) return; GLenum p = U(0);
   if (p == 0x9240) g->flipY = num(ctx, a[1]) != 0;
   else if (p == 0x9241) g->premultiply = num(ctx, a[1]) != 0;
   else if (p == 0x9243) {}
   else { if (p == GL_UNPACK_ALIGNMENT) g->unpackAlignment = I(1); if (p == GL_PACK_ALIGNMENT) g->packAlignment = I(1); glPixelStorei(p, I(1)); }
 }
-static void polygonOffset(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->polyFactor = F(0); g->polyUnits = F(1); glPolygonOffset(F(0), F(1)); }
+static void polygonOffset(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->polyFactor = F(0); g->polyUnits = F(1); glPolygonOffset(F(0), F(1)); }
 static void readPixels(const FunctionCallbackInfo<Value>& a) {
-  CTX; lazyClear(G(a)); Bytes b;
-  if (!a[6]->IsArrayBufferView()) return;
+  CTX; auto g = G(a); if (!g) return;
+  GLsizei w = I(2), h = I(3); GLenum format = U(4), type = U(5);
+  if (w < 0 || h < 0) { setErr(g, GL_INVALID_VALUE); return; }
+  // WebGL 1: RGBA/UNSIGNED_BYTE always; RGBA/FLOAT for float framebuffers
+  if (format != GL_RGBA || (type != GL_UNSIGNED_BYTE && type != GL_FLOAT)) { setErr(g, GL_INVALID_OPERATION); return; }
+  if (!a[6]->IsArrayBufferView()) { setErr(g, GL_INVALID_VALUE); return; }
+  if (!viewMatchesType(a[6], type)) { setErr(g, GL_INVALID_OPERATION); return; }
+  size_t need = 0;
+  if (!pixelBytes(format, type, w, h, g->packAlignment, &need)) { setErr(g, GL_INVALID_ENUM); return; }
   auto view = a[6].As<v8::ArrayBufferView>();
+  if (view->ByteLength() < need) { setErr(g, GL_INVALID_OPERATION); return; }
+  if (!need) return;
+  lazyClear(g);
   auto bs = view->Buffer()->GetBackingStore();
-  glReadPixels(I(0), I(1), I(2), I(3), U(4), U(5), (uint8_t*)bs->Data() + view->ByteOffset());
+  glReadPixels(I(0), I(1), w, h, format, type, (uint8_t*)bs->Data() + view->ByteOffset());
 }
 static void renderbufferStorage(const FunctionCallbackInfo<Value>& a) {
-  CTX; G(a); GLenum f = U(1);
+  CTX; if (!G(a)) return; GLenum f = U(1);
   if (f == 0x84F9) f = GL_DEPTH24_STENCIL8;           // DEPTH_STENCIL
   else if (f == GL_DEPTH_COMPONENT16) f = GL_DEPTH_COMPONENT16;
   glRenderbufferStorage(U(0), f, I(2), I(3));
 }
-static void scissor(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); for (int i = 0; i < 4; i++) g->scissor[i] = I(i); glScissor(I(0), I(1), I(2), I(3)); }
-static void shaderSource(const FunctionCallbackInfo<Value>& a) { G(a); std::string s = str(a.GetIsolate(), a[1]); const char* p = s.c_str(); glShaderSource(unwrap(a[0]), 1, &p, nullptr); }
+static void scissor(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; for (int i = 0; i < 4; i++) g->scissor[i] = I(i); glScissor(I(0), I(1), I(2), I(3)); }
+static void shaderSource(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; std::string s = str(a.GetIsolate(), a[1]); const char* p = s.c_str(); glShaderSource(unwrap(a[0]), 1, &p, nullptr); }
 static void stencilFunc(const FunctionCallbackInfo<Value>& a) {
-  CTX; auto g = G(a); for (int i = 0; i < 2; i++) { g->stFunc[i] = U(0); g->stRef[i] = I(1); g->stValMask[i] = U(2); }
+  CTX; auto g = G(a); if (!g) return; for (int i = 0; i < 2; i++) { g->stFunc[i] = U(0); g->stRef[i] = I(1); g->stValMask[i] = U(2); }
   glStencilFunc(U(0), I(1), U(2));
 }
 static void stencilFuncSeparate(const FunctionCallbackInfo<Value>& a) {
-  CTX; auto g = G(a); GLenum f = U(0);
+  CTX; auto g = G(a); if (!g) return; GLenum f = U(0);
   for (int i = 0; i < 2; i++) { if (f == GL_FRONT_AND_BACK || (i == 0 && f == GL_FRONT) || (i == 1 && f == GL_BACK)) { g->stFunc[i] = U(1); g->stRef[i] = I(2); g->stValMask[i] = U(3); } }
   glStencilFuncSeparate(f, U(1), I(2), U(3));
 }
-static void stencilMask(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); g->stWriteMask[0] = g->stWriteMask[1] = U(0); glStencilMask(U(0)); }
+static void stencilMask(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; g->stWriteMask[0] = g->stWriteMask[1] = U(0); glStencilMask(U(0)); }
 static void stencilMaskSeparate(const FunctionCallbackInfo<Value>& a) {
-  CTX; auto g = G(a); GLenum f = U(0);
+  CTX; auto g = G(a); if (!g) return; GLenum f = U(0);
   if (f != GL_BACK) g->stWriteMask[0] = U(1);
   if (f != GL_FRONT) g->stWriteMask[1] = U(1);
   glStencilMaskSeparate(f, U(1));
 }
 static void stencilOp(const FunctionCallbackInfo<Value>& a) {
-  CTX; auto g = G(a); for (int i = 0; i < 2; i++) { g->stFail[i] = U(0); g->stZFail[i] = U(1); g->stZPass[i] = U(2); }
+  CTX; auto g = G(a); if (!g) return; for (int i = 0; i < 2; i++) { g->stFail[i] = U(0); g->stZFail[i] = U(1); g->stZPass[i] = U(2); }
   glStencilOp(U(0), U(1), U(2));
 }
 static void stencilOpSeparate(const FunctionCallbackInfo<Value>& a) {
-  CTX; auto g = G(a); GLenum f = U(0);
+  CTX; auto g = G(a); if (!g) return; GLenum f = U(0);
   for (int i = 0; i < 2; i++) { if (f == GL_FRONT_AND_BACK || (i == 0 && f == GL_FRONT) || (i == 1 && f == GL_BACK)) { g->stFail[i] = U(1); g->stZFail[i] = U(2); g->stZPass[i] = U(3); } }
   glStencilOpSeparate(f, U(1), U(2), U(3));
 }
@@ -560,19 +863,28 @@ static void convertRGBA(std::vector<uint8_t>* px, GLenum format, int w, int h) {
 
 static void texImage2D(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
-  CTX; auto g = G(a);
+  CTX; auto g = G(a); if (!g) return;
   GLenum target = U(0); GLint level = I(1); GLenum ifmt = U(2);
   if (a.Length() >= 9) {
     GLsizei w = I(3), h = I(4); GLenum format = U(6), type = U(7);
+    if (w < 0 || h < 0 || I(5) != 0) { setErr(g, GL_INVALID_VALUE); return; }
+    size_t need = 0;
+    if (!pixelBytes(format, type, w, h, g->unpackAlignment, &need)) { setErr(g, GL_INVALID_ENUM); return; }
+    if (need > kMaxUpload) { setErr(g, GL_OUT_OF_MEMORY); return; }
     Bytes b;
     const void* p = nullptr;
     std::vector<uint8_t> tmp;
-    if (viewBytes(a[8], &b)) {
+    if (a[8]->IsNullOrUndefined()) {
+      tmp.assign(need, 0);   // WebGL textures start zeroed
+      p = tmp.data();
+    } else if (viewBytes(a[8], &b)) {
+      if (!viewMatchesType(a[8], type)) { setErr(g, GL_INVALID_OPERATION); return; }
+      if (b.n < need) { setErr(g, GL_INVALID_OPERATION); return; }
       p = b.p;
       int bpp = bytesPerPixel(format, type);
       size_t rowRaw = (size_t)w * bpp, row = (rowRaw + g->unpackAlignment - 1) / g->unpackAlignment * g->unpackAlignment;
-      if ((g->flipY || (g->premultiply && type == GL_UNSIGNED_BYTE && format == GL_RGBA)) && h > 0 && b.n >= row * (h - 1) + rowRaw) {
-        tmp.assign((const uint8_t*)b.p, (const uint8_t*)b.p + row * (h - 1) + rowRaw);
+      if ((g->flipY || (g->premultiply && type == GL_UNSIGNED_BYTE && format == GL_RGBA)) && h > 0) {
+        tmp.assign((const uint8_t*)b.p, (const uint8_t*)b.p + need);
         if (g->premultiply && type == GL_UNSIGNED_BYTE && format == GL_RGBA)
           for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { uint8_t* q = &tmp[y * row + x * 4]; for (int k = 0; k < 3; k++) q[k] = (uint8_t)((q[k] * q[3] + 127) / 255); }
         if (g->flipY) {
@@ -582,6 +894,7 @@ static void texImage2D(const FunctionCallbackInfo<Value>& a) {
         p = tmp.data();
       }
     }
+    else { setErr(g, GL_INVALID_VALUE); return; }
     GLint ifm = internalFormatFor(ifmt, format, type);
     uint64_t key = specKey(g, target, level);
     if (key && p) {
@@ -609,10 +922,30 @@ static void texImage2D(const FunctionCallbackInfo<Value>& a) {
 }
 static void texSubImage2D(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
-  CTX; auto g = G(a);
+  CTX; auto g = G(a); if (!g) return;
   if (a.Length() >= 9) {
     Bytes b;
-    if (viewBytes(a[8], &b)) glTexSubImage2D(U(0), I(1), I(2), I(3), I(4), I(5), formatFor(U(6)), typeFor(U(7)), b.p);
+    GLsizei w = I(4), h = I(5); GLenum format = U(6), type = U(7);
+    if (w < 0 || h < 0 || !viewBytes(a[8], &b)) { setErr(g, GL_INVALID_VALUE); return; }
+    size_t need = 0;
+    if (!pixelBytes(format, type, w, h, g->unpackAlignment, &need)) { setErr(g, GL_INVALID_ENUM); return; }
+    if (!viewMatchesType(a[8], type) || b.n < need) { setErr(g, GL_INVALID_OPERATION); return; }
+    if (!need) return;
+    const void* p = b.p;
+    std::vector<uint8_t> tmp;
+    if (g->flipY || (g->premultiply && type == GL_UNSIGNED_BYTE && format == GL_RGBA)) {
+      int bpp = bytesPerPixel(format, type);
+      size_t rowRaw = (size_t)w * bpp, row = (rowRaw + g->unpackAlignment - 1) / g->unpackAlignment * g->unpackAlignment;
+      tmp.assign((const uint8_t*)b.p, (const uint8_t*)b.p + need);
+      if (g->premultiply && type == GL_UNSIGNED_BYTE && format == GL_RGBA)
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { uint8_t* q = &tmp[y * row + x * 4]; for (int k = 0; k < 3; k++) q[k] = (uint8_t)((q[k] * q[3] + 127) / 255); }
+      if (g->flipY) {
+        std::vector<uint8_t> r(rowRaw);
+        for (int y = 0; y < h / 2; y++) { memcpy(r.data(), &tmp[y * row], rowRaw); memcpy(&tmp[y * row], &tmp[(h - 1 - y) * row], rowRaw); memcpy(&tmp[(h - 1 - y) * row], r.data(), rowRaw); }
+      }
+      p = tmp.data();
+    }
+    glTexSubImage2D(U(0), I(1), I(2), I(3), w, h, formatFor(format), typeFor(type), p);
     return;
   }
   int w = 0, h = 0;
@@ -624,20 +957,20 @@ static void texSubImage2D(const FunctionCallbackInfo<Value>& a) {
   glTexSubImage2D(U(0), I(1), I(2), I(3), w, h, U(4), typeFor(U(5)), px.data());
   glPixelStorei(GL_UNPACK_ALIGNMENT, g->unpackAlignment);
 }
-static void texParameterf(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glTexParameterf(U(0), U(1), F(2)); }
-static void texParameteri(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glTexParameteri(U(0), U(1), I(2)); }
+static void texParameterf(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glTexParameterf(U(0), U(1), F(2)); }
+static void texParameteri(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glTexParameteri(U(0), U(1), I(2)); }
 
 // --- uniforms
 
 #define LOC (unwrapLoc(a[0]))
-static void uniform1f(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glUniform1f(LOC, F(1)); }
-static void uniform2f(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glUniform2f(LOC, F(1), F(2)); }
-static void uniform3f(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glUniform3f(LOC, F(1), F(2), F(3)); }
-static void uniform4f(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glUniform4f(LOC, F(1), F(2), F(3), F(4)); }
-static void uniform1i(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glUniform1i(LOC, I(1)); }
-static void uniform2i(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glUniform2i(LOC, I(1), I(2)); }
-static void uniform3i(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glUniform3i(LOC, I(1), I(2), I(3)); }
-static void uniform4i(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glUniform4i(LOC, I(1), I(2), I(3), I(4)); }
+static void uniform1f(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glUniform1f(LOC, F(1)); }
+static void uniform2f(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glUniform2f(LOC, F(1), F(2)); }
+static void uniform3f(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glUniform3f(LOC, F(1), F(2), F(3)); }
+static void uniform4f(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glUniform4f(LOC, F(1), F(2), F(3), F(4)); }
+static void uniform1i(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glUniform1i(LOC, I(1)); }
+static void uniform2i(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glUniform2i(LOC, I(1), I(2)); }
+static void uniform3i(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glUniform3i(LOC, I(1), I(2), I(3)); }
+static void uniform4i(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glUniform4i(LOC, I(1), I(2), I(3), I(4)); }
 
 // float vectors: Float32Array or plain arrays
 static bool floats(v8::Local<v8::Context> ctx, Local<Value> v, std::vector<float>* tmp, const float** p, size_t* n) {
@@ -675,8 +1008,9 @@ static bool ints(v8::Local<v8::Context> ctx, Local<Value> v, std::vector<int>* t
 }
 #define UNIF_FV(name, glfn, comps)                                                                          \
   static void name(const FunctionCallbackInfo<Value>& a) {                                                   \
-    CTX; G(a); std::vector<float> t; const float* p; size_t n;                                               \
-    if (floats(ctx, a[1], &t, &p, &n)) glfn(LOC, (GLsizei)(n / comps), p);                                   \
+    CTX; auto g = G(a); if (!g) return; std::vector<float> t; const float* p; size_t n;                              \
+    if (!floats(ctx, a[1], &t, &p, &n) || n == 0 || n % comps) { setErr(g, GL_INVALID_VALUE); return; }      \
+    glfn(LOC, (GLsizei)(n / comps), p);                                                                       \
   }
 UNIF_FV(uniform1fv, glUniform1fv, 1)
 UNIF_FV(uniform2fv, glUniform2fv, 2)
@@ -684,8 +1018,9 @@ UNIF_FV(uniform3fv, glUniform3fv, 3)
 UNIF_FV(uniform4fv, glUniform4fv, 4)
 #define UNIF_IV(name, glfn, comps)                                                                          \
   static void name(const FunctionCallbackInfo<Value>& a) {                                                   \
-    CTX; G(a); std::vector<int> t;                                                                           \
-    if (ints(ctx, a[1], &t)) glfn(LOC, (GLsizei)(t.size() / comps), t.data());                               \
+    CTX; auto g = G(a); if (!g) return; std::vector<int> t;                                                          \
+    if (!ints(ctx, a[1], &t) || t.empty() || t.size() % comps) { setErr(g, GL_INVALID_VALUE); return; }      \
+    glfn(LOC, (GLsizei)(t.size() / comps), t.data());                                                         \
   }
 UNIF_IV(uniform1iv, glUniform1iv, 1)
 UNIF_IV(uniform2iv, glUniform2iv, 2)
@@ -693,30 +1028,46 @@ UNIF_IV(uniform3iv, glUniform3iv, 3)
 UNIF_IV(uniform4iv, glUniform4iv, 4)
 #define UNIF_MAT(name, glfn, comps)                                                                         \
   static void name(const FunctionCallbackInfo<Value>& a) {                                                   \
-    CTX; G(a); std::vector<float> t; const float* p; size_t n;                                               \
-    if (floats(ctx, a[2], &t, &p, &n)) glfn(LOC, (GLsizei)(n / comps), B(1), p);                             \
+    CTX; auto g = G(a); if (!g) return; std::vector<float> t; const float* p; size_t n;                              \
+    if (!floats(ctx, a[2], &t, &p, &n) || n == 0 || n % comps) { setErr(g, GL_INVALID_VALUE); return; }      \
+    if (B(1)) { setErr(g, GL_INVALID_VALUE); return; }   /* WebGL 1: transpose must be false */              \
+    glfn(LOC, (GLsizei)(n / comps), GL_FALSE, p);                                                             \
   }
 UNIF_MAT(uniformMatrix2fv, glUniformMatrix2fv, 4)
 UNIF_MAT(uniformMatrix3fv, glUniformMatrix3fv, 9)
 UNIF_MAT(uniformMatrix4fv, glUniformMatrix4fv, 16)
 
-static void useProgram(const FunctionCallbackInfo<Value>& a) { auto g = G(a); g->program = unwrap(a[0]); glUseProgram(g->program); }
-static void validateProgram(const FunctionCallbackInfo<Value>& a) { G(a); glValidateProgram(unwrap(a[0])); }
-static void vertexAttrib1f(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glVertexAttrib1f(U(0), F(1)); }
-static void vertexAttrib2f(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glVertexAttrib2f(U(0), F(1), F(2)); }
-static void vertexAttrib3f(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glVertexAttrib3f(U(0), F(1), F(2), F(3)); }
-static void vertexAttrib4f(const FunctionCallbackInfo<Value>& a) { CTX; G(a); glVertexAttrib4f(U(0), F(1), F(2), F(3), F(4)); }
+static void useProgram(const FunctionCallbackInfo<Value>& a) { auto g = G(a); if (!g) return; g->program = unwrap(a[0]); glUseProgram(g->program); }
+static void validateProgram(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; glValidateProgram(unwrap(a[0])); }
+static void vertexAttrib1f(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glVertexAttrib1f(U(0), F(1)); }
+static void vertexAttrib2f(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glVertexAttrib2f(U(0), F(1), F(2)); }
+static void vertexAttrib3f(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glVertexAttrib3f(U(0), F(1), F(2), F(3)); }
+static void vertexAttrib4f(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; glVertexAttrib4f(U(0), F(1), F(2), F(3), F(4)); }
 static void vertexAttribPointer(const FunctionCallbackInfo<Value>& a) {
-  CTX; G(a); glVertexAttribPointer(U(0), I(1), U(2), B(3), I(4), (const void*)(intptr_t)num(ctx, a[5]));
+  CTX; auto g = G(a); if (!g) return;
+  GLuint i = U(0); GLint size = I(1); GLenum type = U(2); GLsizei stride = I(4);
+  double off = num(ctx, a[5]);
+  int ts = (type == GL_UNSIGNED_INT || type == GL_INT) ? 0 : typeSize(type);   // WebGL 1 has no 32-bit integer attributes
+  if (!ts) { setErr(g, GL_INVALID_ENUM); return; }
+  if (i >= (GLuint)kMaxAttribs || size < 1 || size > 4 || stride < 0 || stride > 255 || off < 0) { setErr(g, GL_INVALID_VALUE); return; }
+  if ((int64_t)off % ts || stride % ts) { setErr(g, GL_INVALID_OPERATION); return; }
+  // without a buffer, GL would take the offset as a client memory address
+  if (!g->arrayBuffer) { setErr(g, GL_INVALID_OPERATION); return; }
+  Attrib& at = g->attribs[i];
+  at.buffer = g->arrayBuffer; at.size = size; at.type = type; at.stride = stride; at.offset = (GLintptr)off;
+  glVertexAttribPointer(i, size, type, B(3), stride, (const void*)(intptr_t)off);
 }
-static void viewport(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); for (int i = 0; i < 4; i++) g->viewport[i] = I(i); glViewport(I(0), I(1), I(2), I(3)); }
-static void isEnabled(const FunctionCallbackInfo<Value>& a) { CTX; G(a); a.GetReturnValue().Set((bool)glIsEnabled(U(0))); }
+static void viewport(const FunctionCallbackInfo<Value>& a) { CTX; auto g = G(a); if (!g) return; for (int i = 0; i < 4; i++) g->viewport[i] = I(i); glViewport(I(0), I(1), I(2), I(3)); }
+static void isEnabled(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; a.GetReturnValue().Set((bool)glIsEnabled(U(0))); }
 static void getSupportedExtensions(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate(); CTX;
-  const char* names[] = {"ANGLE_instanced_arrays", "EXT_texture_filter_anisotropic", "OES_element_index_uint", "OES_standard_derivatives",
-                         "OES_texture_float", "OES_texture_float_linear", "OES_texture_half_float", "OES_texture_half_float_linear", "WEBGL_depth_texture"};
-  auto arr = v8::Array::New(iso, 9);
-  for (int i = 0; i < 9; i++) arr->Set(ctx, i, v8str(iso, names[i])).Check();
+  if (!G(a)) return;
+  const char* names[] = {"ANGLE_instanced_arrays", "EXT_frag_depth", "EXT_shader_texture_lod", "EXT_texture_filter_anisotropic",
+                         "OES_element_index_uint", "OES_standard_derivatives", "OES_texture_float", "OES_texture_float_linear",
+                         "OES_texture_half_float", "OES_texture_half_float_linear", "WEBGL_depth_texture"};
+  auto arr = v8::Array::New(iso);
+  uint32_t k = 0;
+  for (auto n : names) if (webglExtensionSupported(n)) arr->Set(ctx, k++, v8str(iso, n)).Check();
   a.GetReturnValue().Set(arr);
 }
 
