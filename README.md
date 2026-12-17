@@ -52,7 +52,7 @@ Android 版ブラウザゲーム「ダイナマイト野球」（https://dya.jp/
 
 描画解像度は元のゲームの自動調整に任せています。上限は設けていません。
 
-APK は約 13MB です（大半はネイティブ実行の V8 と描画ライブラリで、arm64-v8a と x86_64 の 2 種類を含みます）。初回取得で端末に約 14MB（ゲーム約 10.4MB、操作説明約 3.7MB）を保存します。
+APK は約 17MB です（大半はネイティブ実行の V8 と描画ライブラリで、arm64-v8a と x86_64 の 2 種類を含みます）。初回取得で端末に約 14MB（ゲーム約 10.4MB、操作説明約 3.7MB）を保存します。
 
 ネイティブ実行は、JIT 付きの V8 をアプリのプロセス内で動かします。WebView のようなプロセス分離と自動更新はありません。詳しくは `docs/native-runtime.md` の「Security model and its limits」を参照してください。
 
@@ -60,15 +60,16 @@ APK は約 13MB です（大半はネイティブ実行の V8 と描画ライブ
 
 - JDK（`javac`、`keytool`）
 - Android SDK（build-tools 36.0.0、platforms android-36）
-- Android NDK 27.1.12297006（`ANDROID_NDK_ROOT` で別の場所も指定可）
+- Android NDK 27.1.12297006（`ANDROID_NDK_ROOT` で別の場所も指定可）。ソースからビルドした V8 を使う場合は、その V8 と同じ版以上の libc++ を含む NDK（30.0.16248370 で確認）。インストール済みの中で最新の NDK を使います
 - CMake と Ninja（SDK マネージャーの cmake に同梱）
 - `zip`、`curl`、`unzip`、`tar`、`sha256sum`
-- 初回ビルド時のネットワーク接続（V8 のビルド済みパッケージを npm から取得し、SHA-256 を確認します。`build/` に保存され、コミットはしません）
+- V8：`tools/build_v8.sh` でソースからビルドした V8 16（`~/.cache/dya-v8/dist`）。Linux x86_64、ネットワーク接続、空きディスク約 25GB、1 時間以上かかります。成果物はコミットしません。これがない場合は、旧版のビルド済み V8 10 を npm から取得して使います（SHA-256 を確認し、`build/` に保存）
 - `adb`（インストール用）
 
 ## ビルドと導入
 
 ```sh
+./tools/build_v8.sh               # V8 をソースからビルド（初回のみ。arm64-v8a と x86_64）
 ./tools/build_apk.sh              # build/DYAOffline.apk（通常版）
 DYA_DEBUG=1 ./tools/build_apk.sh  # デバッグ版（WebView の DevTools とネイティブ実行のデバッグ用ソケット有効）
 DYA_VERSION_CODE=2 ./tools/build_apk.sh  # 版番号を上げる場合（任意）

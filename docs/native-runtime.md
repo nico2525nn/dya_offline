@@ -52,8 +52,10 @@ online lobby). Only the members below were touched.
 
 ## Design
 
-- C++ host (`android/app/src/main/cpp`) embedding V8 10.0.139.9 with JIT (prebuilt from
-  v8-android-buildscripts, fetched by tools/fetch_v8.sh, not committed).
+- C++ host (`android/app/src/main/cpp`) embedding V8 16.0.141.28 (branch-heads/16.0, the V8 of
+  Chrome 160) with JIT, built from source by `tools/build_v8.sh` (see "Building V8" below; not
+  committed). Without that build, the APK build falls back to the older prebuilt V8 10.0.139.9
+  (v8-android-buildscripts, fetched by tools/fetch_v8.sh); the host code builds with both.
 - One JS/GL thread with a Looper; Choreographer drives requestAnimationFrame. Each canvas is a
   GL framebuffer; at the end of a frame the WebGL canvas and the 2D canvas are composited onto
   one SurfaceView surface the way the WebView's compositor stacks them.
@@ -113,11 +115,38 @@ online lobby). Only the members below were touched.
   only https/wss to db.dya.jp and sv2.splaxserver.net (redirects too), local files are read only
   from the game directory (canonical paths), and everything else is refused. The page cannot
   reach the host interface objects directly in release builds.
-- The bundled V8 is 10.0.139.9 (2022). It is not maintained any more; moving to a current V8
-  (built from source, `t3/v8-upgrade`) is the fix for that. `--jitless` would remove the JIT
-  attack surface but also most of the CPU savings, so it is not used.
+- The bundled V8 is 16.0.141.28, the stable branch of Chrome 160 at the time of the build. It
+  gets security fixes only when it is rebuilt: updating means moving `V8_VERSION`/`V8_REV` in
+  tools/build_v8.sh to a newer stable tag, rebuilding and releasing the app. (The prebuilt
+  fallback, V8 10.0.139.9 from 2022, is unmaintained; release builds should use the source build.)
+- V8's own sandbox (the heap sandbox Chrome enables) is off: it needs Chromium's hardened custom
+  libc++, while this build uses the NDK's libc++ so that V8 links with the rest of the app. So a
+  V8 memory bug is not contained by it. `--jitless` would remove the JIT attack surface but also
+  most of the CPU savings, so it is not used.
 - The WebView engine remains available in the settings for anyone who prefers its process
   isolation.
+
+### Building V8
+
+`tools/build_v8.sh` (stages `sync`, `gen`, `build`, `dist`, `clean`; default all) checks out
+depot_tools and V8 at the pinned commit with its Android DEPS in `~/.cache/dya-v8`
+(`DYA_V8_HOME`), builds a monolithic static library for arm64-v8a and x86_64 with gn/ninja and
+copies headers, libraries, `args.gn`, the embedder defines and SHA256SUMS to `dist/`. The build
+stops when less than 15 GB of disk is free (`DYA_V8_MIN_FREE_GB`). A full sync and both ABIs take
+about 25 GB and an hour or more; `clean` removes the build directories and keeps `dist/`.
+
+- Settings: release, symbol level 0, JIT tiers (Ignition, Sparkplug, Maglev, TurboFan),
+  pointer compression, built-in snapshot; no ICU (the game uses no Intl), no WebAssembly, no
+  Temporal (it would need a Rust library), no PartitionAlloc (V8's flag code frees memory it
+  did not allocate with it and crashes at start up), no sandbox (see above).
+- It is compiled against the NDK's libc++ (not Chromium's custom libc++). The APK build then
+  uses the newest installed NDK, checks that its libc++ is at least the one V8 was built with
+  (`dist/LIBCPP_VERSION`) and packages that NDK's `libc++_shared.so`.
+- `tools/v8.sha256` holds the checksums of the libraries built here; the APK build says so when
+  a rebuild (other host or toolchain) gives different bytes. `DYA_V8=source|prebuilt` forces
+  one V8.
+- Licenses of V8 and the third-party code linked into it are in `assets/licenses` and
+  THIRD_PARTY.md.
 
 ### Selecting the engine
 
