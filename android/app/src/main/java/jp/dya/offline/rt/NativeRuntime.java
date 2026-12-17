@@ -32,6 +32,8 @@ public final class NativeRuntime {
     public interface Shell {
         /** The page navigated (location.href = ..., window.open, link). */
         void onNavigate(String url);
+        /** The runtime could not start (no GLES 3, a previous runtime still alive, ...). */
+        void onRuntimeFailed();
     }
 
     final Activity activity;
@@ -45,6 +47,11 @@ public final class NativeRuntime {
     private boolean framePosted;
     private boolean paused;
     private boolean destroyed;
+    /** Set (UI thread) when destroy() starts; dialogs then return at once. */
+    volatile boolean closing;
+    /** The wait of the alert/confirm/prompt the JS thread is blocked in, and its dialog (UI thread). */
+    volatile CountDownLatch dialogWait;
+    android.app.Dialog dialog;
     private final ArrayList<Runnable> heldWhilePaused = new ArrayList<>();
     private final float density;
     private final Runnable timerTask = this::runTimers;
@@ -101,6 +108,8 @@ public final class NativeRuntime {
             AssetManager am = activity.getAssets();
             if (!nCreate(am, siteDir, density, bootJson)) {
                 Log.e(TAG, "runtime failed to start");
+                destroyed = true;
+                ui.post(shell::onRuntimeFailed);
                 return;
             }
             startHints();
@@ -136,6 +145,11 @@ public final class NativeRuntime {
 
     /** Ends the page (navigation away or app exit). Blocks until the JS thread is done. */
     public void destroy() {
+        // a JS thread blocked in alert/confirm/prompt is released (the dialog counts as cancelled)
+        closing = true;
+        CountDownLatch w = dialogWait;
+        if (w != null) w.countDown();
+        if (dialog != null) { try { dialog.dismiss(); } catch (RuntimeException ignored) { } dialog = null; }
         final CountDownLatch done = new CountDownLatch(1);
         js.post(() -> {
             if (!destroyed) {

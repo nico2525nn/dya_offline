@@ -39,7 +39,7 @@ static EGLSurface gPbuffer = EGL_NO_SURFACE;
 
 // The JS thread's context draws canvases offscreen (pbuffer); the compositor thread shares it.
 bool gfxInitContext() {
-  if (gContext != EGL_NO_CONTEXT) return true;
+  if (gContext != EGL_NO_CONTEXT) return eglGetCurrentContext() == gContext;
   gDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
   if (!eglInitialize(gDisplay, nullptr, nullptr)) { LOGE("eglInitialize failed"); return false; }
   const EGLint attrs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
@@ -52,7 +52,7 @@ bool gfxInitContext() {
   if (gContext == EGL_NO_CONTEXT) { LOGE("eglCreateContext failed 0x%x", eglGetError()); return false; }
   const EGLint pb[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
   gPbuffer = eglCreatePbufferSurface(gDisplay, gConfig, pb);
-  if (!eglMakeCurrent(gDisplay, gPbuffer, gPbuffer, gContext)) { LOGE("eglMakeCurrent failed"); return false; }
+  if (gPbuffer == EGL_NO_SURFACE || !eglMakeCurrent(gDisplay, gPbuffer, gPbuffer, gContext)) { LOGE("eglMakeCurrent failed"); return false; }
   LOGI("GL %s / %s", glGetString(GL_VERSION), glGetString(GL_RENDERER));
   const char* r = (const char*)glGetString(GL_RENDERER);
   bool threaded = r && (strstr(r, "SwiftShader") || strstr(r, "Emulator"));

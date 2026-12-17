@@ -110,6 +110,7 @@ static v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Val
   auto iso = gRt->iso;
   v8::EscapableHandleScope hs(iso);
   auto ctx = iso->GetCurrentContext();
+  if (gRt->rtObj.IsEmpty()) return {};
   auto rt = v8::Local<v8::Object>::New(iso, gRt->rtObj);
   v8::Local<v8::Value> fn;
   if (!rt->Get(ctx, v8str(iso, name)).ToLocal(&fn) || !fn->IsFunction()) return {};
@@ -577,8 +578,38 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) { gVm = vm; return JNI_VERSION_1_6;
 
 #define RTFN(name) Java_jp_dya_offline_rt_NativeRuntime_##name
 
+// Frees everything nCreate made (also after it failed half way).
+static void destroyRuntime(JNIEnv* e) {
+  if (!gRt) { gfxDestroy(); return; }
+  auto iso = gRt->iso;
+  audioReset();
+  gRt->canvases.clear();
+  gRt->images.clear();
+  webglReset();
+  c2dReset();
+  if (gProfiler) { gProfiler->Dispose(); gProfiler = nullptr; }
+  if (iso) {
+    {
+      v8::HandleScope hs(iso);
+      gRt->rtObj.Reset();
+      if (!gRt->ctx.IsEmpty()) v8::Local<v8::Context>::New(iso, gRt->ctx)->Exit();
+    }
+    gRt->ctx.Reset();
+    iso->Exit();
+    iso->Dispose();
+  }
+  delete gRt->allocator;
+  gfxDestroy();
+  if (gRt->host) e->DeleteGlobalRef(gRt->host);
+  gMethods.clear();
+  delete gRt;
+  gRt = nullptr;
+}
+
 JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstring siteDir, jfloat density, jstring boot) {
-  if (gRt) return JNI_TRUE;
+  // One runtime per process: a previous one that is still alive (its thread blocked) is not
+  // reused from another thread; the caller falls back to the WebView.
+  if (gRt) { LOGE("a previous runtime is still running"); return JNI_FALSE; }
   AAssetManager* am = AAssetManager_fromJava(e, assets);
   if (!gPlatform) {
 #if defined(__aarch64__)
@@ -595,7 +626,7 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
     v8::V8::InitializePlatform(gPlatform.get());
     v8::V8::Initialize();
   }
-  if (!gfxInitContext()) return JNI_FALSE;
+  if (!gfxInitContext()) { gfxDestroy(); return JNI_FALSE; }
   gRt = new Runtime();
   gRt->vm = gVm;
   jclass hc = e->FindClass("jp/dya/offline/rt/Host");
@@ -654,9 +685,13 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
   std::string bootJson = fromJ(e, boot);
   ctx->Global()->Set(ctx, v8str(iso, "__boot"), v8str(iso, bootJson.c_str())).Check();
   std::string prelude = readAsset(am, "runtime/prelude.js");
-  if (prelude.empty() || !runScript(prelude, "dya-runtime/prelude.js")) { LOGE("prelude failed"); return JNI_FALSE; }
   v8::Local<v8::Value> rtv;
-  if (!ctx->Global()->Get(ctx, v8str(iso, "__rt")).ToLocal(&rtv) || !rtv->IsObject()) { LOGE("no __rt"); return JNI_FALSE; }
+  if (prelude.empty() || !runScript(prelude, "dya-runtime/prelude.js") ||
+      !ctx->Global()->Get(ctx, v8str(iso, "__rt")).ToLocal(&rtv) || !rtv->IsObject()) {
+    LOGE("prelude failed");
+    destroyRuntime(e);
+    return JNI_FALSE;
+  }
   gRt->rtObj.Reset(iso, rtv.As<v8::Object>());
   return JNI_TRUE;
 }
@@ -818,31 +853,7 @@ JNIEXPORT jint JNICALL RTFN(nCompositorTid)(JNIEnv* e, jclass) { return compTid(
 JNIEXPORT void JNICALL RTFN(nPause)(JNIEnv* e, jclass, jboolean paused) { audioPause(paused); }
 
 // Tears the page down: V8 isolate, GL context (with every object the page made), audio.
-JNIEXPORT void JNICALL RTFN(nDestroy)(JNIEnv* e, jclass) {
-  if (!gRt) return;
-  auto iso = gRt->iso;
-  audioReset();
-  gRt->canvases.clear();
-  gRt->images.clear();
-  webglReset();
-  c2dReset();
-  if (gProfiler) { gProfiler->Dispose(); gProfiler = nullptr; }
-  {
-    v8::HandleScope hs(iso);
-    auto ctx = v8::Local<v8::Context>::New(iso, gRt->ctx);
-    gRt->rtObj.Reset();
-    ctx->Exit();
-  }
-  gRt->ctx.Reset();
-  iso->Exit();
-  iso->Dispose();
-  delete gRt->allocator;
-  gfxDestroy();
-  e->DeleteGlobalRef(gRt->host);
-  gMethods.clear();
-  delete gRt;
-  gRt = nullptr;
-}
+JNIEXPORT void JNICALL RTFN(nDestroy)(JNIEnv* e, jclass) { destroyRuntime(e); }
 
 // Debug channel: evaluates code and returns the result as a string (debuggable builds only).
 JNIEXPORT jstring JNICALL RTFN(nEval)(JNIEnv* e, jclass, jstring code) {

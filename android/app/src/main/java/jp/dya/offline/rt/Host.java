@@ -430,19 +430,22 @@ public final class Host {
     /** alert (0), confirm (1), prompt (2): blocks the JS thread like the WebView does. */
     static String dialog(int kind, String message, String def) {
         final NativeRuntime r = rt;
-        if (r == null) return null;
+        if (r == null || r.closing) return null;
         final String[] result = {null};
         final CountDownLatch done = new CountDownLatch(1);
+        r.dialogWait = done;
+        if (r.closing) { r.dialogWait = null; return null; }   // destroy() started meanwhile
         r.postUi(() -> {
-            if (r.activity.isFinishing() || r.activity.isDestroyed()) { done.countDown(); return; }
+            if (r.closing || r.activity.isFinishing() || r.activity.isDestroyed()) { done.countDown(); return; }
             AlertDialog.Builder b = new AlertDialog.Builder(r.activity).setMessage(message).setCancelable(false);
             final EditText input = kind == 2 ? new EditText(r.activity) : null;
             if (input != null) { input.setText(def != null ? def : ""); input.setSingleLine(false); b.setView(input); }
-            b.setPositiveButton("OK", (d, w) -> { result[0] = input != null ? input.getText().toString() : ""; done.countDown(); });
-            if (kind != 0) b.setNegativeButton("キャンセル", (d, w) -> done.countDown());
-            b.show();
+            b.setPositiveButton("OK", (d, w) -> { result[0] = input != null ? input.getText().toString() : ""; r.dialog = null; done.countDown(); });
+            if (kind != 0) b.setNegativeButton("キャンセル", (d, w) -> { r.dialog = null; done.countDown(); });
+            r.dialog = b.show();
         });
         try { done.await(); } catch (InterruptedException ignored) { }
-        return result[0];
+        r.dialogWait = null;
+        return r.closing ? null : result[0];
     }
 }

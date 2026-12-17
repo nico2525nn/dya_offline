@@ -118,6 +118,8 @@ public class MainActivity extends Activity {
     private NativeRuntime runtime;
     /** The WebView shows the manual while the native runtime is the engine. */
     private boolean manualInWebView = false;
+    /** The native runtime failed to start in this process (it stays on the WebView until restart). */
+    private static boolean nativeFailed = false;
     private ConnectivityManager.NetworkCallback netCallback;
     private LocalServerSocket debugServer;
 
@@ -188,7 +190,8 @@ public class MainActivity extends Activity {
     }
 
     private boolean nativeEngine() {
-        return "native".equals(getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_ENGINE, "native"))
+        return !nativeFailed
+                && "native".equals(getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_ENGINE, "native"))
                 && NativeRuntime.available();
     }
 
@@ -214,7 +217,10 @@ public class MainActivity extends Activity {
         // the hidden WebView would keep asking for frames (and timers) while the game runs natively
         webView.onPause();
         webView.pauseTimers();
-        final NativeRuntime rt = new NativeRuntime(this, SiteSync.siteDir(this).getPath(), this::onRuntimeNavigate);
+        final NativeRuntime rt = new NativeRuntime(this, SiteSync.siteDir(this).getPath(), new NativeRuntime.Shell() {
+            @Override public void onNavigate(String url) { onRuntimeNavigate(url); }
+            @Override public void onRuntimeFailed() { onNativeFailed(); }
+        });
         runtime = rt;
         root.addView(rt.view, 1, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -235,6 +241,15 @@ public class MainActivity extends Activity {
         runtime = null;
         rt.destroy();
         root.removeView(rt.view);
+    }
+
+    /** The native runtime could not start: the game opens in the WebView instead (for this process). */
+    private void onNativeFailed() {
+        if (!alive) return;
+        Log.w(TAG, "native runtime failed; using the WebView");
+        nativeFailed = true;
+        stopNative();
+        startGame();
     }
 
     /** Navigations from the native runtime, routed like the WebView's shouldOverrideUrlLoading. */
