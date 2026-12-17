@@ -25,7 +25,7 @@ for tool in "$BUILD_TOOLS/aapt2" "$BUILD_TOOLS/d8" "$BUILD_TOOLS/zipalign" "$BUI
   [ -x "$tool" ] || { echo "not found: $tool (install build-tools 36.0.0)" >&2; exit 1; }
 done
 [ -f "$PLATFORM" ] || { echo "android.jar not found: $PLATFORM (install platforms;android-36)" >&2; exit 1; }
-for cmd in javac keytool zip find; do
+for cmd in javac keytool zip find curl unzip tar sha256sum; do
   command -v "$cmd" >/dev/null || { echo "$cmd is required" >&2; exit 1; }
 done
 
@@ -60,10 +60,21 @@ fi
 
 echo "== native runtime"
 # libdyart (C++: V8 host, WebGL/Canvas2D over GLES, audio) for arm64-v8a and x86_64, with the
-# prebuilt V8 and the NDK's libc++. The WebView path does not need it; it is selected in settings.
+# prebuilt V8 and the NDK's libc++. The native runtime is the default engine; the WebView stays
+# as the fallback (settings, or when the runtime cannot start). Needs the NDK, CMake and Ninja.
 NDK="${ANDROID_NDK_ROOT:-$SDK/ndk/27.1.12297006}"
+[ -f "$NDK/build/cmake/android.toolchain.cmake" ] || {
+  echo "Android NDK not found at $NDK (install ndk;27.1.12297006 or set ANDROID_NDK_ROOT)" >&2; exit 1; }
+NDK_HOST="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/ 2>/dev/null | head -1)"
+[ -n "$NDK_HOST" ] || { echo "no LLVM toolchain in $NDK" >&2; exit 1; }
+NDK_HOST="${NDK_HOST%/}"
+STRIP="$NDK_HOST/bin/llvm-strip"
 CMAKE="${CMAKE:-$(ls -d "$SDK"/cmake/*/bin/cmake 2>/dev/null | sort -V | tail -1)}"
-[ -x "$CMAKE" ] || CMAKE="$(command -v cmake)"
+[ -x "$CMAKE" ] || CMAKE="$(command -v cmake || true)"
+[ -x "$CMAKE" ] || { echo "CMake not found (install cmake from the SDK manager or set CMAKE)" >&2; exit 1; }
+NINJA="${NINJA:-$(dirname "$CMAKE")/ninja}"
+[ -x "$NINJA" ] || NINJA="$(command -v ninja || true)"
+[ -x "$NINJA" ] || { echo "Ninja not found (it comes with the SDK's cmake; or set NINJA)" >&2; exit 1; }
 tools/fetch_v8.sh
 V8_DIR="$ROOT/build/third_party/v8"
 mkdir -p "$OUT/native/lib" "$OUT/native/assets/v8"
@@ -71,14 +82,14 @@ for ABI in arm64-v8a x86_64; do
   case "$ABI" in arm64-v8a) TRIPLE=aarch64-linux-android ;; x86_64) TRIPLE=x86_64-linux-android ;; esac
   BDIR="build/native/$ABI"
   "$CMAKE" -Wno-deprecated -S "$APP/cpp" -B "$BDIR" -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+    -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DCMAKE_MAKE_PROGRAM="$NINJA" \
     -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_shared \
     -DCMAKE_BUILD_TYPE=Release -DV8_DIR="$V8_DIR" >/dev/null
   "$CMAKE" --build "$BDIR" >/dev/null
   mkdir -p "$OUT/native/lib/$ABI" "$OUT/native/assets/v8/$ABI"
   cp "$BDIR/libdyart.so" "$V8_DIR/lib/$ABI/libv8android.so" \
-     "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$OUT/native/lib/$ABI/"
-  "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$OUT/native/lib/$ABI/libdyart.so"
+     "$NDK_HOST/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$OUT/native/lib/$ABI/"
+  "$STRIP" --strip-unneeded "$OUT/native/lib/$ABI/libdyart.so"
   cp "$V8_DIR/snapshot/$ABI/snapshot_blob.bin" "$OUT/native/assets/v8/$ABI/"
 done
 
