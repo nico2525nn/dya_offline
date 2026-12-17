@@ -386,7 +386,7 @@ static float measure(const std::string& text, float px, bool bold, float letter)
   if (it != gMeasure.end()) return it->second;
   JNIEnv* e = env();
   if (!gMeasureId) gMeasureId = e->GetStaticMethodID(hostClass(), "measureText", "(Ljava/lang/String;FZF)F");
-  jstring s = e->NewStringUTF(text.c_str());
+  jstring s = jstr(e, text);
   float w = e->CallStaticFloatMethod(hostClass(), gMeasureId, s, px, (jboolean)bold, letter);
   e->DeleteLocalRef(s);
   if (gMeasure.size() > 8192) gMeasure.clear();
@@ -403,7 +403,7 @@ static const TextEntry* textEntry(const std::string& text, float px, bool bold, 
   if (it != gText.end()) return &it->second;
   JNIEnv* e = env();
   if (!gRasterId) gRasterId = e->GetStaticMethodID(hostClass(), "rasterText", "(Ljava/lang/String;FZFFF[F)Landroid/graphics/Bitmap;");
-  jstring s = e->NewStringUTF(text.c_str());
+  jstring s = jstr(e, text);
   jfloatArray meta = e->NewFloatArray(2);
   jobject bmp = e->CallStaticObjectMethod(hostClass(), gRasterId, s, px, (jboolean)bold, letter, fx, fy, meta);
   e->DeleteLocalRef(s);

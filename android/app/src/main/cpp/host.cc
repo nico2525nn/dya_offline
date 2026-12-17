@@ -60,15 +60,25 @@ void setFn(v8::Isolate* iso, v8::Local<v8::Object> obj, const char* name, v8::Fu
   obj->Set(ctx, v8str(iso, name), v8::FunctionTemplate::New(iso, cb, data)->GetFunction(ctx).ToLocalChecked()).Check();
 }
 
-static jstring jstr(JNIEnv* e, const std::string& s) {
-  // JNI NewStringUTF wants modified UTF-8; go through Java's decoder for real UTF-8.
+// A Java string from UTF-8 (NewStringUTF wants modified UTF-8: it rejects 4-byte sequences such as
+// emoji and stops at NUL), decoded by Java's UTF-8 decoder.
+jstring jstr(JNIEnv* e, const std::string& s) {
+  static jclass sc = nullptr;
+  static jmethodID ctor = nullptr;
+  static jobject utf8 = nullptr;
+  if (!sc) {
+    jclass c = e->FindClass("java/lang/String");
+    sc = (jclass)e->NewGlobalRef(c);
+    e->DeleteLocalRef(c);
+    ctor = e->GetMethodID(sc, "<init>", "([BLjava/lang/String;)V");
+    jstring u = e->NewStringUTF("UTF-8");
+    utf8 = e->NewGlobalRef(u);
+    e->DeleteLocalRef(u);
+  }
   jbyteArray b = e->NewByteArray((jsize)s.size());
   e->SetByteArrayRegion(b, 0, (jsize)s.size(), (const jbyte*)s.data());
-  jclass sc = e->FindClass("java/lang/String");
-  jmethodID ctor = e->GetMethodID(sc, "<init>", "([BLjava/lang/String;)V");
-  jstring r = (jstring)e->NewObject(sc, ctor, b, e->NewStringUTF("UTF-8"));
+  jstring r = (jstring)e->NewObject(sc, ctor, b, utf8);
   e->DeleteLocalRef(b);
-  e->DeleteLocalRef(sc);
   return r;
 }
 static std::string fromJ(JNIEnv* e, jstring s) {

@@ -125,6 +125,7 @@ Canvas* canvasById(int id);
 Image* imageById(int id);
 JNIEnv* env();
 jclass hostClass();
+jstring jstr(JNIEnv* e, const std::string& s);   // UTF-8 -> Java string (not via modified UTF-8)
 std::string str(v8::Isolate* iso, v8::Local<v8::Value> v);
 double num(v8::Local<v8::Context> ctx, v8::Local<v8::Value> v, double def = 0);
 v8::Local<v8::String> v8str(v8::Isolate* iso, const char* s);
