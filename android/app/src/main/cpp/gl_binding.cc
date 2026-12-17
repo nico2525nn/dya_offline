@@ -74,6 +74,9 @@ static const GLenum kCaps[8] = {GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_STENCI
 // Each WebGL canvas has its own context state (bindings, capabilities, ...); gCurGL is the one
 // whose state is in GL now (all of them share the one GL context and its object names).
 static WebGL* gCurGL = nullptr;
+// one-entry cache of the canvas id -> context lookup in glOf (cleared when a context goes)
+static int gLastGLId = -1;
+static WebGL* gLastGL = nullptr;
 static v8::Global<v8::FunctionTemplate> gCtxTpl;
 static v8::Global<v8::ObjectTemplate> gObjTpl;   // WebGLBuffer, WebGLTexture, ... (1 internal field)
 
@@ -98,6 +101,8 @@ void webglRestoreState() { gGLOwner = GL_OWNER_NONE; }
 
 void webglReset() {
   gTexSpecs.clear();
+  gLastGLId = -1;
+  gLastGL = nullptr;
   gCurGL = nullptr;
   gGLOwner = GL_OWNER_NONE;
   gCtxTpl.Reset();
@@ -175,9 +180,13 @@ static WebGL* glOf(const FunctionCallbackInfo<Value>& a) {
     idv = self->GetInternalField(0).As<Value>();
     if (!idv->IsInt32()) return nullptr;
   }
-  Canvas* c = canvasById(idv.As<v8::Int32>()->Value());
+  int id = idv.As<v8::Int32>()->Value();
+  if (id == gLastGLId) return gLastGL;   // the same context as the last call (no canvas lookup)
+  Canvas* c = canvasById(id);
   if (!c || c->kind != CanvasKind::WebGL || !c->ctx) return nullptr;
-  return (WebGL*)c->ctx;
+  gLastGLId = id;
+  gLastGL = (WebGL*)c->ctx;
+  return gLastGL;
 }
 // The context for a WebGL call, with its GL state current; null (the call does nothing) when
 // there is none.
@@ -1125,6 +1134,8 @@ void webglDestroy(void* p) {
   WebGL* g = (WebGL*)p;
   if (!g) return;
   if (gCurGL == g) { gCurGL = nullptr; gGLOwner = GL_OWNER_NONE; }
+  gLastGLId = -1;
+  gLastGL = nullptr;
   delete g;
 }
 
