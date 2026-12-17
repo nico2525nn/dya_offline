@@ -248,8 +248,10 @@ public class MainActivity extends Activity {
         runtime = null;
         // the view first: its surface is detached while the JS thread still runs (no wait on a
         // thread that has already quit), then the page ends
+        long t0 = android.os.SystemClock.uptimeMillis();
         root.removeView(rt.view);
         rt.destroy();
+        if (debuggable) Log.d(TAG, "native engine stopped in " + (android.os.SystemClock.uptimeMillis() - t0) + " ms (UI thread)");
     }
 
     /** The native runtime could not start: the game opens in the WebView instead (for this process). */
