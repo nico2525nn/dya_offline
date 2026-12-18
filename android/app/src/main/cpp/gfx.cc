@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // EGL context, canvas framebuffers, and the textured-quad drawing shared by Canvas2D and the compositor.
+#include <android/hardware_buffer.h>
 #include <android/native_window.h>
+#include <poll.h>
+#include <unistd.h>
 
 #include <cmath>
 #include <cstring>
 
 #include "rt.h"
+#include <EGL/eglext.h>
 #include <GLES2/gl2ext.h>
 
 namespace rt {
@@ -74,15 +78,126 @@ void gfxDestroy() {
   gTexProg = gTexVao = gTexVbo = 0;
 }
 
+EGLDisplay gfxDisplay() { return gDisplay; }
+EGLContext gfxContext() { return gContext; }
+
 // ---------------------------------------------------------------- canvases
+
+// AHardwareBuffer-backed show buffers (SurfaceControl presentation)
+static bool gScBuffers = false;
+bool gfxScBuffers() { return gScBuffers; }
+void gfxSetScBuffers(bool on) { gScBuffers = on; }
+static PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC pGetNativeClientBuffer = nullptr;
+static PFNEGLCREATEIMAGEKHRPROC pCreateImage = nullptr;
+static PFNEGLDESTROYIMAGEKHRPROC pDestroyImage = nullptr;
+static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC pImageTargetTexture = nullptr;
+static PFNEGLCREATESYNCKHRPROC pCreateSync = nullptr;
+static PFNEGLDESTROYSYNCKHRPROC pDestroySync = nullptr;
+static PFNEGLWAITSYNCKHRPROC pWaitSync = nullptr;
+static bool imageFns() {
+  static int ok = -1;
+  if (ok < 0) {
+    pGetNativeClientBuffer = (PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC)eglGetProcAddress("eglGetNativeClientBufferANDROID");
+    pCreateImage = (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
+    pDestroyImage = (PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
+    pImageTargetTexture = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+    pCreateSync = (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
+    pDestroySync = (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
+    pWaitSync = (PFNEGLWAITSYNCKHRPROC)eglGetProcAddress("eglWaitSyncKHR");
+    ok = pGetNativeClientBuffer && pCreateImage && pDestroyImage && pImageTargetTexture ? 1 : 0;
+  }
+  return ok == 1;
+}
+
+// The GPU waits (before any later command of this context) for a SurfaceFlinger release fence;
+// takes the fd. A fence that has already signalled costs nothing.
+static void waitFenceFd(int fd) {
+  if (fd < 0) return;
+  pollfd p = {fd, POLLIN, 0};
+  if (poll(&p, 1, 0) == 1) { close(fd); return; }
+  imageFns();
+  if (pCreateSync && pWaitSync) {
+    // (on the GL thread when GL runs there: the wait goes into its context)
+    GLQ({
+      const EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fd, EGL_NONE};
+      EGLSyncKHR s = pCreateSync(gDisplay, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs);   // owns fd now
+      if (s != EGL_NO_SYNC_KHR) { pWaitSync(gDisplay, s, 0); pDestroySync(gDisplay, s); }
+      else { pollfd q = {fd, POLLIN, 0}; poll(&q, 1, 1000); close(fd); }
+    });
+    return;
+  }
+  poll(&p, 1, 1000);
+  close(fd);
+}
+
+void releaseDone(std::vector<CompDone>&& done) {
+  for (auto& d : done) {
+    if (d.fence) { glWaitSync(d.fence, 0, GL_TIMEOUT_IGNORED); glDeleteSync(d.fence); }
+    waitFenceFd(d.fenceFd);
+    d.fenceFd = -1;
+    for (auto& r : d.refs) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r); }
+  }
+}
+void releaseDoneWait() {
+  glq::flush();   // a transaction recorded for the GL thread may be what gives buffers back
+  auto d = compTakeDone(true);
+  if (d.empty() && scActive()) { scForceOldest(); d = compTakeDone(false); }
+  releaseDone(std::move(d));
+}
+
+// Whether an R8G8B8X8 hardware buffer drawn by GL reads back with alpha 1 (as an RGB8 texture does:
+// WebGL alpha:false). Some (emulated) buffers keep the alpha written: no SurfaceControl there.
+bool gfxRgbxOpaque() {
+  static int ok = -1;
+  if (ok >= 0) return ok == 1;
+  ok = 0;
+  if (!imageFns()) return false;
+  AHardwareBuffer_Desc d = {};
+  d.width = d.height = 4;
+  d.layers = 1;
+  d.format = AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
+  d.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT | (1ULL << 11);
+  AHardwareBuffer* ahb = nullptr;
+  if (AHardwareBuffer_allocate(&d, &ahb) != 0) return false;
+  const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+  EGLImageKHR img = pCreateImage(gDisplay, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, pGetNativeClientBuffer(ahb), attrs);
+  if (img != EGL_NO_IMAGE_KHR) {
+    webglRestoreState();
+    GLuint tex = 0, fbo = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    GLQ(pImageTargetTexture(GL_TEXTURE_2D, (GLeglImageOES)img));
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0.2f, 0.4f, 0.6f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    uint8_t px[4] = {0, 0, 0, 0};
+    glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    ok = px[3] == 255 ? 1 : 0;
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &tex);
+    glq::finish(false);
+    pDestroyImage(gDisplay, img);
+    LOGI("RGBX hardware buffers read back alpha %d: %s", px[3], ok ? "opaque" : "not opaque (no SurfaceControl)");
+  }
+  AHardwareBuffer_release(ahb);
+  return ok == 1;
+}
 
 static void freeShow(ShowBuf& b) {
   // the compositor may still read the texture: GL keeps it alive until it is no longer in use
+  // (and SurfaceFlinger holds its own reference to a hardware buffer it shows)
   if (b.fbo) glDeleteFramebuffers(1, &b.fbo);
   if (b.tex) glDeleteTextures(1, &b.tex);
   if (b.ds) glDeleteRenderbuffers(1, &b.ds);
+  if (b.img) pDestroyImage(gDisplay, (EGLImageKHR)b.img);
+  if (b.ahb) AHardwareBuffer_release((AHardwareBuffer*)b.ahb);
   b = ShowBuf();
 }
+static unsigned gSerial = 0;
 
 // A colour texture with a framebuffer (and depth/stencil for WebGL drawing buffers), cleared.
 static void allocShow(Canvas* c, ShowBuf& b, bool depthStencil) {
@@ -91,7 +206,31 @@ static void allocShow(Canvas* c, ShowBuf& b, bool depthStencil) {
   glActiveTexture(GL_TEXTURE0);
   glGenTextures(1, &b.tex);
   glBindTexture(GL_TEXTURE_2D, b.tex);
-  glTexImage2D(GL_TEXTURE_2D, 0, rgb ? GL_RGB8 : GL_RGBA8, w, h, 0, rgb ? GL_RGB : GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  b.serial = ++gSerial;
+  if (gScBuffers && imageFns()) {
+    AHardwareBuffer_Desc d = {};
+    d.width = w;
+    d.height = h;
+    d.layers = 1;
+    d.format = rgb ? AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+    d.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT | (1ULL << 11) /* COMPOSER_OVERLAY */ | (uint64_t)(uint32_t)gDiag.scUsage;
+    AHardwareBuffer* ahb = nullptr;
+    int ar = AHardwareBuffer_allocate(&d, &ahb);
+    if (ar != 0 && gDiag.scUsage) { d.usage &= ~(uint64_t)(uint32_t)gDiag.scUsage; ar = AHardwareBuffer_allocate(&d, &ahb); }
+    if (ar == 0) {
+      const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+      EGLImageKHR img = pCreateImage(gDisplay, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, pGetNativeClientBuffer(ahb), attrs);
+      if (img != EGL_NO_IMAGE_KHR) {
+        GLQ(pImageTargetTexture(GL_TEXTURE_2D, (GLeglImageOES)img));
+        b.ahb = ahb;
+        b.img = img;
+      } else {
+        LOGE("eglCreateImageKHR 0x%x", eglGetError());
+        AHardwareBuffer_release(ahb);
+      }
+    } else LOGE("AHardwareBuffer_allocate %dx%d failed", w, h);
+  }
+  if (!b.ahb) glTexImage2D(GL_TEXTURE_2D, 0, rgb ? GL_RGB8 : GL_RGBA8, w, h, 0, rgb ? GL_RGB : GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -136,6 +275,16 @@ void canvasFree(Canvas* c) {
   c->needClear = false;
 }
 
+// 2D: the presentation copies go (made again, of the kind gfxScBuffers() asks for, when shown).
+void canvasFreeShow(Canvas* c) {
+  if (c->kind != CanvasKind::C2D) return;
+  c2dFlush();
+  webglRestoreState();
+  for (auto& b : c->show) freeShow(b);
+  c->shown = -1;
+  c->presentDirty = true;
+}
+
 // Clears a WebGL drawing buffer that was presented (preserveDrawingBuffer: false) before it is read.
 void canvasEnsureCleared(Canvas* c) {
   if (!c->needClear) return;
@@ -153,17 +302,21 @@ void canvasEnsureCleared(Canvas* c) {
   webglRestoreState();
 }
 
-void canvasRelease(Canvas* c, int buf) {
-  if (buf >= 0 && buf < 3 && c->show[buf].refs > 0) c->show[buf].refs--;
+void canvasRelease(Canvas* c, const CompRef& r) {
+  if (r.buf < 0 || r.buf >= kShowBufs) return;
+  ShowBuf& b = c->show[r.buf];
+  if (b.serial == r.serial && b.refs > 0) b.refs--;
 }
 
 // A presentation buffer nobody uses (not the back buffer, not in a frame); -1 if none.
 static int freeShowIndex(Canvas* c, int avoid1, int avoid2) {
-  for (int i = 0; i < 3; i++) {
+  // SurfaceFlinger keeps the buffer on screen and often the one before it: one more buffer then
+  int n = gScBuffers ? kShowBufs : 3;
+  for (int i = 0; i < n; i++) {
     if (i == avoid1 || i == avoid2) continue;
     if (c->show[i].tex && c->show[i].refs == 0) return i;
   }
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < n; i++) {
     if (i == avoid1 || i == avoid2) continue;
     if (!c->show[i].tex) return i;   // allocate another one
   }
@@ -177,10 +330,7 @@ GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
       // the back buffer is shown; a free one becomes the new back buffer, cleared
       int next = freeShowIndex(c, c->back, -1);
       while (next < 0) {
-        for (auto& d : compTakeDone(true)) {
-          if (d.fence) { glWaitSync(d.fence, 0, GL_TIMEOUT_IGNORED); glDeleteSync(d.fence); }
-          for (auto& r : d.refs) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r.buf); }
-        }
+        releaseDoneWait();
         next = freeShowIndex(c, c->back, -1);
       }
       c->shown = c->back;
@@ -201,10 +351,7 @@ GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
       int next = freeShowIndex(c, c->shown, -1);
       if (next < 0) next = freeShowIndex(c, -1, -1);
       while (next < 0) {
-        for (auto& d : compTakeDone(true)) {
-          if (d.fence) { glWaitSync(d.fence, 0, GL_TIMEOUT_IGNORED); glDeleteSync(d.fence); }
-          for (auto& r : d.refs) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r.buf); }
-        }
+        releaseDoneWait();
         next = freeShowIndex(c, c->shown, -1);
         if (next < 0) next = freeShowIndex(c, -1, -1);
       }
@@ -222,7 +369,7 @@ GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
   }
   if (c->shown < 0) return 0;
   c->show[c->shown].refs++;
-  refs->push_back({c->id, c->shown});
+  refs->push_back({c->id, c->shown, c->show[c->shown].serial});
   return c->show[c->shown].tex;
 }
 
@@ -270,10 +417,10 @@ void canvasAllocate(Canvas* c) {
     // 4x multisampling for path edges, close to Skia's anti-aliasing; stencil for path fills.
     glGenRenderbuffers(1, &c->msStencil);
     glBindRenderbuffer(GL_RENDERBUFFER, c->msStencil);
-    pRenderbufferStorageMultisample(GL_RENDERBUFFER, samples(), GL_DEPTH24_STENCIL8, w, h);
+    { int ns = samples(); GLQ(pRenderbufferStorageMultisample(GL_RENDERBUFFER, ns, GL_DEPTH24_STENCIL8, w, h)); }
     glGenFramebuffers(1, &c->msFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, c->msFbo);
-    pFramebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->tex, 0, samples());
+    { int ns = samples(); GLuint t = c->tex; GLQ(pFramebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0, ns)); }
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, c->msStencil);
     st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (st != GL_FRAMEBUFFER_COMPLETE) LOGE("canvas %d msrtt fbo incomplete 0x%x", c->id, st);

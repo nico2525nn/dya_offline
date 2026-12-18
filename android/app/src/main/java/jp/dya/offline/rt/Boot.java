@@ -38,6 +38,9 @@ public final class Boot {
         return l.getLanguage().equals(tag) ? tag : tag + "," + l.getLanguage() + ";q=0.9";
     }
 
+    /** Debuggable builds: measurement switches given at start (am start --es dyart_diag '{...}'). */
+    public static String diag;
+
     /** The boot JSON for the prelude. widthPx/heightPx: the view size in device pixels. */
     public static String build(Context ctx, int widthPx, int heightPx, boolean online, boolean debug) {
         return build(ctx, widthPx, heightPx, online, debug, null);
@@ -59,6 +62,9 @@ public final class Boot {
             o.put("online", online);
             o.put("debug", debug);
             if (url != null) o.put("url", url);
+            if (debug && diag != null) {
+                try { o.put("diag", new JSONObject(diag)); } catch (JSONException ignored) { }
+            }
             o.put("cpus", Runtime.getRuntime().availableProcessors());
             o.put("platform", Build.SUPPORTED_ABIS.length > 0 && Build.SUPPORTED_ABIS[0].startsWith("x86") ? "Linux x86_64" : "Linux armv8l");
             o.put("cookies", loadCookies().toString());

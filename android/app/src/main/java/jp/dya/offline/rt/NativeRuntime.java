@@ -199,7 +199,7 @@ public final class NativeRuntime {
             long t0 = System.nanoTime();
             touches.deliverAll(touchSink);
             int r = nFrame(frameTimeNanos / 1e6);
-            reportWork(System.nanoTime() - t0);
+            if ((r & 4) == 0) reportWork(System.nanoTime() - t0);   // 4: native ADPF switch (debuggable builds)
             if ((r & 1) != 0) requestFrame();
         }
     };

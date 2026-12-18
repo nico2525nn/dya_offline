@@ -193,6 +193,8 @@ public class MainActivity extends Activity {
      */
     private void applyEngineExtra(Intent intent) {
         if (!debuggable) return;
+        String d = intent != null ? intent.getStringExtra("dyart_diag") : null;
+        if (d != null) jp.dya.offline.rt.Boot.diag = d;
         String e = intent != null ? intent.getStringExtra("engine") : null;
         if ("native".equals(e) || "webview".equals(e)) {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_ENGINE, e).apply();

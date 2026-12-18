@@ -213,6 +213,7 @@ void compStop() {
 void compSetWindow(ANativeWindow* win) {
   if (gInline) {
     eglMakeCurrent(gDpy, gPbA, gPbA, gCtx);
+    glq::finish(false);   // (GL thread) the old window is no longer current there
     if (gWin != EGL_NO_SURFACE) { eglDestroySurface(gDpy, gWin); gWin = EGL_NO_SURFACE; }
     if (win) {
       gWin = eglCreateWindowSurface(gDpy, gCfg, win, nullptr);
@@ -286,6 +287,22 @@ std::vector<CompDone> compTakeDone(bool wait) {
   std::vector<CompDone> out(std::make_move_iterator(gDone.begin()), std::make_move_iterator(gDone.end()));
   gDone.clear();
   return out;
+}
+
+void compPushDone(CompDone&& d) {
+  std::lock_guard<std::mutex> lk(gMu);
+  gDone.push_back(std::move(d));
+  gDoneCv.notify_all();
+}
+
+// An empty frame: the page background only (the canvases are SurfaceControl layers above it).
+void compClearWindow() {
+  if (!compHasWindow()) return;
+  if (gInline) { compDrawInline(CompFrame()); return; }
+  CompFrame f;
+  f.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+  glFlush();
+  compSubmit(std::move(f));
 }
 
 CompStats compStats(bool reset) {

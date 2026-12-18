@@ -5,6 +5,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <android/log.h>
+#include "glq.h"
 #include <android/native_window.h>
 #include <jni.h>
 #include <v8.h>
@@ -65,7 +66,11 @@ struct Image {
 // ---- canvases: every <canvas> has a GL framebuffer once it has a context
 enum class CanvasKind { None, C2D, WebGL };
 // A colour buffer the compositor can show. refs: frames handed to the compositor that use it.
-struct ShowBuf { GLuint tex = 0, fbo = 0, ds = 0; int refs = 0; };
+// With SurfaceControl presentation (gDiag.sc) the colour buffer is an AHardwareBuffer (ahb, img:
+// EGLImage) that SurfaceFlinger shows directly. serial: unique per allocation (late releases of a
+// freed buffer are ignored).
+struct ShowBuf { GLuint tex = 0, fbo = 0, ds = 0; int refs = 0; unsigned serial = 0; void* ahb = nullptr; void* img = nullptr; };
+constexpr int kShowBufs = 4;
 struct Canvas {
   int id = 0;
   int w = 300, h = 150;
@@ -83,7 +88,7 @@ struct Canvas {
   // Presentation. WebGL: drawing buffers (tex/fbo/depthStencil above are show[back]); the
   // presented one is handed to the compositor and a free one becomes the new, cleared, back
   // buffer (preserveDrawingBuffer: false). 2D: copies of tex taken when the canvas changed.
-  ShowBuf show[3];
+  ShowBuf show[kShowBufs];
   int back = 0, shown = -1;
   bool presentDirty = true;   // drawn since the last presentation
   bool needClear = false;     // WebGL: the drawing buffer is to be cleared before its next use (done lazily)
@@ -106,6 +111,7 @@ void gfxDestroy();                          // drops the context (and every GL o
 void canvasAllocate(Canvas* c);             // (re)create GL storage for the current size and kind
 void canvasResolve(Canvas* c);              // MSAA -> tex for 2D canvases
 void canvasFree(Canvas* c);
+void canvasFreeShow(Canvas* c);              // 2D: drops the presentation copies
 GLuint imagePremulTexture(Image* img);
 // Draw a texture into the bound framebuffer: dst rect in framebuffer pixels (y down), src in texels.
 struct Quad { float x0, y0, x1, y1; };
@@ -116,9 +122,10 @@ GLuint compileProgram(const char* vs, const char* fs);
 
 // compositor.cc
 struct CompLayer { GLuint tex; float x, y, w, h; bool opaque; };   // rect in window pixels
-struct CompRef { int canvas, buf; };
+struct CompRef { int canvas, buf; unsigned serial; };
 struct CompFrame { std::vector<CompLayer> layers; std::vector<CompRef> refs; GLsync fence = nullptr; };
-struct CompDone { std::vector<CompRef> refs; GLsync fence; };
+// fence: GL fence of the compositor thread; fenceFd: release fence from SurfaceFlinger (-1: none)
+struct CompDone { std::vector<CompRef> refs; GLsync fence = nullptr; int fenceFd = -1; };
 struct CompStats { double frames = 0, ms = 0; };
 bool compStart(EGLDisplay dpy, EGLConfig cfg, EGLContext share, EGLSurface sharePbuffer, bool inlineMode);
 bool compInline();
@@ -129,11 +136,32 @@ bool compHasWindow();
 void compWindowSize(int* w, int* h);
 void compSubmit(CompFrame&& f);
 std::vector<CompDone> compTakeDone(bool wait);
+void compPushDone(CompDone&& d);   // any thread (SurfaceControl completion callbacks)
+void compClearWindow();            // the window shows only the page background (layers are SurfaceControls)
 CompStats compStats(bool reset);
 int compTid();
 // gfx.cc (presentation)
 GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs);   // texture to show (0 if none)
-void canvasRelease(Canvas* c, int buf);
+void canvasRelease(Canvas* c, const CompRef& r);
+void releaseDone(std::vector<CompDone>&& done);   // GPU waits for the fences, then the buffers are free
+void releaseDoneWait();                            // blocks until the compositor or SurfaceFlinger frees a buffer
+bool gfxScBuffers();                               // show buffers are AHardwareBuffers now
+void gfxSetScBuffers(bool on);                     // takes effect for buffers allocated afterwards
+EGLDisplay gfxDisplay();
+EGLContext gfxContext();
+bool gfxRgbxOpaque();
+
+// sc.cc: presentation through SurfaceControl (API 29+): each layer is a child surface with the
+// canvas' buffer; SurfaceFlinger / the display composes them (no composite pass, no swap).
+struct ScLayer { CompRef ref; void* ahb; int bw, bh; float x, y, w, h; bool opaque; };
+bool scSupported();
+bool scActive();                     // a SurfaceControl tree exists for the window
+bool scSetWindow(ANativeWindow* win);   // creates (or with nullptr tears down) the tree
+// Shows the layers (refs are taken over); returns refs that can be released now (already shown).
+std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers);
+struct ScStats { double txns = 0, buffers = 0, ms = 0, releaseWaits = 0, fenceWaits = 0; };
+ScStats scStats(bool reset);
+void scForceOldest();               // a completion that does not come: its buffers are taken back
 void canvasEnsureCleared(Canvas* c);
 
 // gl_binding.cc
@@ -188,8 +216,30 @@ struct Diag {
   // 3 no frame on the vsync right after a frame that drew, when two vsyncs fit in the page's own
   //   frame step (displays at about 118 Hz or more); otherwise every vsync
   int pacing = 0;
+  // Presentation: 0 the runtime composes the canvases into the window and swaps; 1 SurfaceControl
+  // layers (API 29+; the display scales and blends, no composite pass); falls back to 0 if unsupported
+  int sc = 0;
+  int scUsage = 0;   // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
+  // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
+  // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's); adpf: 0 the
+  // Java session (every vsync against one vsync), 1 native session, frames that draw against one
+  // vsync, 2 the same against the page's frame step, 3 no session
+  int jsNice = 99;
+  int affinity = 0;
+  int adpf = 0;
+  // GL on its own thread: the JS thread records GL calls into a command buffer (glq.cc)
+  bool glThread = false;
 };
+constexpr int kNiceKeep = 99;
 extern Diag gDiag;
+// threads.cc
+void thrSet(int slot, int tid);   // 0: JS thread, 1: GL thread, 2: compositor (0 tid: gone)
+void thrApply();
+std::vector<int> thrTids();
+std::string thrDescribe();
+void adpfFrame(bool drew, double workMs, double vsyncMs);
+void adpfClose();
+double adpfReports();
 struct DiagStats { double frames = 0, jsMs = 0, drawFinishMs = 0, compMs = 0, compFinishMs = 0, swapMs = 0, gpuDrawMs = 0, gpuCompMs = 0, gpuFrames = 0, invalidated = 0, unsafe = 0; };
 void diagQueryBegin(int stage);   // 0: the frame's WebGL and 2D drawing, 1: composition
 void diagQueryEnd();

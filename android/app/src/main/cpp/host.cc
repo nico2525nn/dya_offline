@@ -272,6 +272,24 @@ static void applyFrameRate() {
   int r = fn(gWindow, gDiag.pacing == 2 ? 60.f : 0.f, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
   if (gDebugLog) LOGI("frame rate request %s: %d", gDiag.pacing == 2 ? "60" : "none", r);
 }
+// gDiag.sc: show buffers become hardware buffers (or plain textures again) and the window gets
+// (or loses) its SurfaceControl layers. WebGL drawing buffers start again cleared (the page draws
+// every frame); 2D canvases keep their contents (only their presentation copies change).
+static void applySc() {
+  bool want = gDiag.sc == 1 && scSupported() && gfxRgbxOpaque();
+  scSetWindow(nullptr);
+  releaseDone(compTakeDone(false));
+  if (want != gfxScBuffers()) {
+    gfxSetScBuffers(want);
+    for (auto& kv : gRt->canvases) {
+      Canvas* c = kv.second.get();
+      if (c->kind == CanvasKind::WebGL) { canvasAllocate(c); webglBeginCanvasUse(c); }
+      else if (c->kind == CanvasKind::C2D) canvasFreeShow(c);
+    }
+  }
+  if (want && gWindow && compHasWindow() && scSetWindow(gWindow)) compClearWindow();
+  gRt->dirty = true;
+}
 static double lagPct(double p) {
   double n = 0; for (double v : gLagHist) n += v;
   if (n <= 0) return 0;
@@ -343,6 +361,27 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
       int p = (int)num(ctx, pv);
       if (p != gDiag.pacing) { gDiag.pacing = p; applyFrameRate(); }
     }
+    {
+      int n0 = gDiag.jsNice, a0 = gDiag.affinity;
+      if (o->Get(ctx, v8str(iso, "jsNice")).ToLocal(&pv) && pv->IsNumber()) gDiag.jsNice = (int)num(ctx, pv);
+      if (o->Get(ctx, v8str(iso, "affinity")).ToLocal(&pv) && pv->IsNumber()) gDiag.affinity = (int)num(ctx, pv);
+      if (o->Get(ctx, v8str(iso, "adpf")).ToLocal(&pv) && pv->IsNumber()) gDiag.adpf = (int)num(ctx, pv);
+      if (n0 != gDiag.jsNice || a0 != gDiag.affinity) thrApply();
+    }
+    if (o->Get(ctx, v8str(iso, "glThread")).ToLocal(&pv) && !pv->IsUndefined()) {
+      bool on = pv->BooleanValue(iso);
+      if (on != gDiag.glThread) {
+        gDiag.glThread = on;
+        c2dFlush();
+        if (on) glq::start(gfxDisplay(), gfxContext()); else glq::stop();
+        gRt->dirty = true;
+      }
+    }
+    if (o->Get(ctx, v8str(iso, "scUsage")).ToLocal(&pv) && pv->IsNumber()) gDiag.scUsage = (int)num(ctx, pv);
+    if (o->Get(ctx, v8str(iso, "sc")).ToLocal(&pv) && pv->IsNumber()) {
+      int v = (int)num(ctx, pv);
+      if (v != gDiag.sc) { gDiag.sc = v; applySc(); }
+    }
     if (msaa0 != gDiag.noMsaa) {   // 2D canvases get their buffers again (contents are lost: the page redraws)
       for (auto& kv : gRt->canvases) if (kv.second->kind == CanvasKind::C2D) { canvasAllocate(kv.second.get()); c2dResetGLState(); }
       gRt->dirty = true;
@@ -358,6 +397,14 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
   r->Set(ctx, v8str(iso, "ring"), v8::Boolean::New(iso, gDiag.ring)).Check();
   r->Set(ctx, v8str(iso, "pacing"), v8::Integer::New(iso, gDiag.pacing)).Check();
   r->Set(ctx, v8str(iso, "vsyncMs"), v8::Number::New(iso, gVsyncMs)).Check();
+  r->Set(ctx, v8str(iso, "sc"), v8::Integer::New(iso, gDiag.sc)).Check();
+  r->Set(ctx, v8str(iso, "jsNice"), v8::Integer::New(iso, gDiag.jsNice)).Check();
+  r->Set(ctx, v8str(iso, "affinity"), v8::Integer::New(iso, gDiag.affinity)).Check();
+  r->Set(ctx, v8str(iso, "adpf"), v8::Integer::New(iso, gDiag.adpf)).Check();
+  r->Set(ctx, v8str(iso, "glThread"), v8::Boolean::New(iso, gDiag.glThread)).Check();
+  r->Set(ctx, v8str(iso, "threads"), v8str(iso, thrDescribe().c_str())).Check();
+  r->Set(ctx, v8str(iso, "scSupported"), v8::Boolean::New(iso, scSupported())).Check();
+  r->Set(ctx, v8str(iso, "scActive"), v8::Boolean::New(iso, scActive())).Check();
   a.GetReturnValue().Set(r);
 }
 
@@ -405,6 +452,13 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
                                           {"compFinishMs", s.compFinishMs}, {"swapMs", s.swapMs}, {"gpuDrawMs", s.gpuDrawMs},
                                           {"gpuCompMs", s.gpuCompMs}, {"gpuFrames", s.gpuFrames}, {"invalidated", s.invalidated}, {"unsafe", s.unsafe}};
     for (auto& kv : f) dg->Set(ctx, v8str(iso, kv.first), v8::Number::New(iso, kv.second)).Check();
+    ScStats ss = scStats(a.Length() > 0 && a[0]->BooleanValue(iso));
+    glq::Stats qs = glq::stats(a.Length() > 0 && a[0]->BooleanValue(iso));
+    std::pair<const char*, double> q[] = {{"glCmds", qs.cmds}, {"glSyncs", qs.syncs}, {"glChunks", qs.chunks}, {"glBytes", qs.bytes},
+                                          {"glExecMs", qs.execMs}, {"glWaitMs", qs.waitMs}, {"glFrameWaits", qs.frameWaits}};
+    for (auto& kv : q) dg->Set(ctx, v8str(iso, kv.first), v8::Number::New(iso, kv.second)).Check();
+    std::pair<const char*, double> g[] = {{"scTxns", ss.txns}, {"scBuffers", ss.buffers}, {"scMs", ss.ms}, {"scForced", ss.releaseWaits}, {"adpfReports", adpfReports()}};
+    for (auto& kv : g) dg->Set(ctx, v8str(iso, kv.first), v8::Number::New(iso, kv.second)).Check();
     o->Set(ctx, v8str(iso, "diag"), dg).Check();
   }
   bool reset = a.Length() > 0 && a[0]->BooleanValue(iso);
@@ -731,13 +785,35 @@ static void composite() {
   compWindowSize(&sw, &sh);
   double t0 = monoMs();
   // buffers the compositor has finished with can be drawn into again (after its GPU reads)
-  for (auto& d : compTakeDone(false)) {
-    if (d.fence) { glWaitSync(d.fence, 0, GL_TIMEOUT_IGNORED); glDeleteSync(d.fence); }
-    for (auto& r : d.refs) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r.buf); }
-  }
+  releaseDone(compTakeDone(false));
   c2dFlush();
   CompFrame f;
   float d = gRt->density;
+  if (scActive()) {
+    // SurfaceControl: each layer's buffer goes to the display as it is (no composite pass, no swap)
+    if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
+    diagQueryBegin(1);
+    std::vector<ScLayer> sl;
+    for (auto& l : gRt->layers) {
+      Canvas* c = canvasById(l.canvas);
+      if (!c || c->kind == CanvasKind::None || l.w <= 0 || l.h <= 0) continue;
+      if (!canvasPresent(c, &f.refs)) continue;
+      CompRef r = f.refs.back();
+      void* ahb = c->show[r.buf].ahb;
+      if (!ahb) { canvasRelease(c, r); f.refs.pop_back(); continue; }
+      sl.push_back({r, ahb, c->w > 0 ? c->w : 1, c->h > 0 ? c->h : 1, l.x * d, l.y * d, l.w * d, l.h * d,
+                    c->kind == CanvasKind::WebGL && c->opaque});
+      c->changed = false;
+    }
+    webglRestoreState();
+    diagQueryEnd();
+    for (auto& r : scPresent(sl)) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r); }
+    gStats.composites++;
+    gStats.compositeMs += monoMs() - t0;
+    gRt->dirty = false;
+    gRt->layersChanged = false;
+    return;
+  }
   if (compInline()) {
     if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
     // same context: the canvases' own textures are drawn as they are, in order
@@ -753,7 +829,7 @@ static void composite() {
     }
     webglRestoreState();
     compDrawInline(f);
-    for (auto& r : f.refs) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r.buf); }
+    for (auto& r : f.refs) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r); }
     gStats.composites++;
     gStats.compositeMs += monoMs() - t0;
     gRt->dirty = false;
@@ -782,6 +858,7 @@ static void composite() {
 static void afterTask() {
   gRt->iso->PerformMicrotaskCheckpoint();
   while (v8::platform::PumpMessageLoop(gPlatform.get(), gRt->iso)) {}
+  glq::flush();   // GL thread: what the task recorded starts now
 }
 
 // ---------------------------------------------------------------- JNI
@@ -794,6 +871,9 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) { gVm = vm; return JNI_VERSION_1_6;
 
 // Frees everything nCreate made (also after it failed half way).
 static void destroyRuntime(JNIEnv* e) {
+  if (gDiag.glThread) { c2dFlush(); glq::stop(); gDiag.glThread = false; }
+  scSetWindow(nullptr);
+  adpfClose();
   if (gWindow) { ANativeWindow_release(gWindow); gWindow = nullptr; }
   gLastVsync = gVsyncMs = gLastRun = 0;
   if (!gRt) { gfxDestroy(); return; }
@@ -865,7 +945,16 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
         v8::V8::SetFlagsFromString(f);
       }
     }
-    gPlatform = v8::platform::NewDefaultPlatform();
+    // debuggable builds, boot "diag" (am start --es dyart_diag '{...}'): v8workers, the size of
+    // V8's worker pool (0: V8's default, cores - 1). (V8 names its workers "V8 DefaultWorker".)
+    int workers = 0;
+    {
+      std::string bj = fromJ(e, boot);
+      size_t k = bj.find("\"v8workers\":");
+      if (bj.find("\"debug\":true") != std::string::npos && k != std::string::npos) workers = atoi(bj.c_str() + k + 12);
+    }
+    gPlatform = v8::platform::NewDefaultPlatform(workers);
+    if (workers) LOGI("V8 workers: %d", workers);
     v8::V8::InitializePlatform(gPlatform.get());
     v8::V8::Initialize();
   }
@@ -942,6 +1031,10 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
     return JNI_FALSE;
   }
   gRt->rtObj.Reset(iso, rtv.As<v8::Object>());
+  thrSet(0, gettid());
+  // debuggable builds: switches given at start (boot "diag")
+  if (gDebugLog && bootJson.find("\"diag\":{") != std::string::npos)
+    runScript("{const d=JSON.parse(__boot).diag; __host.log(JSON.stringify(__host.diag(d)));}", "dya-runtime/boot-diag.js");
   // The page cannot reach the host interface: the prelude keeps its own references. (Debuggable
   // builds keep them on the global for the debug channel's measurements.)
   if (!gDebugLog) {
@@ -962,10 +1055,13 @@ JNIEXPORT void JNICALL RTFN(nStart)(JNIEnv* e, jclass) {
 JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
   if (!gRt) return;
   ANativeWindow* win = surface ? ANativeWindow_fromSurface(e, surface) : nullptr;
+  if (scActive()) { scSetWindow(nullptr); releaseDone(compTakeDone(false)); }
+  glq::finish(false);   // the GL thread is done with the old window
   compSetWindow(win);
   if (gWindow) ANativeWindow_release(gWindow);
-  gWindow = win;   // kept for the frame rate request
+  gWindow = win;   // kept for the frame rate request and SurfaceControl
   applyFrameRate();
+  if (win && gfxScBuffers() && compHasWindow() && scSetWindow(win)) compClearWindow();
   gRt->dirty = true;
   if (win) {
     v8::HandleScope hs(gRt->iso);
@@ -985,10 +1081,12 @@ JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
   bool skip = gDiag.pacing == 1 && gVsyncMs > 0 && gVsyncMs < 10 && gLastRun > 0 && ts - gLastRun < gVsyncMs * 1.5;
   if (gDiag.pacing == 3 && gLastDrew && gVsyncMs > 0 && gVsyncMs < 8.5 && ts - gLastRun < gVsyncMs * 1.5) skip = true;
   if (skip) {
+    double ts0 = monoMs();
     gStats.paced++;   // this vsync gets no animation frame; anything already changed is still shown
     gCompositeRequested = false;
     if (gRt->dirty) { v8::HandleScope hs(gRt->iso); composite(); }
-    return 1;
+    adpfFrame(false, monoMs() - ts0, gVsyncMs);
+    return 1 | (gDiag.adpf != 0 ? 4 : 0);
   }
   gLastRun = ts;
   gLastDrew = false;
@@ -1018,6 +1116,7 @@ JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
   } else diagQueryEnd();
   double w2 = monoMs();
   if (gRt->dirty) composite();   // the only place frames are composited (once per vsync)
+  glq::frameEnd();
   double c3 = cpuMs();
   if (drew) { gDiagStats.frames++; gDiagStats.jsMs += w1 - t0; gDiagStats.compMs += monoMs() - w2; }
   else gStats.empty++;
@@ -1033,7 +1132,9 @@ JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
   gStats.cpuFrame += c3 - c0;
   gStats.frames++;
   gStats.frameMs += monoMs() - t0;
-  return (!r.IsEmpty() && r->BooleanValue(gRt->iso) ? 1 : 0) | (drew ? 2 : 0);
+  adpfFrame(drew, wall, gVsyncMs);
+  // 4: the native side reports the work to ADPF (or nothing is reported): Java does not
+  return (!r.IsEmpty() && r->BooleanValue(gRt->iso) ? 1 : 0) | (drew ? 2 : 0) | (gDiag.adpf != 0 ? 4 : 0);
 }
 
 // Timers: returns the delay to the next timer in ms (or -1).
