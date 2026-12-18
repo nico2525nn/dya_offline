@@ -215,7 +215,7 @@ struct Diag {
   // display at 100 Hz or more; 2 the window asks for 60 Hz (ANativeWindow_setFrameRate, API 30+);
   // 3 no frame on the vsync right after a frame that drew, when two vsyncs fit in the page's own
   //   frame step (displays at about 118 Hz or more); otherwise every vsync
-  int pacing = 0;
+  int pacing = 3;   // default since 0.3.1
   // Presentation: 0 the runtime composes the canvases into the window and swaps; 1 SurfaceControl
   // layers (API 29+; the display scales and blends, no composite pass); falls back to 0 if unsupported
   int sc = 0;
@@ -225,7 +225,7 @@ struct Diag {
   // Java session (every vsync against one vsync), 1 native session, frames that draw against one
   // vsync, 2 the same against the page's frame step, 3 no session
   int jsNice = 99;
-  int affinity = 0;
+  int affinity = 1;   // default since 0.3.1 (nothing is pinned where fast cores cannot be told)
   int adpf = 0;
   // GL on its own thread: the JS thread records GL calls into a command buffer (glq.cc)
   bool glThread = false;
@@ -235,6 +235,7 @@ extern Diag gDiag;
 // threads.cc
 void thrSet(int slot, int tid);   // 0: JS thread, 1: GL thread, 2: compositor (0 tid: gone)
 void thrApply();
+void thrRefresh();                // pins again what the system unpinned (affinity)
 std::vector<int> thrTids();
 std::string thrDescribe();
 void adpfFrame(bool drew, double workMs, double vsyncMs);

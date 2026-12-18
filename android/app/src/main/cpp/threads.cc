@@ -21,28 +21,49 @@ static int gNiceApplied = kNiceKeep;
 static int gAffApplied = 0;
 static std::vector<int> gNiceBefore;
 
-static cpu_set_t bigCores(int* n) {
-  // the fastest cluster(s): every core whose top clock is above the slowest core's top clock
-  cpu_set_t s;
-  CPU_ZERO(&s);
-  int cnt = 0;
-  long mx[64] = {0};
-  long lo = 0;
-  int cores = 0;
-  for (int i = 0; i < 64; i++) {
-    char p[96];
-    snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
-    FILE* f = fopen(p, "r");
-    if (!f) break;
-    if (fscanf(f, "%ld", &mx[i]) != 1) mx[i] = 0;
-    fclose(f);
-    if (cores == 0 || mx[i] < lo) lo = mx[i];
-    cores = i + 1;
+// The fastest cluster(s): every core whose top clock is above the slowest core's top clock. Empty
+// (nothing is pinned) when that cannot be told: a core's clock unreadable, every core the same,
+// or the fast cores would be all of them.
+static const cpu_set_t& bigCores(int* n) {
+  static cpu_set_t s;
+  static int cnt = -1;
+  if (cnt < 0) {
+    CPU_ZERO(&s);
+    cnt = 0;
+    long cores = sysconf(_SC_NPROCESSORS_CONF);
+    long mx[64] = {0};
+    long lo = 0, hi = 0;
+    bool ok = cores > 1 && cores <= 64;
+    for (int i = 0; ok && i < cores; i++) {
+      char p[96];
+      snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+      FILE* f = fopen(p, "r");
+      if (!f || fscanf(f, "%ld", &mx[i]) != 1 || mx[i] <= 0) ok = false;
+      if (f) fclose(f);
+      if (i == 0 || mx[i] < lo) lo = mx[i];
+      if (mx[i] > hi) hi = mx[i];
+    }
+    if (ok && hi > lo) {
+      for (int i = 0; i < cores; i++) if (mx[i] > lo) { CPU_SET(i, &s); cnt++; }
+      if (cnt == cores) { CPU_ZERO(&s); cnt = 0; }
+    }
+    LOGI("fast cores: %d of %ld%s", cnt, cores, cnt ? "" : " (no pinning)");
   }
-  for (int i = 0; i < cores; i++) if (mx[i] > lo) { CPU_SET(i, &s); cnt++; }
-  if (!cnt) for (int i = 0; i < cores; i++) { CPU_SET(i, &s); cnt++; }
   *n = cnt;
   return s;
+}
+
+// Pins tid to the fast cores (the kernel keeps it within the app's cpuset; when those cores are not
+// allowed the call fails and nothing changes). Hot-unplugged cores: the scheduler moves the thread
+// elsewhere by itself (it does not stall); clocks lowered for heat simply apply.
+static void pin(int tid, bool on) {
+  int n = 0;
+  const cpu_set_t& big = bigCores(&n);
+  if (n == 0) return;
+  cpu_set_t s;
+  if (on) s = big;
+  else { CPU_ZERO(&s); for (int c = 0; c < 64; c++) CPU_SET(c, &s); }
+  sched_setaffinity(tid, sizeof s, &s);   // a failure leaves the thread as it was
 }
 
 static void applyLocked() {
@@ -51,19 +72,30 @@ static void applyLocked() {
     if (tid <= 0) continue;
     if (gDiag.jsNice != kNiceKeep) setpriority(PRIO_PROCESS, tid, gDiag.jsNice);
     else if (gNiceApplied != kNiceKeep && i < gNiceBefore.size()) setpriority(PRIO_PROCESS, tid, gNiceBefore[i]);
-    if (gDiag.affinity == 1) {
-      int n = 0;
-      cpu_set_t s = bigCores(&n);
-      sched_setaffinity(tid, sizeof s, &s);
-    } else if (gAffApplied == 1) {
-      cpu_set_t s;
-      CPU_ZERO(&s);
-      for (int c = 0; c < 64; c++) CPU_SET(c, &s);
-      sched_setaffinity(tid, sizeof s, &s);
-    }
+    if (gDiag.affinity == 1) pin(tid, true);
+    else if (gAffApplied == 1) pin(tid, false);
   }
   gNiceApplied = gDiag.jsNice;
   gAffApplied = gDiag.affinity;
+}
+
+// Android resets a thread's CPU mask when the app's cpuset changes (background and back): pinned
+// threads that can run on other cores again are pinned again (called every couple of seconds).
+void thrRefresh() {
+  if (gDiag.affinity != 1) return;
+  std::lock_guard<std::mutex> lk(gMu);
+  int n = 0;
+  const cpu_set_t& big = bigCores(&n);
+  if (n == 0) return;
+  for (int tid : gTids) {
+    if (tid <= 0) continue;
+    cpu_set_t cur;
+    CPU_ZERO(&cur);
+    if (sched_getaffinity(tid, sizeof cur, &cur) != 0) continue;
+    bool outside = false;
+    for (int c = 0; c < 64; c++) if (CPU_ISSET(c, &cur) && !CPU_ISSET(c, &big)) { outside = true; break; }
+    if (outside) pin(tid, true);
+  }
 }
 
 void thrSet(int slot, int tid) {

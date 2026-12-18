@@ -1147,6 +1147,7 @@ JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
   gStats.frames++;
   gStats.frameMs += monoMs() - t0;
   adpfFrame(drew, wall, gVsyncMs);
+  if (((int)gStats.frames & 255) == 0) thrRefresh();
   // 4: the native side reports the work to ADPF (or nothing is reported): Java does not
   return (!r.IsEmpty() && r->BooleanValue(gRt->iso) ? 1 : 0) | (drew ? 2 : 0) | (gDiag.adpf != 0 ? 4 : 0);
 }
