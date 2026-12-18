@@ -183,6 +183,11 @@ struct Diag {
   bool invalidate = false;    // discard depth/stencil no longer needed (WebGL after presenting, 2D path stencil)
   bool opaqueNoBlend = false; // composite opaque layers without blending
   bool ring = false;          // Canvas2D vertices through one buffer with sub-uploads instead of glBufferData per draw
+  // Frame pacing: 0 a frame (requestAnimationFrame) on every vsync; 1 on every second vsync of a
+  // display at 100 Hz or more; 2 the window asks for 60 Hz (ANativeWindow_setFrameRate, API 30+);
+  // 3 no frame on the vsync right after a frame that drew, when two vsyncs fit in the page's own
+  //   frame step (displays at about 118 Hz or more); otherwise every vsync
+  int pacing = 0;
 };
 extern Diag gDiag;
 struct DiagStats { double frames = 0, jsMs = 0, drawFinishMs = 0, compMs = 0, compFinishMs = 0, swapMs = 0, gpuDrawMs = 0, gpuCompMs = 0, gpuFrames = 0, invalidated = 0, unsafe = 0; };

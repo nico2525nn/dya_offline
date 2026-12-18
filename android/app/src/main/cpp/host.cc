@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <time.h>
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/system_properties.h>
 #include <limits.h>
@@ -245,7 +246,7 @@ static jmethodID hostMethod(JNIEnv* e, const char* name, const char* sig) {
 }
 
 // Counters for measurements (read and reset by __host.stats())
-static struct { double frames = 0, composites = 0, frameMs = 0, compositeMs = 0, cpuFrame = 0, cpuJs = 0, cpuComposite = 0, cpuMicro = 0, renderFrames = 0, cpuRender = 0, slow8 = 0, slow12 = 0, wallMax = 0, canvasSize = 0, canvasSameSize = 0; } gStats;
+static struct { double paced = 0, empty = 0, frames = 0, composites = 0, frameMs = 0, compositeMs = 0, cpuFrame = 0, cpuJs = 0, cpuComposite = 0, cpuMicro = 0, renderFrames = 0, cpuRender = 0, slow8 = 0, slow12 = 0, wallMax = 0, canvasSize = 0, canvasSameSize = 0; } gStats;
 static double cpuMs() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
 
 // garbage collections on the JS thread (debuggable builds count them)
@@ -258,6 +259,26 @@ static void gcEnd(v8::Isolate*, v8::GCType, v8::GCCallbackFlags) { gGc.ms += mon
 
 Diag gDiag;
 DiagStats gDiagStats;
+static ANativeWindow* gWindow = nullptr;
+static double gLastVsync = 0, gVsyncMs = 0, gLastRun = 0;
+static bool gLastDrew = false;
+static double gLagHist[200];   // frame start after the vsync, 0.5 ms bins
+// pacing 2: the window's content is 60 Hz (the display may then run at 60 Hz); otherwise no preference
+static void applyFrameRate() {
+  if (!gWindow) return;
+  typedef int32_t (*SetFrameRate)(ANativeWindow*, float, int8_t);
+  static SetFrameRate fn = (SetFrameRate)dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate");
+  if (!fn) return;
+  int r = fn(gWindow, gDiag.pacing == 2 ? 60.f : 0.f, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
+  if (gDebugLog) LOGI("frame rate request %s: %d", gDiag.pacing == 2 ? "60" : "none", r);
+}
+static double lagPct(double p) {
+  double n = 0; for (double v : gLagHist) n += v;
+  if (n <= 0) return 0;
+  double acc = 0;
+  for (int i = 0; i < 200; i++) { acc += gLagHist[i]; if (acc >= n * p) return i * 0.5 + 0.25; }
+  return 100;
+}
 
 // GPU time per stage (GL_EXT_disjoint_timer_query: GL_TIME_ELAPSED with the core query calls);
 // results are collected a few frames later, when available.
@@ -317,6 +338,11 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
     bool msaa0 = gDiag.noMsaa;
     get("finish", &gDiag.finish); get("query", &gDiag.query); get("noMsaa", &gDiag.noMsaa);
     get("invalidate", &gDiag.invalidate); get("opaqueNoBlend", &gDiag.opaqueNoBlend); get("ring", &gDiag.ring);
+    v8::Local<v8::Value> pv;
+    if (o->Get(ctx, v8str(iso, "pacing")).ToLocal(&pv) && pv->IsNumber()) {
+      int p = (int)num(ctx, pv);
+      if (p != gDiag.pacing) { gDiag.pacing = p; applyFrameRate(); }
+    }
     if (msaa0 != gDiag.noMsaa) {   // 2D canvases get their buffers again (contents are lost: the page redraws)
       for (auto& kv : gRt->canvases) if (kv.second->kind == CanvasKind::C2D) { canvasAllocate(kv.second.get()); c2dResetGLState(); }
       gRt->dirty = true;
@@ -330,6 +356,8 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
   r->Set(ctx, v8str(iso, "invalidate"), v8::Boolean::New(iso, gDiag.invalidate)).Check();
   r->Set(ctx, v8str(iso, "opaqueNoBlend"), v8::Boolean::New(iso, gDiag.opaqueNoBlend)).Check();
   r->Set(ctx, v8str(iso, "ring"), v8::Boolean::New(iso, gDiag.ring)).Check();
+  r->Set(ctx, v8str(iso, "pacing"), v8::Integer::New(iso, gDiag.pacing)).Check();
+  r->Set(ctx, v8str(iso, "vsyncMs"), v8::Number::New(iso, gVsyncMs)).Check();
   a.GetReturnValue().Set(r);
 }
 
@@ -354,6 +382,11 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   o->Set(ctx, v8str(iso, "canvasSameSize"), v8::Number::New(iso, gStats.canvasSameSize)).Check();
   o->Set(ctx, v8str(iso, "slow12"), v8::Number::New(iso, gStats.slow12)).Check();
   o->Set(ctx, v8str(iso, "wallMax"), v8::Number::New(iso, gStats.wallMax)).Check();
+  o->Set(ctx, v8str(iso, "paced"), v8::Number::New(iso, gStats.paced)).Check();
+  o->Set(ctx, v8str(iso, "empty"), v8::Number::New(iso, gStats.empty)).Check();
+  o->Set(ctx, v8str(iso, "lagP50"), v8::Number::New(iso, lagPct(0.5))).Check();
+  o->Set(ctx, v8str(iso, "lagP90"), v8::Number::New(iso, lagPct(0.9))).Check();
+  o->Set(ctx, v8str(iso, "lagP99"), v8::Number::New(iso, lagPct(0.99))).Check();
   {
     v8::HeapStatistics hs;
     iso->GetHeapStatistics(&hs);
@@ -378,7 +411,7 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   CompStats cs = compStats(reset);
   o->Set(ctx, v8str(iso, "compositorFrames"), v8::Number::New(iso, cs.frames)).Check();
   o->Set(ctx, v8str(iso, "compositorMs"), v8::Number::New(iso, cs.ms)).Check();
-  if (reset) { gStats = {}; gGc = {}; gDiagStats = {}; }
+  if (reset) { gStats = {}; gGc = {}; gDiagStats = {}; for (auto& v : gLagHist) v = 0; }
   a.GetReturnValue().Set(o);
 }
 
@@ -761,6 +794,8 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) { gVm = vm; return JNI_VERSION_1_6;
 
 // Frees everything nCreate made (also after it failed half way).
 static void destroyRuntime(JNIEnv* e) {
+  if (gWindow) { ANativeWindow_release(gWindow); gWindow = nullptr; }
+  gLastVsync = gVsyncMs = gLastRun = 0;
   if (!gRt) { gfxDestroy(); return; }
   auto iso = gRt->iso;
   audioReset();
@@ -928,7 +963,9 @@ JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
   if (!gRt) return;
   ANativeWindow* win = surface ? ANativeWindow_fromSurface(e, surface) : nullptr;
   compSetWindow(win);
-  if (win) ANativeWindow_release(win);
+  if (gWindow) ANativeWindow_release(gWindow);
+  gWindow = win;   // kept for the frame rate request
+  applyFrameRate();
   gRt->dirty = true;
   if (win) {
     v8::HandleScope hs(gRt->iso);
@@ -939,8 +976,31 @@ JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
 // One Choreographer frame: runs requestAnimationFrame callbacks; returns true if more are pending.
 JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
   if (!gRt) return 0;
+  // vsync period: the shortest interval between consecutive frame times seen lately
+  if (gLastVsync > 0) {
+    double dv = ts - gLastVsync;
+    if (dv > 2 && dv < 50) gVsyncMs = gVsyncMs <= 0 ? dv : std::min(dv, gVsyncMs * 1.002);
+  }
+  gLastVsync = ts;
+  bool skip = gDiag.pacing == 1 && gVsyncMs > 0 && gVsyncMs < 10 && gLastRun > 0 && ts - gLastRun < gVsyncMs * 1.5;
+  if (gDiag.pacing == 3 && gLastDrew && gVsyncMs > 0 && gVsyncMs < 8.5 && ts - gLastRun < gVsyncMs * 1.5) skip = true;
+  if (skip) {
+    gStats.paced++;   // this vsync gets no animation frame; anything already changed is still shown
+    gCompositeRequested = false;
+    if (gRt->dirty) { v8::HandleScope hs(gRt->iso); composite(); }
+    return 1;
+  }
+  gLastRun = ts;
+  gLastDrew = false;
   gCompositeRequested = false;
   v8::HandleScope hs(gRt->iso);
+  {
+    double lag = monoMs() - ts;   // how late this frame's callbacks start after the vsync
+    int b = (int)(lag * 2);
+    if (b < 0) b = 0;
+    if (b > 199) b = 199;
+    gLagHist[b]++;
+  }
   // Choreographer frame time (CLOCK_MONOTONIC ms) in performance.now() terms
   double t0 = monoMs(), c0 = cpuMs();
   v8::Local<v8::Value> a[] = {v8::Number::New(gRt->iso, ts - gRt->t0)};
@@ -960,6 +1020,8 @@ JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
   if (gRt->dirty) composite();   // the only place frames are composited (once per vsync)
   double c3 = cpuMs();
   if (drew) { gDiagStats.frames++; gDiagStats.jsMs += w1 - t0; gDiagStats.compMs += monoMs() - w2; }
+  else gStats.empty++;
+  gLastDrew = drew;
   if (drew) { gStats.renderFrames++; gStats.cpuRender += c3 - c0; }
   double wall = monoMs() - t0;
   if (wall > 8) gStats.slow8++;
