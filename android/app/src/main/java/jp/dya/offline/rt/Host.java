@@ -371,6 +371,12 @@ public final class Host {
                 ex.selectTrack(track);
                 int delay = fmt.containsKey("encoder-delay") ? fmt.getInteger("encoder-delay") : 0;
                 int padding = fmt.containsKey("encoder-padding") ? fmt.getInteger("encoder-padding") : 0;
+                // Since Android 10 the decoder trims the encoder delay and padding itself when the
+                // format carries them; they are trimmed below instead (once, as in browsers), so the
+                // decoder gets them as 0. Trimmed twice, every part of the sound sprite started
+                // ~25-38 ms late and ended with the start of the next part.
+                fmt.setInteger("encoder-delay", 0);
+                fmt.setInteger("encoder-padding", 0);
                 codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME));
                 codec.configure(fmt, null, null, 0);
                 codec.start();
