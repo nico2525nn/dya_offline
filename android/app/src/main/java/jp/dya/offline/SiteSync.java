@@ -3,6 +3,7 @@ package jp.dya.offline;
 
 import android.content.Context;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -17,6 +18,8 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -40,13 +43,13 @@ final class SiteSync {
     /** One lock for the whole process, so two Activities never install at the same time. */
     private static final Object LOCK = new Object();
 
-    private static final String GAME_BASE = "https://dya.jp/d11/";
+    static final String GAME_BASE = "https://dya.jp/d11/";
     private static final String MANUAL_BASE = "https://dya.jp/manual/";
     private static final int ATTEMPTS = 3;
-    private static final String USER_AGENT = "DYAOffline/1.0";
+    static final String USER_AGENT = "DYAOffline/1.0";
 
     /** Errors that retrying will not fix (404, HTML where a script was expected, empty file). */
-    private static final class FatalDownloadException extends IOException {
+    static final class FatalDownloadException extends IOException {
         FatalDownloadException(String message) {
             super(message);
         }
@@ -104,7 +107,12 @@ final class SiteSync {
             if (!force && isReady(c)) {
                 return;
             }
-            install(c, listener);
+            try {
+                install(c, listener);
+            } catch (Exception e) {
+                deleteRecursively(stagingDir(c));   // a failed run leaves nothing behind (the copy in use stays)
+                throw e;
+            }
         }
     }
 
@@ -139,9 +147,16 @@ final class SiteSync {
 
         int done = 0;
         listener.onProgress(done, total);
+        JSONObject origin = new JSONObject();   // what the site served, for UpdateCheck
         for (String rel : gameFiles) {
             checkInterrupted();
-            download(GAME_BASE + rel, new File(stagedGame, rel), rel);
+            String[] validators = download(GAME_BASE + rel, new File(stagedGame, rel), rel);
+            if (UpdateCheck.PAGE.equals(rel)) {
+                origin.put("pageSha256", sha256(new File(stagedGame, rel)));
+            } else if (UpdateCheck.SCRIPT.equals(rel)) {
+                origin.put("scriptEtag", validators[0]);
+                origin.put("scriptLastModified", validators[1]);
+            }
             listener.onProgress(++done, total);
         }
         for (String rel : manualFiles) {
@@ -151,19 +166,22 @@ final class SiteSync {
         }
 
         JSONObject files = spec.getJSONObject("files");
+        List<String> skipped = new ArrayList<>();
         Iterator<String> names = files.keys();
         while (names.hasNext()) {
             checkInterrupted();
             String name = names.next();
             File target = new File(stagedGame, name);
             String text = readFile(target);
-            text = PatchEngine.apply(text, files.getJSONArray(name), name);
+            text = PatchEngine.apply(text, files.getJSONArray(name), name, skipped);
             writeFile(target, text);
         }
 
         JSONObject ready = new JSONObject();
         ready.put("patchVersion", spec.optInt("patchVersion", 0));
         ready.put("files", total);
+        ready.put("origin", origin);
+        ready.put("skipped", new JSONArray(skipped));
         writeFile(new File(staging, "ready.json"), ready.toString());
 
         // Swap: current -> previous, staging -> current, then drop previous.
@@ -182,7 +200,8 @@ final class SiteSync {
         deleteRecursively(previous);
     }
 
-    private static void download(String url, File dest, String rel) throws IOException {
+    /** Returns the response's ETag and Last-Modified (either may be null). */
+    private static String[] download(String url, File dest, String rel) throws IOException {
         IOException last = null;
         for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
             checkInterrupted();
@@ -222,7 +241,7 @@ final class SiteSync {
                 if (bytes == 0) {
                     throw new FatalDownloadException("empty file " + rel);
                 }
-                return;
+                return new String[] {conn.getHeaderField("ETag"), conn.getHeaderField("Last-Modified")};
             } catch (FatalDownloadException | InterruptedIOException e) {
                 throw e;
             } catch (IOException e) {
@@ -239,6 +258,32 @@ final class SiteSync {
     private static void checkInterrupted() throws InterruptedIOException {
         if (Thread.currentThread().isInterrupted()) {
             throw new InterruptedIOException("cancelled");
+        }
+    }
+
+    /** The installed copy's ready.json (null if there is none). */
+    static JSONObject readyInfo(Context c) {
+        try {
+            return new JSONObject(readFile(new File(siteDir(c), "ready.json")));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    static String sha256(byte[] data) {
+        try {
+            byte[] d = MessageDigest.getInstance("SHA-256").digest(data);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) sb.append(String.format(Locale.ROOT, "%02x", b));
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String sha256(File f) throws IOException {
+        try (InputStream in = new FileInputStream(f)) {
+            return sha256(readBytes(in));
         }
     }
 
@@ -275,20 +320,24 @@ final class SiteSync {
         }
     }
 
-    private static String readFile(File f) throws IOException {
+    static String readFile(File f) throws IOException {
         try (InputStream in = new FileInputStream(f)) {
             return readAll(in);
         }
     }
 
     private static String readAll(InputStream in) throws IOException {
+        return new String(readBytes(in), StandardCharsets.UTF_8);
+    }
+
+    static byte[] readBytes(InputStream in) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         byte[] buf = new byte[32 * 1024];
         int n;
         while ((n = in.read(buf)) > 0) {
             bytes.write(buf, 0, n);
         }
-        return new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+        return bytes.toByteArray();
     }
 
     private static void writeFile(File f, String text) throws IOException {

@@ -5,15 +5,19 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Applies the operations in assets/setup/patches.json to a downloaded file.
  *
- * Every operation must match exactly once. If the site changes and an anchor
- * is no longer found, the whole setup fails instead of silently running an
- * unpatched or half-patched game. tools/check_patches.js applies the same spec
+ * Every operation must match exactly once. If the site changes and the anchor
+ * of a required operation is no longer found, the whole setup fails instead of
+ * running an unpatched or half-patched game (the previous copy stays). An
+ * operation marked "optional": true (speed-ups, cosmetic fixes; nothing the
+ * offline mode or the network rules depend on) is skipped instead, and its label
+ * is added to the skipped list. tools/check_patches.js applies the same spec
  * with the same rules on the host; keep the two in step.
  */
 final class PatchEngine {
@@ -26,7 +30,9 @@ final class PatchEngine {
 
     private PatchEngine() {}
 
-    static String apply(String text, JSONArray ops, String fileName) throws PatchException, JSONException {
+    /** skipped: receives "file: label" of each optional operation that did not match once. */
+    static String apply(String text, JSONArray ops, String fileName, List<String> skipped)
+            throws PatchException, JSONException {
         if (text.length() > 0 && text.charAt(0) == '﻿') {
             text = text.substring(1);
         }
@@ -34,6 +40,7 @@ final class PatchEngine {
             JSONObject op = ops.getJSONObject(i);
             String label = op.optString("label", "(no label)");
             String type = op.optString("type", "");
+            boolean optional = op.optBoolean("optional", false);
             if ("literal".equals(type)) {
                 String from = op.getString("from");
                 if (from.isEmpty()) {
@@ -41,6 +48,7 @@ final class PatchEngine {
                 }
                 int count = countLiteral(text, from);
                 if (count != 1) {
+                    if (optional) { skipped.add(fileName + ": " + label); continue; }
                     throw failure(fileName, label, count);
                 }
                 text = text.replace(from, op.optString("to", ""));
@@ -55,6 +63,7 @@ final class PatchEngine {
                     count++;
                 }
                 if (count != 1) {
+                    if (optional) { skipped.add(fileName + ": " + label); continue; }
                     throw failure(fileName, label, count);
                 }
                 Matcher m = pattern.matcher(text);

@@ -114,6 +114,12 @@ public class MainActivity extends Activity {
     /** Engine setting: "native" (default; falls back to WebView if the runtime cannot load) or "webview". */
     private static final String PREFS = "settings";
     private static final String PREF_ENGINE = "engine";
+    /** Update check: the newer site version the user already answered, and when it last ran. */
+    private static final String PREF_UPDATE_SEEN = "updateSeen";
+    private static final String PREF_UPDATE_CHECKED = "updateChecked";
+    private static final long UPDATE_CHECK_INTERVAL_MS = 3 * 60 * 60 * 1000L;
+    /** The site has a newer game than the stored copy (found by UpdateCheck in this process). */
+    private static volatile boolean updateAvailable = false;
     private FrameLayout root;
     private NativeRuntime runtime;
     /** The WebView shows the manual while the native runtime is the engine. */
@@ -425,19 +431,24 @@ public class MainActivity extends Activity {
                     setupBar.setProgress(total > 0 ? done * 100 / total : 0);
                     setupText.setText("データを取得・パッチ適用中…\n" + done + " / " + total);
                 }));
+                if (force) updateAvailable = false;
                 ui.post(() -> {
                     if (!alive) return;
                     busy = false;
                     hideSetup();
                     startGame();
+                    maybeCheckForUpdate();
                 });
             } catch (Exception e) {
                 Log.w(TAG, "site sync failed", e);
                 String reason = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                // a changed site (a patch anchor gone, a file renamed) needs a new app version;
+                // retrying will not help
+                boolean siteChanged = e instanceof PatchEngine.PatchException || e instanceof SiteSync.FatalDownloadException;
                 ui.post(() -> {
                     if (!alive) return;
                     busy = false;
-                    showSetupError(reason);
+                    showSetupError(siteChanged, reason);
                 });
             }
         });
@@ -452,8 +463,11 @@ public class MainActivity extends Activity {
         setupPanel.setVisibility(View.VISIBLE);
     }
 
-    private void showSetupError(String reason) {
-        setupText.setText("データの取得に失敗しました。\nインターネット接続を確認して再試行してください。\n\n" + reason);
+    private void showSetupError(boolean siteChanged, String reason) {
+        setupText.setText(siteChanged
+                ? "公式サイトの更新に、このアプリがまだ対応していません。\n"
+                        + (SiteSync.hasData(this) ? "今のデータのまま遊べます。" : "") + "アプリの更新をお待ちください。\n\n" + reason
+                : "データの取得に失敗しました。\nインターネット接続を確認して再試行してください。\n\n" + reason);
         setupBar.setVisibility(View.GONE);
         setupRetry.setVisibility(View.VISIBLE);
         setupContinue.setVisibility(SiteSync.hasData(this) ? View.VISIBLE : View.GONE);
@@ -582,8 +596,8 @@ public class MainActivity extends Activity {
         boolean nativeOn = nativeEngine();
         String engine = "実行エンジン: " + (nativeOn ? "ネイティブ（標準）" : "WebView（予備）") + " → 切り替える";
         String[] items = NativeRuntime.available()
-                ? new String[] {"データ更新", engine}
-                : new String[] {"データ更新"};
+                ? new String[] {updateLabel(), engine}
+                : new String[] {updateLabel()};
         new AlertDialog.Builder(this)
                 .setItems(items, (dialog, which) -> {
                     if (which == 0) {
@@ -596,6 +610,50 @@ public class MainActivity extends Activity {
                 })
                 .setNegativeButton("閉じる", null)
                 .show();
+    }
+
+    private static String updateLabel() {
+        return updateAvailable ? "データ更新（公式サイトに新しい版があります）" : "データ更新";
+    }
+
+    /**
+     * Once per process (and at most every few hours), when online: asks the site whether the game
+     * changed since the stored copy was fetched (UpdateCheck: m.html and the script's headers, a
+     * few KB). A newer version is offered once in a dialog; the settings show it until fetched.
+     */
+    private static boolean updateChecked = false;
+
+    private void maybeCheckForUpdate() {
+        if (updateChecked || !isOnline()) return;
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        long now = System.currentTimeMillis(), last = prefs.getLong(PREF_UPDATE_CHECKED, 0);
+        if (now - last >= 0 && now - last < UPDATE_CHECK_INTERVAL_MS && !updateAvailable) return;
+        updateChecked = true;
+        new Thread(() -> {
+            String newer;
+            try {
+                newer = UpdateCheck.newerVersion(getApplicationContext());
+            } catch (Exception e) {
+                Log.w(TAG, "update check failed: " + e);
+                return;
+            }
+            prefs.edit().putLong(PREF_UPDATE_CHECKED, System.currentTimeMillis()).apply();
+            if (newer == null) return;
+            updateAvailable = true;
+            ui.post(() -> {
+                if (!canShowDialog() || busy) return;
+                if (newer.equals(prefs.getString(PREF_UPDATE_SEEN, null))) return;   // asked before
+                prefs.edit().putString(PREF_UPDATE_SEEN, newer).apply();
+                new AlertDialog.Builder(this)
+                        .setTitle("ゲームが更新されています")
+                        .setMessage("公式サイトに新しい版があります。データを取り直しますか？\n"
+                                + "（約14MBの通信です。取り直せなかったときは今のデータのまま遊べます）\n\n"
+                                + "あとで行う場合は、終了確認の「設定」→「データ更新」から。")
+                        .setPositiveButton("更新する", (d, w) -> refreshData())
+                        .setNegativeButton("あとで", null)
+                        .show();
+            });
+        }, "update-check").start();
     }
 
     private void refreshData() {
