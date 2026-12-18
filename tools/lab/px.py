@@ -9,8 +9,8 @@ for sc in scenes:
     js('__lab.hashAt=20; "ok"')
     to_batting(sc == 'defend'); shot(f'{OUT}/px_{label}_{sc}_a.png')
     for k in range(N // 80):
-        if sc == 'bat': js(f'__lab.drag(__lab.n+5,500,1500,{500 + (k*37)%160 - 80},{1500 + (k*53)%200 - 100},8); __lab.tap(__lab.n+40,540,1100); "ok"')
-        else: js(f'__lab.drag(__lab.n+5,540,1500,{540 + (k*37)%200 - 100},{1500 + (k*53)%200 - 100},10); __lab.tap(__lab.n+50,540,1300); "ok"')
+        if sc == 'bat': js(f'__lab.drag(__lab.n+5,500,{Y(1500)},{500 + (k*37)%160 - 80},{Y(1500 + (k*53)%200 - 100)},8); __lab.tap(__lab.n+40,540,{Y(1100)}); "ok"')
+        else: js(f'__lab.drag(__lab.n+5,540,{Y(1500)},{540 + (k*37)%200 - 100},{Y(1500 + (k*53)%200 - 100)},10); __lab.tap(__lab.n+50,540,{Y(1300)}); "ok"')
         run(80)
     shot(f'{OUT}/px_{label}_{sc}_b.png')
     out[sc] = {'hashes': json.loads(js('JSON.stringify(__lab.hashes)')), 'state': state(), 'errors': js('JSON.stringify(__rt.errors)')}

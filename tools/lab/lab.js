@@ -54,7 +54,7 @@
     L.left--; L.n++;
     L.vt += STEP[L.n % 3];
     o.timers();
-    while (L.taps.length && L.taps[0][0] <= L.n) { var t = L.taps.shift(); o.touch(t[1], [0, t[2] / 2.625, t[3] / 2.625], t[1] === 1 ? -1 : 0); }
+    while (L.taps.length && L.taps[0][0] <= L.n) { var t = L.taps.shift(); o.touch(t[1], [0, t[2] / devicePixelRatio, t[3] / devicePixelRatio], t[1] === 1 ? -1 : 0); }
     o.frame(L.vt);
     if (L.each) L.each();
     if (L.hashAt && L.n % L.hashAt === 0) L.hashes.push(L.n + '=' + L.hash());

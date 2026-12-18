@@ -65,7 +65,10 @@ def run(n):
         if js('__lab.left') == '0': return
 def stats(): return json.loads(js('JSON.stringify(__host.stats(true))'))
 def state(): return js('JSON.stringify({run_mode,cmr_st,inning_rv,inning_cnt,ca:all_pitch_cnt,score_l,score_r,my_tb,pixl_rt,ball_mode,n:__lab.n,errs:__rt.errors.length,glerr:__lab.gl.getError()})')
-TITLE=(540,1418); NEXT=(918,2290); SWAP=(540,791)
+# taps in device pixels: the emulator (1080x2400, dpr 2.625) or a 1080x2520 phone (Xperia 10 III-class, dpr 2.225)
+TALL = 'emulator' not in D
+TITLE, NEXT, SWAP = ((540, 1479), (921, 2415), (540, 850)) if TALL else ((540, 1418), (918, 2290), (540, 791))
+def Y(y): return round(y * 1.05) if TALL else y   # in-game positions
 def to_batting(defend=False):
     """from the title to the first pitch, all at fixed frames"""
     js('__lab.seed(777); __lab.tap(%d,%d,%d); "ok"' % (30, *TITLE)); run(200)
