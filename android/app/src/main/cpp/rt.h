@@ -218,7 +218,8 @@ struct Diag {
   int pacing = 3;   // default since 0.3.1
   // Presentation: 0 the runtime composes the canvases into the window and swaps; 1 SurfaceControl
   // layers (API 29+; the display scales and blends, no composite pass); falls back to 0 if unsupported
-  int sc = 0;
+  int sc = 1;   // default since 0.3.1; unsupported devices keep composing (see applySc)
+  bool scFail = false;   // debug: pretend SurfaceControl cannot be made (tests the fallback)
   int scUsage = 0;   // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
   // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
   // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's); adpf: 0 the

@@ -147,7 +147,7 @@ bool scSetWindow(ANativeWindow* win) {
     gParent = nullptr;
     dropAll();
   }
-  if (!win || !scSupported()) return false;
+  if (!win || !scSupported() || gDiag.scFail) return false;
   gParent = F.createFromWindow(win, "dya-canvases");
   if (!gParent) { LOGE("ASurfaceControl_createFromWindow failed"); return false; }
   return true;

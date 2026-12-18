@@ -392,6 +392,10 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
       }
     }
     if (o->Get(ctx, v8str(iso, "scUsage")).ToLocal(&pv) && pv->IsNumber()) gDiag.scUsage = (int)num(ctx, pv);
+    if (o->Get(ctx, v8str(iso, "scFail")).ToLocal(&pv) && !pv->IsUndefined()) {
+      bool f = pv->BooleanValue(iso);
+      if (f != gDiag.scFail) { gDiag.scFail = f; applySc(); }
+    }
     if (o->Get(ctx, v8str(iso, "sc")).ToLocal(&pv) && pv->IsNumber()) {
       int v = (int)num(ctx, pv);
       if (v != gDiag.sc) { gDiag.sc = v; applySc(); }
@@ -1046,6 +1050,8 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
   }
   gRt->rtObj.Reset(iso, rtv.As<v8::Object>());
   thrSet(0, gettid());
+  // SurfaceControl presentation (default): hardware-buffer canvases where the device can show them
+  gfxSetScBuffers(gDiag.sc == 1 && scSupported() && gfxRgbxOpaque());
   // debuggable builds: switches given at start (boot "diag")
   if (gDebugLog && bootJson.find("\"diag\":{") != std::string::npos)
     runScript("{const d=JSON.parse(__boot).diag; __host.log(JSON.stringify(__host.diag(d)));}", "dya-runtime/boot-diag.js");
