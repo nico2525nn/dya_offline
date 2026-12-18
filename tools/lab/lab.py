@@ -6,7 +6,9 @@ The stored copy of m.html on the device gets lab_early.js as its first script (s
 no animation frames until the game has loaded); lab.js then replaces the clocks with a virtual one
 (60 Hz: 17, 17, 16 ms) and runs one game step per vsync, with touches at fixed steps. Two runs of the
 same build give the same pixels and matrices (see px.py). Nothing here goes into the APK.
-Used by px.py and perf.py; outputs go to $LAB_OUT (default build/lab)."""
+Used by px.py and perf.py; outputs go to $LAB_OUT (default build/lab). Device: $D (default the emulator),
+debug socket forwarded to $PORT. When the site has a newer game than the stored copy, the app's update
+dialog can cover the page: run offline, or with the stored copy up to date."""
 import json, socket, subprocess, sys, time, os
 D = os.environ.get('D', 'emulator-5554'); PORT = int(os.environ.get('PORT', '9334'))
 S = os.path.dirname(os.path.abspath(__file__))
