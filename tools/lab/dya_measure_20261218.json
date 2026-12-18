@@ -1,0 +1,254 @@
+[
+ {
+  "engine": "native",
+  "run": 1,
+  "wall_s": 25.74,
+  "cpu_ms_per_s": 491.4,
+  "cpu_per_proc_ms_per_s": {
+   "app": 490.2,
+   "webview_renderer": 1.2
+  },
+  "frames": 1475,
+  "fps": 57.3,
+  "interval_ms": {
+   "p50": 16.73,
+   "p90": 16.79,
+   "p99": 25.12,
+   "max": 25.6,
+   "over25ms_pct": 2.1
+  },
+  "layer": "SurfaceView[jp.dya.offline/jp.dya.offline.MainActivity](BLAST)#12085",
+  "threads_ms_per_s": {
+   "app:dya-js": 419.5,
+   "app:binder:18831_3": 25.2,
+   "app:AudioTrack": 22.9,
+   "app:V8 DefaultWorke": 10.1,
+   "app:binder:18831_1": 7.4,
+   "app:binder:18831_4": 7.4,
+   "webview_renderer:CrRendererMain": 0.8,
+   "app:MemoryInfra": 0.4,
+   "webview_renderer:HeapTaskDaemon": 0.4,
+   "webview_renderer:Chrome_ChildIOT": 0.4
+  }
+ },
+ {
+  "engine": "webview",
+  "run": 1,
+  "wall_s": 25.81,
+  "cpu_ms_per_s": 1520.8,
+  "cpu_per_proc_ms_per_s": {
+   "webview_renderer": 666.5,
+   "app": 854.4
+  },
+  "frames": 1479,
+  "fps": 57.3,
+  "interval_ms": {
+   "p50": 16.73,
+   "p90": 16.77,
+   "p99": 25.13,
+   "max": 33.5,
+   "over25ms_pct": 5.0
+  },
+  "layer": "jp.dya.offline/jp.dya.offline.MainActivity#12120",
+  "threads_ms_per_s": {
+   "webview_renderer:CrRendererMain": 418.9,
+   "app:Chrome_InProcGp": 229.4,
+   "app:jp.dya.offline": 196.4,
+   "webview_renderer:Compositor": 176.7,
+   "app:RenderThread": 164.7,
+   "app:Chrome_IOThread": 76.7,
+   "app:VizWebView": 71.7,
+   "app:AudioTrack": 54.6,
+   "webview_renderer:AudioOutputDevi": 36.4,
+   "webview_renderer:Chrome_ChildIOT": 26.3,
+   "app:Chrome_ChildIOT": 23.6,
+   "app:binder:20058_2": 14.7
+  }
+ },
+ {
+  "engine": "native",
+  "run": 2,
+  "wall_s": 25.02,
+  "cpu_ms_per_s": 522.8,
+  "cpu_per_proc_ms_per_s": {
+   "webview_renderer": 0.4,
+   "app": 522.4
+  },
+  "frames": 1432,
+  "fps": 57.2,
+  "interval_ms": {
+   "p50": 16.73,
+   "p90": 16.78,
+   "p99": 25.12,
+   "max": 33.5,
+   "over25ms_pct": 2.44
+  },
+  "layer": "SurfaceView[jp.dya.offline/jp.dya.offline.MainActivity](BLAST)#12160",
+  "threads_ms_per_s": {
+   "app:dya-js": 451.7,
+   "app:binder:20931_5": 23.2,
+   "app:AudioTrack": 23.2,
+   "app:binder:20931_6": 16.8,
+   "app:V8 DefaultWorke": 12.0
+  }
+ },
+ {
+  "engine": "webview",
+  "run": 2,
+  "wall_s": 25.79,
+  "cpu_ms_per_s": 1516.3,
+  "cpu_per_proc_ms_per_s": {
+   "webview_renderer": 669.3,
+   "app": 846.9
+  },
+  "frames": 1477,
+  "fps": 57.3,
+  "interval_ms": {
+   "p50": 16.73,
+   "p90": 16.79,
+   "p99": 25.16,
+   "max": 33.5,
+   "over25ms_pct": 5.96
+  },
+  "layer": "jp.dya.offline/jp.dya.offline.MainActivity#12195",
+  "threads_ms_per_s": {
+   "webview_renderer:CrRendererMain": 416.5,
+   "app:Chrome_InProcGp": 224.9,
+   "app:jp.dya.offline": 198.2,
+   "webview_renderer:Compositor": 184.2,
+   "app:RenderThread": 165.2,
+   "app:Chrome_IOThread": 77.6,
+   "app:VizWebView": 72.1,
+   "app:AudioTrack": 52.7,
+   "webview_renderer:AudioOutputDevi": 36.5,
+   "webview_renderer:Chrome_ChildIOT": 26.8,
+   "app:Chrome_ChildIOT": 24.0,
+   "app:binder:21890_2": 14.0
+  }
+ },
+ {
+  "engine": "native",
+  "run": 3,
+  "wall_s": 25.03,
+  "cpu_ms_per_s": 491.0,
+  "cpu_per_proc_ms_per_s": {
+   "webview_renderer": 0.0,
+   "app": 491.0
+  },
+  "frames": 1433,
+  "fps": 57.2,
+  "interval_ms": {
+   "p50": 16.73,
+   "p90": 16.78,
+   "p99": 25.11,
+   "max": 33.4,
+   "over25ms_pct": 2.16
+  },
+  "layer": "SurfaceView[jp.dya.offline/jp.dya.offline.MainActivity](BLAST)#12235",
+  "threads_ms_per_s": {
+   "app:dya-js": 428.3,
+   "app:binder:22781_1": 23.2,
+   "app:AudioTrack": 22.0,
+   "app:binder:22781_4": 15.2,
+   "app:V8 DefaultWorke": 11.6,
+   "app:binder:22781_5": 1.2
+  }
+ },
+ {
+  "engine": "webview",
+  "run": 3,
+  "wall_s": 25.71,
+  "cpu_ms_per_s": 1513.0,
+  "cpu_per_proc_ms_per_s": {
+   "webview_renderer": 671.3,
+   "app": 841.7
+  },
+  "frames": 1473,
+  "fps": 57.3,
+  "interval_ms": {
+   "p50": 16.73,
+   "p90": 16.78,
+   "p99": 25.14,
+   "max": 33.5,
+   "over25ms_pct": 5.77
+  },
+  "layer": "jp.dya.offline/jp.dya.offline.MainActivity#12270",
+  "threads_ms_per_s": {
+   "webview_renderer:CrRendererMain": 421.2,
+   "app:Chrome_InProcGp": 221.3,
+   "app:jp.dya.offline": 195.3,
+   "webview_renderer:Compositor": 177.4,
+   "app:RenderThread": 160.2,
+   "app:Chrome_IOThread": 75.1,
+   "app:VizWebView": 69.2,
+   "app:AudioTrack": 51.3,
+   "webview_renderer:AudioOutputDevi": 35.8,
+   "webview_renderer:Chrome_ChildIOT": 25.7,
+   "app:Chrome_ChildIOT": 22.9,
+   "app:binder:23753_5": 14.8
+  }
+ },
+ {
+  "engine": "native",
+  "run": 4,
+  "wall_s": 25.85,
+  "cpu_ms_per_s": 516.4,
+  "cpu_per_proc_ms_per_s": {
+   "webview_renderer": 0.0,
+   "app": 516.4
+  },
+  "frames": 1482,
+  "fps": 57.3,
+  "interval_ms": {
+   "p50": 16.73,
+   "p90": 16.79,
+   "p99": 25.12,
+   "max": 33.4,
+   "over25ms_pct": 2.63
+  },
+  "layer": "SurfaceView[jp.dya.offline/jp.dya.offline.MainActivity](BLAST)#12310",
+  "threads_ms_per_s": {
+   "app:dya-js": 445.2,
+   "app:AudioTrack": 22.8,
+   "app:binder:24625_6": 19.7,
+   "app:binder:24625_5": 12.8,
+   "app:V8 DefaultWorke": 11.6,
+   "app:binder:24625_3": 5.8,
+   "app:binder:24625_4": 1.2
+  }
+ },
+ {
+  "engine": "webview",
+  "run": 4,
+  "wall_s": 25.77,
+  "cpu_ms_per_s": 1515.1,
+  "cpu_per_proc_ms_per_s": {
+   "webview_renderer": 664.4,
+   "app": 850.7
+  },
+  "frames": 1476,
+  "fps": 57.3,
+  "interval_ms": {
+   "p50": 16.73,
+   "p90": 16.78,
+   "p99": 25.14,
+   "max": 33.5,
+   "over25ms_pct": 5.08
+  },
+  "layer": "jp.dya.offline/jp.dya.offline.MainActivity#12345",
+  "threads_ms_per_s": {
+   "webview_renderer:CrRendererMain": 416.4,
+   "app:Chrome_InProcGp": 229.0,
+   "app:jp.dya.offline": 194.0,
+   "webview_renderer:Compositor": 174.6,
+   "app:RenderThread": 164.5,
+   "app:Chrome_IOThread": 76.8,
+   "app:VizWebView": 71.0,
+   "app:AudioTrack": 59.8,
+   "webview_renderer:AudioOutputDevi": 39.2,
+   "webview_renderer:Chrome_ChildIOT": 26.0,
+   "app:Chrome_ChildIOT": 24.1,
+   "app:binder:25588_2": 14.0
+  }
+ }
+]

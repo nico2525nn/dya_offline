@@ -38,7 +38,7 @@ Android 版ブラウザゲーム「ダイナマイト野球」（https://dya.jp/
 - `db.dya.jp`、`sv2.splaxserver.net`、`play.splax.net`: オンライン対戦とアカウントにだけ許可します。
 - それ以外（広告、解析、外部サイト）: すべて遮断します。
 - 外部ブラウザは起動しません。遮断した通信は logcat（タグ `DYAOffline`）に、ホスト名だけ記録されます。
-- 配信する HTML には Content-Security-Policy を付けます。許可するのは dya.jp の資源と、上の 2 つのオンラインホストだけです。
+- 配信する HTML には Content-Security-Policy を付けます。許可するのは dya.jp の資源と、上の 3 つのオンラインホストだけです。
 - WebView の Safe Browsing と利用統計は manifest で無効にしています（Google への送信を止めるため）。
 
 ## 軽量化・パッチ内容

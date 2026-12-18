@@ -138,7 +138,7 @@ public final class Host {
                 byte[] sendBody = body;
                 URL u = new URL(url);
                 for (int hop = 0; ; hop++) {
-                    if (!"https".equals(u.getProtocol()) || !isOnlineHost(u.getHost())) throw new IOException("blocked");
+                    if (!"https".equals(u.getProtocol()) || !isOnlineHost(u.getHost()) || (u.getPort() != -1 && u.getPort() != 443)) throw new IOException("blocked");
                     if (hop > 20) throw new IOException("too many redirects");
                     c = (HttpsURLConnection) u.openConnection();
                     c.setInstanceFollowRedirects(false);

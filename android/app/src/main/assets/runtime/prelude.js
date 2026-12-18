@@ -983,7 +983,7 @@ XMLHttpRequest.prototype.open = function (method, url, async) {
   this._aborted = false;
   this._fire('readystatechange');
 };
-XMLHttpRequest.prototype.setRequestHeader = function (k, v) { this._headers.push(k + ': ' + v); };
+XMLHttpRequest.prototype.setRequestHeader = function (k, v) { this._headers.push(String(k).replace(/[\r\n]/g, '') + ': ' + String(v).replace(/[\r\n]/g, '')); };
 XMLHttpRequest.prototype.overrideMimeType = function (m) { this._mime = m; };
 XMLHttpRequest.prototype.getResponseHeader = function (k) {
   k = String(k).toLowerCase();
@@ -1110,8 +1110,7 @@ AbortController.prototype.abort = function (reason) {
   if (reason !== undefined) s.reason = reason;
   else { s.reason = new Error('AbortError'); s.reason.name = 'AbortError'; }
   var ev = new Event('abort');
-  s.dispatchEvent(ev);
-  if (s.onabort) s.onabort(ev);
+  s.dispatchEvent(ev);   // invoke() calls onabort
 };
 G.AbortController = AbortController;
 G.AbortSignal = AbortSignal;
@@ -1127,9 +1126,12 @@ G.fetch = function (input, init) {
       else if (Array.isArray(hs)) hs.forEach(function (h) { x.setRequestHeader(h[0], h[1]); });
       else for (var k in hs) x.setRequestHeader(k, hs[k]);
     }
-    if (signal) signal.addEventListener('abort', function () { x.abort(); reject(signal.reason); });
+    if (init && init.credentials === 'include') x.withCredentials = true;
+    var onAbort = null;
+    if (signal) { onAbort = function () { x.abort(); reject(signal.reason); }; signal.addEventListener('abort', onAbort); }
     x.responseType = 'arraybuffer';
     x.onload = function () {
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
       var buf = x.response;
       resolve({ ok: x.status >= 200 && x.status < 300, status: x.status, url: x.responseURL,
                 arrayBuffer: function () { return Promise.resolve(buf); },
@@ -1137,7 +1139,7 @@ G.fetch = function (input, init) {
                 json: function () { return Promise.resolve(JSON.parse(H.utf8Decode(buf))); },
                 blob: function () { return Promise.resolve(new Blob([buf])); } });
     };
-    x.onerror = function () { reject(new TypeError('Failed to fetch')); };
+    x.onerror = function () { if (signal && onAbort) signal.removeEventListener('abort', onAbort); reject(new TypeError('Failed to fetch')); };
     x.send(init && init.body);
   });
 };
