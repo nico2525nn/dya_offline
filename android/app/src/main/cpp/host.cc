@@ -734,6 +734,15 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
     gSnapshot.raw_size = (int)snap.size();
     v8::V8::SetSnapshotDataBlob(&gSnapshot);
 #endif
+    {
+      // debuggable builds: `adb shell setprop debug.dyart.v8flags "--flag ..."` (measurements)
+      std::string bj = fromJ(e, boot);
+      char f[PROP_VALUE_MAX] = {0};
+      if (bj.find("\"debug\":true") != std::string::npos && __system_property_get("debug.dyart.v8flags", f) > 0) {
+        LOGI("V8 flags: %s", f);
+        v8::V8::SetFlagsFromString(f);
+      }
+    }
     gPlatform = v8::platform::NewDefaultPlatform();
     v8::V8::InitializePlatform(gPlatform.get());
     v8::V8::Initialize();
