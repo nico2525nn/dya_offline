@@ -1,5 +1,5 @@
 {
-  "patchVersion": 8,
+  "patchVersion": 9,
   "files": {
     "m.html": [
       {
@@ -29,8 +29,8 @@
       {
         "label": "offline marker",
         "type": "literal",
-        "from": "<script type=\"text/javascript\" src=\"dya.js?v=526\"",
-        "to": "<script>\nwindow.__DYA_OFFLINE__ = true;\nwindow.adsbygoogle = window.adsbygoogle || [];\n// Ads are never loaded in the offline bundle, but the game calls these.\nwindow.adBreak = window.adConfig = function(){};\ndocument.addEventListener('contextmenu', function(e){ e.preventDefault(); }, {passive:false});\ndocument.addEventListener('gesturestart', function(e){ e.preventDefault(); }, {passive:false});\n</script>\n<script type=\"text/javascript\" src=\"dya.js?v=526\""
+        "from": "<script src=\"socket.js\"></script>",
+        "to": "<script src=\"socket.js\"></script>\n<script>\nwindow.__DYA_OFFLINE__ = true;\nwindow.adsbygoogle = window.adsbygoogle || [];\n// Ads are never loaded in the offline bundle, but the game calls these.\nwindow.adBreak = window.adConfig = function(){};\ndocument.addEventListener('contextmenu', function(e){ e.preventDefault(); }, {passive:false});\ndocument.addEventListener('gesturestart', function(e){ e.preventDefault(); }, {passive:false});\n</script>"
       },
       {
         "label": "skip three.js per-frame skeleton and animation work that cannot change anything (r109)",
