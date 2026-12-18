@@ -304,15 +304,19 @@ static const GLenum kTimeElapsed = 0x88BF;
 static int gHasTimer = -1;
 struct GpuQuery { GLuint id = 0; int stage = 0; bool pending = false; };
 static GpuQuery gQueries[16];
+static void (*pGenQueries)(GLsizei, GLuint*) = nullptr;
+static void (*pBeginQuery)(GLenum, GLuint) = nullptr;
+static void (*pEndQuery)(GLenum) = nullptr;
+static void (*pGetQueryObjectuiv)(GLuint, GLenum, GLuint*) = nullptr;
 static int gActiveQuery = -1;
 static void diagQueryPoll() {
   for (auto& q : gQueries) {
     if (!q.pending) continue;
-    GLuint avail = 0;
-    glGetQueryObjectuiv(q.id, GL_QUERY_RESULT_AVAILABLE, &avail);
+    GLuint avail = 0, id = q.id;
+    GLQ_SYNC(pGetQueryObjectuiv(id, GL_QUERY_RESULT_AVAILABLE, &avail));
     if (!avail) continue;
     GLuint ns = 0;
-    glGetQueryObjectuiv(q.id, GL_QUERY_RESULT, &ns);
+    GLQ_SYNC(pGetQueryObjectuiv(id, GL_QUERY_RESULT, &ns));
     (q.stage == 0 ? gDiagStats.gpuDrawMs : gDiagStats.gpuCompMs) += ns / 1e6;
     if (q.stage == 1) gDiagStats.gpuFrames++;
     q.pending = false;
@@ -323,22 +327,31 @@ void diagQueryBegin(int stage) {
   if (gHasTimer < 0) {
     const char* ext = (const char*)glGetString(GL_EXTENSIONS);
     gHasTimer = ext && strstr(ext, "GL_EXT_disjoint_timer_query") ? 1 : 0;
+    // the extension's own entry points (core glBeginQuery does not take GL_TIME_ELAPSED: Mali crashed)
+    pGenQueries = (void (*)(GLsizei, GLuint*))eglGetProcAddress("glGenQueriesEXT");
+    pBeginQuery = (void (*)(GLenum, GLuint))eglGetProcAddress("glBeginQueryEXT");
+    pEndQuery = (void (*)(GLenum))eglGetProcAddress("glEndQueryEXT");
+    pGetQueryObjectuiv = (void (*)(GLuint, GLenum, GLuint*))eglGetProcAddress("glGetQueryObjectuivEXT");
+    if (!pGenQueries || !pBeginQuery || !pEndQuery || !pGetQueryObjectuiv) gHasTimer = 0;
+    // Mali (G57, MT6789) crashed in glGetQueryObjectuivEXT polling a result: no timer queries there
+    const char* rn = (const char*)glGetString(GL_RENDERER);
+    if (rn && strstr(rn, "Mali")) gHasTimer = 0;
     LOGI("GPU timer queries: %s", gHasTimer ? "yes" : "no");
   }
   if (!gHasTimer) return;
   diagQueryPoll();
   for (int i = 0; i < 16; i++) {
     if (gQueries[i].pending) continue;
-    if (!gQueries[i].id) glGenQueries(1, &gQueries[i].id);
+    if (!gQueries[i].id) { GLuint id = 0; GLQ_SYNC(pGenQueries(1, &id)); gQueries[i].id = id; }
     gQueries[i].stage = stage;
-    glBeginQuery(kTimeElapsed, gQueries[i].id);
+    { GLuint id = gQueries[i].id; GLQ(pBeginQuery(kTimeElapsed, id)); }
     gActiveQuery = i;
     return;
   }
 }
 void diagQueryEnd() {
   if (gActiveQuery < 0) return;
-  glEndQuery(kTimeElapsed);
+  GLQ(pEndQuery(kTimeElapsed));
   gQueries[gActiveQuery].pending = true;
   gActiveQuery = -1;
 }

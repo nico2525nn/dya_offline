@@ -73,6 +73,8 @@ Stats stats(bool reset);
 }  // namespace glq
 
 // Runs a statement on the GL thread (scalars captured by value), or here when direct.
+// The same, waiting for it (the statement writes results through pointers).
+#define GLQ_SYNC(...) do { if (glq::direct()) { __VA_ARGS__; } else glq::call([&] { __VA_ARGS__; }); } while (0)
 #define GLQ(...) do { if (glq::direct()) { __VA_ARGS__; } else glq::push([=] { __VA_ARGS__; }); } while (0)
 
 inline EGLBoolean glq_eglMakeCurrent(EGLDisplay d, EGLSurface dr, EGLSurface rd, EGLContext c) {
