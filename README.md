@@ -1,104 +1,27 @@
 # dya-offline（ダイナマイト野球 オフライン版・個人用）
 
-Android 版ブラウザゲーム「ダイナマイト野球」（https://dya.jp/d11/）を、個人利用のためにオフラインでも遊べるようにした Android アプリです。
+ブラウザゲーム「ダイナマイト野球」（https://dya.jp/d11/）を、Android でオフラインでも軽く遊べるようにした個人用アプリです。
 
-## 注意
+![ネイティブ実行と WebView の比較（Xperia 1 III、打撃画面）](tools/lab/dya_native_vs_webview.png)
 
-- 原作（Splax / dya.jp）のゲームファイル・操作説明は、このリポジトリにもAPKにも含みません。アプリが初回起動時に公式サイトから取得し、端末内でパッチを当てます。
-- 取得したファイルは個人利用のみを想定しています。再配布・公開はしないでください。
-- 非公式のツールで、公式とは無関係です。
-- ライセンス: このリポジトリのコード（`android/`、`tools/`、パッチ定義）は GPL-3.0-or-later です（`LICENSE`）。原作の権利には影響しません。
+## 概要
 
-## 機能
+- 初回起動時に公式サイトからゲームを取得し、端末内でパッチを当てます。原作（Splax / dya.jp）のファイルは、リポジトリにも APK にも含みません。再配布はしないでください。非公式で、公式とは無関係です。
+- 既定は自作のネイティブ実行（V8 16、WebGL/Canvas を GLES で実装）です。使えない端末では自動で WebView に切り替わります。画質は原作と同じです。
+- CPU 対戦と操作説明はオフラインで動きます。オンライン対戦もアプリ内で遊べます。
+- 通信は許可リスト方式です。許可するのは `db.dya.jp`・`sv2.splaxserver.net`・`play.splax.net`（オンライン用）だけで、広告・解析・外部サイトは遮断します。
+- 公式サイトが更新されると、起動時に知らせます（約 4KB の確認通信）。
 
-| 機能 | 動作 |
-| --- | --- |
-| CPU対戦（練習／ふつう／つよい／強すぎ） | オフラインで動作（原作の CPU 対戦ロジックをそのまま使用） |
-| 操作説明 | 取得時に端末へ保存。オフラインで閲覧可 |
-| オンライン対戦 | ネット接続時のみ（公式サーバー）。ロビー接続まで確認済み。ルーム共有は Android の共有画面、メールはメールアプリで行う |
-| 外部サイトへのリンク（ゲーム一覧、宣伝バナー、YouTube など） | 開かない。「アプリ内では開けません」と表示する |
-| 戻るキー | 操作説明では 1 ページずつ戻る。それ以外は終了確認を表示（Android 13 以降は予測型の戻る操作に対応） |
-| データ更新 | 終了確認の「設定」→「データ更新」で再取得（オンライン時のみ） |
-| 公式サイトの更新 | 起動時（オンライン時、3 時間に 1 回まで）に `m.html`（約 4KB）と `dya.js` のヘッダーだけを見て、新しい版があれば一度だけ知らせる。取り直すかはユーザーが選ぶ（「設定」の項目にも表示） |
-| 実行エンジン | 既定はネイティブ実行（WebView を使わずに同じゲームファイルを動かす、`docs/native-runtime.md`）。終了確認の「設定」→「実行エンジン切替」で WebView に切り替えられる。ネイティブ実行を起動できない端末（GLES 3 が無いなど）では自動で WebView を使う |
+## ビルド
 
-## 公式サイトが更新されたとき
-
-- 取得したデータは、アプリの更新でパッチの版（`patchVersion`）が上がったときか、「データ更新」を選んだときだけ取り直します。
-- 取り直しは全ファイルの取得とパッチ適用がすべて済んでから入れ替えます。失敗したときは今のデータのまま遊べます（「今のデータで続ける」）。
-- パッチには必須のもの（オフライン化、オフライン時のガード）と、任意のもの（`"optional": true`：広告タグの除去、描画の最適化、広告枠の抑止、シェアの経路）があります。任意のパッチの目印がサイトの更新で見つからないときは、そのパッチだけを飛ばして進みます（`ready.json` の `skipped` に記録）。広告や解析の通信は、パッチとは別に通信の許可リストで遮断されます。
-- 必須のパッチが合わないとき、または取得するファイルがサイトから無くなったときは、「公式サイトの更新に、このアプリがまだ対応していません」と表示します。パッチ（`assets/setup/patches.json`）やファイル一覧を直したアプリの更新が必要です。
-- 公開中のサイトに対する確認: サイトのファイルを任意のフォルダに取得して `SRC_DIR=<folder> node tools/check_patches.js`（終了コード 0: 全部一致、2: 任意のパッチだけ合わない、1: 必須のパッチが合わない）。
-
-## 通信の制限
-
-通信は既定で遮断します（許可リスト方式）。どちらの実行エンジンでも同じ規則です（ネイティブ実行では Java 側の `Host.http`・`WsClient` が同じ許可リストを確認します）。
-
-- `dya.jp`: 端末内に保存したファイルだけを返します。サイトへは出ません（テレメトリの送信も遮断）。
-- `db.dya.jp`、`sv2.splaxserver.net`、`play.splax.net`: オンライン対戦とアカウントにだけ許可します。
-- それ以外（広告、解析、外部サイト）: すべて遮断します。
-- 外部ブラウザは起動しません。遮断した通信は logcat（タグ `DYAOffline`）に、ホスト名だけ記録されます。
-- 配信する HTML には Content-Security-Policy を付けます。許可するのは dya.jp の資源と、上の 3 つのオンラインホストだけです。
-- WebView の Safe Browsing と利用統計は manifest で無効にしています（Google への送信を止めるため）。
-
-## 軽量化・パッチ内容
-
-パッチは `android/app/src/main/assets/setup/patches.json` にまとめています。各操作は必ず1回だけ一致する必要があり、一致しなければ取得をエラーとして止めます。
-
-- Twitter 共有のリンクを、ブラウザではなくアプリ内の共有処理に通す
-- 広告・アクセス解析の読み込みを停止、横の広告 iframe を無効化
-- オフライン時のオンラインタブ・ログインの誤操作をガード（案内を表示）
-- オフライン時は IP チェック通信を送らない
-
-描画解像度は元のゲームの自動調整に任せています。上限は設けていません。
-
-APK は約 17MB です（大半はネイティブ実行の V8 と描画ライブラリで、arm64-v8a と x86_64 の 2 種類を含みます）。初回取得で端末に約 14MB（ゲーム約 10.4MB、操作説明約 3.7MB）を保存します。
-
-ネイティブ実行は、JIT 付きの V8 をアプリのプロセス内で動かします。WebView のようなプロセス分離と自動更新はありません。詳しくは `docs/native-runtime.md` の「Security model and its limits」を参照してください。
-
-## 必要なもの（ビルド）
-
-- JDK（`javac`、`keytool`）
-- Android SDK（build-tools 36.0.0、platforms android-36）
-- Android NDK 27.1.12297006（`ANDROID_NDK_ROOT` で別の場所も指定可）。ソースからビルドした V8 を使う場合は、その V8 と同じ版以上の libc++ を含む NDK（30.0.16248370 で確認）。インストール済みの中で最新の NDK を使います
-- CMake と Ninja（SDK マネージャーの cmake に同梱）
-- `zip`、`curl`、`unzip`、`tar`、`sha256sum`
-- V8：`tools/build_v8.sh` でソースからビルドした V8 16（`~/.cache/dya-v8/dist`）。Linux x86_64、ネットワーク接続、空きディスク約 25GB、1 時間以上かかります。成果物はコミットしません。これがない場合は、旧版のビルド済み V8 10 を npm から取得して使います（SHA-256 を確認し、`build/` に保存）
-- `adb`（インストール用）
-
-## ビルドと導入
+JDK、Android SDK（build-tools 36.0.0、android-36）、NDK、CMake/Ninja が必要です。
 
 ```sh
-./tools/build_v8.sh               # V8 をソースからビルド（初回のみ。arm64-v8a と x86_64）
-./tools/build_apk.sh              # build/DYAOffline.apk（通常版）
-DYA_DEBUG=1 ./tools/build_apk.sh  # デバッグ版（WebView の DevTools とネイティブ実行のデバッグ用ソケット有効）
-DYA_VERSION_CODE=2 ./tools/build_apk.sh  # 版番号を上げる場合（任意）
+./tools/build_v8.sh    # V8 をソースからビルド（初回のみ。約 25GB・1 時間以上）
+./tools/build_apk.sh   # build/DYAOffline.apk（DYA_DEBUG=1 でデバッグ版）
 adb install -r build/DYAOffline.apk
 ```
 
-初回起動時は、インターネット接続があれば自動で取得・パッチ適用を行います（取得画面に進捗を表示）。失敗した場合は「再試行」を押してください。
+詳細は `docs/native-runtime.md`、パッチは `android/app/src/main/assets/setup/patches.json`（検査は `node tools/check_patches.js`）、サードパーティは `THIRD_PARTY.md` を見てください。
 
-## 開発用ツール（任意）
-
-- `tools/mirror.sh`、`tools/mirror_manual.js`: 原作ファイルを `src/original/` に取得します（このフォルダは `.gitignore` 済み）。取得する一覧は `setup/game-files.txt` と `setup/manual-files.txt` と同じです。
-- `node tools/check_patches.js`: `patches.json` の各操作が原作に対して1回だけ一致するかを検査します。サイト側の更新でパッチが外れた場合に使ってください。
-
-## 構成
-
-- `android/app/src/main/java/jp/dya/offline/MainActivity.java`: WebView、取得画面、ローカルファイルの配信、通信の遮断、共有、戻るキー
-- `android/app/src/main/java/jp/dya/offline/SiteSync.java`: 取得・保存・パッチ適用（一時フォルダに組み立て、旧データを残したまま差し替え、起動時に復旧）
-- `android/app/src/main/java/jp/dya/offline/PatchEngine.java`: `patches.json` の適用
-- `android/app/src/main/assets/setup/`: `patches.json`、取得するファイル一覧（ファイル名のみ）
-- `android/app/src/main/cpp/`: ネイティブ実行（V8 の組み込み、WebGL と Canvas 2D の GLES 実装、音声）
-- `android/app/src/main/java/jp/dya/offline/rt/`: ネイティブ実行の Java 側（画面、通信、文字の描画、ダイアログ）
-- `android/app/src/main/assets/runtime/prelude.js`: ネイティブ実行のブラウザ環境（DOM/BOM の模倣）
-- `android/app/src/main/assets/licenses/`: 同梱するサードパーティのライセンス本文（`THIRD_PARTY.md`）
-
-## 既知の制限
-
-- 公式サイトの更新でパッチの対象箇所が変わると、取得はエラーになります（原作の動作を壊さないため、未適用では起動しません）。取得が途中で止まっても、既存のデータは壊れません（新旧を入れ替えるとき、古いデータを残してから差し替え、起動時に途中状態から復旧します）。
-- 取得の処理はプロセス内で 1 つずつしか動きません。取得中に画面を閉じても、取得は中断されます。
-- 大きい画面（タブレットなど）では、Android 16 以降の仕様で縦向きを固定できず、横向きでも表示されます。
-- オンライン対戦の実際の対戦（相手プレイヤーとの試合）は、1 人では確認できていません。
-- バットカーソルは元のゲームどおり、指の移動量の 0.5 倍で動きます（1:1 にすると細かい操作がしにくかったため、変更しません）。
-- ネイティブ実行の CPU 使用量と描画間隔は Xperia 1 III で計測しました（打撃画面、WebView より CPU 時間が約 66% 少なく、描画間隔の中央値は同じ）。
+ライセンス：GPL-3.0-or-later（`LICENSE`）。原作の権利には影響しません。
