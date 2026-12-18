@@ -15,7 +15,7 @@ int gGLOwner = GL_OWNER_NONE;
 // EXT_multisampled_render_to_texture: on tiling GPUs the samples stay in tile memory and are
 // resolved when the tile is written out, so there is no multisampled buffer or resolve blit.
 static int gMsrtt = -1;
-static const int gSamples = 4;   // 4x, close to Skia's path anti-aliasing
+static int samples() { return gDiag.noMsaa ? 0 : 4; }   // 4x, close to Skia's path anti-aliasing
 static PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC pFramebufferTexture2DMultisample = nullptr;
 static PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC pRenderbufferStorageMultisample = nullptr;
 static bool msrtt() {
@@ -270,10 +270,10 @@ void canvasAllocate(Canvas* c) {
     // 4x multisampling for path edges, close to Skia's anti-aliasing; stencil for path fills.
     glGenRenderbuffers(1, &c->msStencil);
     glBindRenderbuffer(GL_RENDERBUFFER, c->msStencil);
-    pRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_DEPTH24_STENCIL8, w, h);
+    pRenderbufferStorageMultisample(GL_RENDERBUFFER, samples(), GL_DEPTH24_STENCIL8, w, h);
     glGenFramebuffers(1, &c->msFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, c->msFbo);
-    pFramebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->tex, 0, 4);
+    pFramebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->tex, 0, samples());
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, c->msStencil);
     st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (st != GL_FRAMEBUFFER_COMPLETE) LOGE("canvas %d msrtt fbo incomplete 0x%x", c->id, st);
@@ -284,10 +284,10 @@ void canvasAllocate(Canvas* c) {
     // 4x multisampling for path edges, close to Skia's anti-aliasing; stencil for path fills.
     glGenRenderbuffers(1, &c->msColor);
     glBindRenderbuffer(GL_RENDERBUFFER, c->msColor);
-    glRenderbufferStorageMultisample(GL_RENDERBUFFER, gSamples, GL_RGBA8, w, h);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples(), GL_RGBA8, w, h);
     glGenRenderbuffers(1, &c->msStencil);
     glBindRenderbuffer(GL_RENDERBUFFER, c->msStencil);
-    glRenderbufferStorageMultisample(GL_RENDERBUFFER, gSamples, GL_DEPTH24_STENCIL8, w, h);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples(), GL_DEPTH24_STENCIL8, w, h);
     glGenFramebuffers(1, &c->msFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, c->msFbo);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, c->msColor);

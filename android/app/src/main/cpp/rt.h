@@ -87,6 +87,7 @@ struct Canvas {
   int back = 0, shown = -1;
   bool presentDirty = true;   // drawn since the last presentation
   bool needClear = false;     // WebGL: the drawing buffer is to be cleared before its next use (done lazily)
+  bool dsInvalid = false;     // WebGL: depth/stencil discarded (gDiag.invalidate) since the last clear of them
   void* ctx = nullptr;    // Canvas2D* or WebGL*
 };
 
@@ -142,6 +143,7 @@ void webglDestroy(void* g);                 // a WebGL canvas' context state, wh
 void webglBeginCanvasUse(Canvas* c);        // rebind the drawing buffer if WebGL had it bound
 void webglRestoreState();                   // after the runtime drew with its own GL state
 void webglReset();
+void webglLeaving();                        // another user of GL takes over from WebGL (gDiag.invalidate)
 
 // canvas2d.cc
 void installCanvas2D(v8::Isolate* iso, v8::Local<v8::Object> host);
@@ -171,5 +173,21 @@ double num(v8::Local<v8::Context> ctx, v8::Local<v8::Value> v, double def = 0);
 v8::Local<v8::String> v8str(v8::Isolate* iso, const char* s);
 void setFn(v8::Isolate* iso, v8::Local<v8::Object> obj, const char* name, v8::FunctionCallback cb, v8::Local<v8::Value> data = {});
 void markDirty();       // something visible changed; composite at the end of this task
+
+// Switches for measuring on a device (set by __host.diag() in debuggable builds; release builds
+// keep the defaults). The first group only measures; the second group are candidate changes.
+struct Diag {
+  bool finish = false;        // glFinish after each stage of a frame and time it (CPU wall)
+  bool query = false;         // GPU time of each stage with GL_TIME_ELAPSED queries
+  bool noMsaa = false;        // 2D canvases without multisampling (diagnosis only: changes pixels)
+  bool invalidate = false;    // discard depth/stencil no longer needed (WebGL after presenting, 2D path stencil)
+  bool opaqueNoBlend = false; // composite opaque layers without blending
+  bool ring = false;          // Canvas2D vertices through one buffer with sub-uploads instead of glBufferData per draw
+};
+extern Diag gDiag;
+struct DiagStats { double frames = 0, jsMs = 0, drawFinishMs = 0, compMs = 0, compFinishMs = 0, swapMs = 0, gpuDrawMs = 0, gpuCompMs = 0, gpuFrames = 0, invalidated = 0, unsafe = 0; };
+void diagQueryBegin(int stage);   // 0: the frame's WebGL and 2D drawing, 1: composition
+void diagQueryEnd();
+extern DiagStats gDiagStats;
 
 }  // namespace rt

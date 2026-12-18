@@ -59,6 +59,7 @@ def start(apk, extra=()):
         except Exception: pass
     else: sys.exit('title not reached')
     time.sleep(3)   # images still decoding
+    if os.environ.get('DIAG'): print('diag', js('JSON.stringify(__host.diag(%s))' % os.environ['DIAG']))   # debuggable builds with __host.diag
     return js(open(S + '/lab.js').read())
 def run(n):
     js('__lab.run(%d)' % n)

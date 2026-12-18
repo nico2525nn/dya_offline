@@ -215,6 +215,7 @@ static void ensurePrograms() {
 // Our GL state for drawing into cv (only re-sent when someone else used GL in between).
 static void bindTarget(Canvas* cv) {
   if (gGLOwner == GL_OWNER_C2D && gBound == cv) return;
+  if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
   ensurePrograms();
   glBindFramebuffer(GL_FRAMEBUFFER, cv->msFbo);
   glViewport(0, 0, cv->w, cv->h);
@@ -256,6 +257,23 @@ static void setBlend(const std::string& op) {
   else glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // source-over (premultiplied)
 }
 
+// Vertex uploads: glBufferData per draw, or (gDiag.ring) sub-uploads into one buffer store that is
+// replaced (orphaned) only when full. Returns the byte offset of the data.
+struct Ring { GLsizeiptr cap = 0, pos = 0; };
+static Ring gQuadRing, gSolidRing;
+static GLsizeiptr upload(Ring& r, const void* p, GLsizeiptr n, GLsizeiptr align) {
+  if (!gDiag.ring) { glBufferData(GL_ARRAY_BUFFER, n, p, GL_STREAM_DRAW); r.cap = 0; return 0; }
+  GLsizeiptr off = (r.pos + align - 1) / align * align;
+  if (r.cap < n || off + n > r.cap) {
+    r.cap = std::max<GLsizeiptr>(n, (GLsizeiptr)1 << 20);
+    glBufferData(GL_ARRAY_BUFFER, r.cap, nullptr, GL_STREAM_DRAW);   // draws in flight keep the old store
+    off = 0;
+  }
+  glBufferSubData(GL_ARRAY_BUFFER, off, n, p);
+  r.pos = off + n;
+  return off;
+}
+
 void c2dFlush() {
   if (gBatch.empty()) return;
   Canvas* cv = gBatchTarget;
@@ -265,14 +283,14 @@ void c2dFlush() {
   glUniform2f(uQuadSize, (float)cv->w, (float)cv->h);
   glBindVertexArray(gQuadVao);
   glBindBuffer(GL_ARRAY_BUFFER, gQuadVbo);
-  glBufferData(GL_ARRAY_BUFFER, gBatch.size() * sizeof(Vtx), gBatch.data(), GL_STREAM_DRAW);
+  GLsizeiptr off = upload(gQuadRing, gBatch.data(), (GLsizeiptr)(gBatch.size() * sizeof(Vtx)), sizeof(Vtx));
   if (gBatchTex) {
     glBindTexture(GL_TEXTURE_2D, gBatchTex);
     GLint f = gBatchSmooth ? GL_LINEAR : GL_NEAREST;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
   }
-  glDrawArrays(GL_TRIANGLES, 0, (GLsizei)gBatch.size());
+  glDrawArrays(GL_TRIANGLES, (GLint)(off / sizeof(Vtx)), (GLsizei)gBatch.size());
   if (gBatchTex && !gBatchSmooth) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -320,8 +338,8 @@ static void drawSolid(Canvas2D* c, std::vector<float>& v, GLenum mode, const flo
   glUniform4fv(uColor, 1, color);
   glBindVertexArray(gSolidVao);
   glBindBuffer(GL_ARRAY_BUFFER, gSolidVbo);
-  glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(float), v.data(), GL_STREAM_DRAW);
-  glDrawArrays(mode, 0, (GLsizei)(v.size() / 2));
+  GLsizeiptr off = upload(gSolidRing, v.data(), (GLsizeiptr)(v.size() * sizeof(float)), 2 * sizeof(float));
+  glDrawArrays(mode, (GLint)(off / (2 * sizeof(float))), (GLsizei)(v.size() / 2));
   glBindVertexArray(0);
 }
 
@@ -362,6 +380,10 @@ static void fillPolygons(Canvas2D* c, const std::vector<std::vector<Pt>>& polys,
   std::vector<float> q = {minx, miny, maxx, miny, minx, maxy, maxx, maxy};
   drawSolid(c, q, GL_TRIANGLE_STRIP, pc);
   glDisable(GL_STENCIL_TEST);
+  if (gDiag.invalidate) {   // the stencil is cleared before every path: its contents are not needed
+    GLenum att = GL_DEPTH_STENCIL_ATTACHMENT;
+    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
+  }
 }
 
 static Pt xf(const State& s, float x, float y) { return {s.m[0] * x + s.m[2] * y + s.m[4], s.m[1] * x + s.m[3] * y + s.m[5]}; }
@@ -450,6 +472,7 @@ void c2dReset() {   // the GL context is going away with all its objects
   gTpl.Reset();
   clearStrCaches();
   gSolidProg = gSolidVao = gSolidVbo = 0;
+  gQuadRing = Ring(); gSolidRing = Ring();
   gQuadProg = gQuadVao = gQuadVbo = 0;
   gAtlas = 0;
   gBatch.clear();

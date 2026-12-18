@@ -430,6 +430,20 @@ static void bufferSubData(const FunctionCallbackInfo<Value>& a) {
   if (t == GL_ELEMENT_ARRAY_BUFFER && info->data.size() >= (size_t)off + b.n) memcpy(info->data.data() + (size_t)off, b.p, b.n);
 }
 static void checkFramebufferStatus(const FunctionCallbackInfo<Value>& a) { CTX; if (!G(a)) return; a.GetReturnValue().Set((uint32_t)glCheckFramebufferStatus(U(0))); }
+// gDiag.invalidate: when another user of GL takes over while the drawing buffer is bound, its
+// depth/stencil are discarded (the frame's 3D drawing is done); a later draw that would read them
+// before they are cleared again is counted (gDiagStats.unsafe): measurements only.
+void webglLeaving() {
+  WebGL* g = gCurGL;
+  if (!gDiag.invalidate || !g || g->framebuffer || g->canvas->dsInvalid || !g->canvas->changed) return;
+  GLenum att = GL_DEPTH_STENCIL_ATTACHMENT;
+  glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
+  g->canvas->dsInvalid = true;
+  gDiagStats.invalidated++;
+}
+static inline void checkDs(WebGL* g) {
+  if (g->canvas->dsInvalid && !g->framebuffer && (g->caps[2] || g->caps[3])) gDiagStats.unsafe++;
+}
 // Drawing into the drawing buffer (not into a framebuffer object) changes what is shown.
 static inline void drew(WebGL* g) {
   if (g && !g->framebuffer) { g->canvas->changed = true; g->canvas->presentDirty = true; if (g->canvas->inLayers) markDirty(); }
@@ -438,6 +452,7 @@ static inline void drew(WebGL* g) {
 static void lazyClear(WebGL* g) {
   if (!g || g->framebuffer || !g->canvas->needClear) return;
   g->canvas->needClear = false;
+  g->canvas->dsInvalid = false;
   if (g->caps[4]) glDisable(GL_SCISSOR_TEST);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glDepthMask(GL_TRUE);
@@ -465,6 +480,7 @@ static void clear(const FunctionCallbackInfo<Value>& a) {
                  (g->stWriteMask[0] & 0xff) == 0xff && (g->stWriteMask[1] & 0xff) == 0xff;
     if (whole) g->canvas->needClear = false; else lazyClear(g);
   }
+  if (!g->framebuffer && (m & GL_DEPTH_BUFFER_BIT) && !g->caps[4] && g->depthMask) g->canvas->dsInvalid = false;
   glClear(m);
   drew(g);
 }
@@ -519,13 +535,13 @@ static void enableVertexAttribArray(const FunctionCallbackInfo<Value>& a) { setA
 static void drawArrays(const FunctionCallbackInfo<Value>& a) {
   CTX; auto g = G(a); if (!g) return;
   if (!checkDrawArrays(g, I(1), I(2), 1)) return;
-  lazyClear(g); glDrawArrays(U(0), I(1), I(2)); drew(g);
+  lazyClear(g); checkDs(g); glDrawArrays(U(0), I(1), I(2)); drew(g);
 }
 static void drawElements(const FunctionCallbackInfo<Value>& a) {
   CTX; auto g = G(a); if (!g) return;
   int64_t off = offsetOf(num(ctx, a[3]));
   if (!checkDrawElements(g, I(1), U(2), off, 1)) return;
-  lazyClear(g); glDrawElements(U(0), I(1), U(2), (const void*)(intptr_t)off); drew(g);
+  lazyClear(g); checkDs(g); glDrawElements(U(0), I(1), U(2), (const void*)(intptr_t)off); drew(g);
 }
 static void finish(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; glFinish(); }
 static void flush(const FunctionCallbackInfo<Value>& a) { if (!G(a)) return; glFlush(); }

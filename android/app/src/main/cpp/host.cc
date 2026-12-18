@@ -256,6 +256,83 @@ static void gcStart(v8::Isolate*, v8::GCType type, v8::GCCallbackFlags) {
 }
 static void gcEnd(v8::Isolate*, v8::GCType, v8::GCCallbackFlags) { gGc.ms += monoMs() - gGc.t0; }
 
+Diag gDiag;
+DiagStats gDiagStats;
+
+// GPU time per stage (GL_EXT_disjoint_timer_query: GL_TIME_ELAPSED with the core query calls);
+// results are collected a few frames later, when available.
+static const GLenum kTimeElapsed = 0x88BF;
+static int gHasTimer = -1;
+struct GpuQuery { GLuint id = 0; int stage = 0; bool pending = false; };
+static GpuQuery gQueries[16];
+static int gActiveQuery = -1;
+static void diagQueryPoll() {
+  for (auto& q : gQueries) {
+    if (!q.pending) continue;
+    GLuint avail = 0;
+    glGetQueryObjectuiv(q.id, GL_QUERY_RESULT_AVAILABLE, &avail);
+    if (!avail) continue;
+    GLuint ns = 0;
+    glGetQueryObjectuiv(q.id, GL_QUERY_RESULT, &ns);
+    (q.stage == 0 ? gDiagStats.gpuDrawMs : gDiagStats.gpuCompMs) += ns / 1e6;
+    if (q.stage == 1) gDiagStats.gpuFrames++;
+    q.pending = false;
+  }
+}
+void diagQueryBegin(int stage) {
+  if (!gDiag.query || gActiveQuery >= 0) return;
+  if (gHasTimer < 0) {
+    const char* ext = (const char*)glGetString(GL_EXTENSIONS);
+    gHasTimer = ext && strstr(ext, "GL_EXT_disjoint_timer_query") ? 1 : 0;
+    LOGI("GPU timer queries: %s", gHasTimer ? "yes" : "no");
+  }
+  if (!gHasTimer) return;
+  diagQueryPoll();
+  for (int i = 0; i < 16; i++) {
+    if (gQueries[i].pending) continue;
+    if (!gQueries[i].id) glGenQueries(1, &gQueries[i].id);
+    gQueries[i].stage = stage;
+    glBeginQuery(kTimeElapsed, gQueries[i].id);
+    gActiveQuery = i;
+    return;
+  }
+}
+void diagQueryEnd() {
+  if (gActiveQuery < 0) return;
+  glEndQuery(kTimeElapsed);
+  gQueries[gActiveQuery].pending = true;
+  gActiveQuery = -1;
+}
+
+// __host.diag({finish, query, noMsaa, invalidate, opaqueNoBlend, ring}) (debuggable builds)
+static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  auto ctx = iso->GetCurrentContext();
+  if (a[0]->IsObject()) {
+    auto o = a[0].As<v8::Object>();
+    auto get = [&](const char* k, bool* dst) {
+      v8::Local<v8::Value> v;
+      if (o->Get(ctx, v8str(iso, k)).ToLocal(&v) && !v->IsUndefined()) *dst = v->BooleanValue(iso);
+    };
+    bool msaa0 = gDiag.noMsaa;
+    get("finish", &gDiag.finish); get("query", &gDiag.query); get("noMsaa", &gDiag.noMsaa);
+    get("invalidate", &gDiag.invalidate); get("opaqueNoBlend", &gDiag.opaqueNoBlend); get("ring", &gDiag.ring);
+    if (msaa0 != gDiag.noMsaa) {   // 2D canvases get their buffers again (contents are lost: the page redraws)
+      for (auto& kv : gRt->canvases) if (kv.second->kind == CanvasKind::C2D) { canvasAllocate(kv.second.get()); c2dResetGLState(); }
+      gRt->dirty = true;
+    }
+  }
+  auto r = v8::Object::New(iso);
+  r->Set(ctx, v8str(iso, "finish"), v8::Boolean::New(iso, gDiag.finish)).Check();
+  r->Set(ctx, v8str(iso, "query"), v8::Boolean::New(iso, gDiag.query)).Check();
+  r->Set(ctx, v8str(iso, "timerQuery"), v8::Integer::New(iso, gHasTimer)).Check();
+  r->Set(ctx, v8str(iso, "noMsaa"), v8::Boolean::New(iso, gDiag.noMsaa)).Check();
+  r->Set(ctx, v8str(iso, "invalidate"), v8::Boolean::New(iso, gDiag.invalidate)).Check();
+  r->Set(ctx, v8str(iso, "opaqueNoBlend"), v8::Boolean::New(iso, gDiag.opaqueNoBlend)).Check();
+  r->Set(ctx, v8str(iso, "ring"), v8::Boolean::New(iso, gDiag.ring)).Check();
+  a.GetReturnValue().Set(r);
+}
+
 static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   auto ctx = iso->GetCurrentContext();
@@ -288,11 +365,20 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
     o->Set(ctx, v8str(iso, "gcMajor"), v8::Number::New(iso, gGc.major)).Check();
     o->Set(ctx, v8str(iso, "gcMs"), v8::Number::New(iso, gGc.ms)).Check();
   }
+  {
+    auto dg = v8::Object::New(iso);
+    const DiagStats& s = gDiagStats;
+    std::pair<const char*, double> f[] = {{"frames", s.frames}, {"jsMs", s.jsMs}, {"drawFinishMs", s.drawFinishMs}, {"compMs", s.compMs},
+                                          {"compFinishMs", s.compFinishMs}, {"swapMs", s.swapMs}, {"gpuDrawMs", s.gpuDrawMs},
+                                          {"gpuCompMs", s.gpuCompMs}, {"gpuFrames", s.gpuFrames}, {"invalidated", s.invalidated}, {"unsafe", s.unsafe}};
+    for (auto& kv : f) dg->Set(ctx, v8str(iso, kv.first), v8::Number::New(iso, kv.second)).Check();
+    o->Set(ctx, v8str(iso, "diag"), dg).Check();
+  }
   bool reset = a.Length() > 0 && a[0]->BooleanValue(iso);
   CompStats cs = compStats(reset);
   o->Set(ctx, v8str(iso, "compositorFrames"), v8::Number::New(iso, cs.frames)).Check();
   o->Set(ctx, v8str(iso, "compositorMs"), v8::Number::New(iso, cs.ms)).Check();
-  if (reset) { gStats = {}; gGc = {}; }
+  if (reset) { gStats = {}; gGc = {}; gDiagStats = {}; }
   a.GetReturnValue().Set(o);
 }
 
@@ -620,6 +706,7 @@ static void composite() {
   CompFrame f;
   float d = gRt->density;
   if (compInline()) {
+    if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
     // same context: the canvases' own textures are drawn as they are, in order
     for (auto& l : gRt->layers) {
       Canvas* c = canvasById(l.canvas);
@@ -799,6 +886,7 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
     setFn(iso, host, "stats", H_stats);
     setFn(iso, host, "profStart", H_profStart);
     setFn(iso, host, "profStop", H_profStop);
+    setFn(iso, host, "diag", H_diag);
     iso->AddGCPrologueCallback(gcStart);
     iso->AddGCEpilogueCallback(gcEnd);
   }
@@ -856,13 +944,22 @@ JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
   // Choreographer frame time (CLOCK_MONOTONIC ms) in performance.now() terms
   double t0 = monoMs(), c0 = cpuMs();
   v8::Local<v8::Value> a[] = {v8::Number::New(gRt->iso, ts - gRt->t0)};
+  diagQueryBegin(0);
   auto r = callRt("frame", 1, a);
   double c1 = cpuMs();
   afterTask();
   double c2 = cpuMs();
   bool drew = gRt->dirty;
+  double w1 = monoMs();
+  if (drew && (gDiag.finish || gDiag.query)) {
+    c2dFlush();   // the frame's 2D drawing belongs to this stage
+    diagQueryEnd();
+    if (gDiag.finish) { glFinish(); gDiagStats.drawFinishMs += monoMs() - w1; }
+  } else diagQueryEnd();
+  double w2 = monoMs();
   if (gRt->dirty) composite();   // the only place frames are composited (once per vsync)
   double c3 = cpuMs();
+  if (drew) { gDiagStats.frames++; gDiagStats.jsMs += w1 - t0; gDiagStats.compMs += monoMs() - w2; }
   if (drew) { gStats.renderFrames++; gStats.cpuRender += c3 - c0; }
   double wall = monoMs() - t0;
   if (wall > 8) gStats.slow8++;
