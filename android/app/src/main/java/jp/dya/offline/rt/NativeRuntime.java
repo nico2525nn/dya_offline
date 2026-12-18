@@ -192,17 +192,23 @@ public final class NativeRuntime {
     // ------------------------------------------------------------ frames and timers (JS thread)
 
     private final Choreographer.FrameCallback frameCallback = new Choreographer.FrameCallback() {
-        @Override public void doFrame(long frameTimeNanos) {
-            framePosted = false;
-            if (destroyed) return;
-            if (paused) { framePosted = true; return; }   // re-posted on resume
-            long t0 = System.nanoTime();
-            touches.deliverAll(touchSink);
-            int r = nFrame(frameTimeNanos / 1e6);
-            if ((r & 4) == 0) reportWork(System.nanoTime() - t0);   // 4: native ADPF switch (debuggable builds)
-            if ((r & 1) != 0) requestFrame();
-        }
+        @Override public void doFrame(long frameTimeNanos) { frame(frameTimeNanos, 0, 0); }
     };
+    // API 33+: the frame's vsync id goes with it (SurfaceControl transactions carry it, as the
+    // system's own buffer queues do, so SurfaceFlinger shows each frame on the vsync it was made for)
+    private Object vsyncCallback;
+
+    private void frame(long frameTimeNanos, long vsyncId, long expectedPresentNanos) {
+        framePosted = false;
+        if (destroyed) return;
+        if (paused) { framePosted = true; return; }   // re-posted on resume
+        long t0 = System.nanoTime();
+        touches.deliverAll(touchSink);
+        nVsync(vsyncId, expectedPresentNanos);
+        int r = nFrame(frameTimeNanos / 1e6);
+        if ((r & 4) == 0) reportWork(System.nanoTime() - t0);   // 4: native ADPF switch (debuggable builds)
+        if ((r & 1) != 0) requestFrame();
+    }
 
     // ADPF: tell the system how long each frame's work takes on the JS and compositor threads, so
     // the CPU is clocked for the display's frame deadline (as HWUI does for its RenderThread).
@@ -236,7 +242,17 @@ public final class NativeRuntime {
     void requestFrame() {
         if (framePosted || choreographer == null) return;
         framePosted = true;
-        choreographer.postFrameCallback(frameCallback);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            if (vsyncCallback == null) {
+                vsyncCallback = (Choreographer.VsyncCallback) data -> {
+                    Choreographer.FrameTimeline ft = data.getPreferredFrameTimeline();
+                    frame(data.getFrameTimeNanos(), ft.getVsyncId(), ft.getExpectedPresentationTimeNanos());
+                };
+            }
+            choreographer.postVsyncCallback((Choreographer.VsyncCallback) vsyncCallback);
+        } else {
+            choreographer.postFrameCallback(frameCallback);
+        }
     }
 
     void setWake(double delayMs) {
@@ -314,6 +330,7 @@ public final class NativeRuntime {
     static native void nSurface(Surface surface);
     /** Bit 0: more frames wanted; bit 1: something was drawn (composited). */
     static native int nFrame(double frameTimeMs);
+    static native void nVsync(long vsyncId, long expectedPresentNanos);
     static native double nTimers();
     static native void nTouch(int type, int[] ids, float[] xs, float[] ys, int changed);
     static native void nFileDone(int id, int status, String headers, byte[] body);

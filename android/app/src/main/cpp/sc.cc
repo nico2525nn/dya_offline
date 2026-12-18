@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <type_traits>
 
@@ -43,7 +44,10 @@ static struct {
   void (*getControls)(SStats*, SC***, size_t*);
   void (*releaseControls)(SC**);
   int (*prevReleaseFence)(SStats*, SC*);
+  void (*setFrameTimeline)(STx*, int64_t);   // API 33
 } F;
+static int64_t gVsyncId = 0;
+void scSetVsync(int64_t id) { gVsyncId = id; }
 static PFNEGLCREATESYNCKHRPROC pCreateSync = nullptr;
 static PFNEGLDESTROYSYNCKHRPROC pDestroySync = nullptr;
 static PFNEGLDUPNATIVEFENCEFDANDROIDPROC pDupFence = nullptr;
@@ -73,6 +77,7 @@ bool scSupported() {
   sym(F.getControls, "ASurfaceTransactionStats_getASurfaceControls");
   sym(F.releaseControls, "ASurfaceTransactionStats_releaseASurfaceControls");
   sym(F.prevReleaseFence, "ASurfaceTransactionStats_getPreviousReleaseFenceFd");
+  F.setFrameTimeline = (void (*)(STx*, int64_t))dlsym(h, "ASurfaceTransaction_setFrameTimeline");   // optional
   pCreateSync = (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
   pDestroySync = (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
   pDupFence = (PFNEGLDUPNATIVEFENCEFDANDROIDPROC)eglGetProcAddress("eglDupNativeFenceFDANDROID");
@@ -132,6 +137,7 @@ static void dropAll() {
 
 bool scSetWindow(ANativeWindow* win) {
   glq::finish(false);   // transactions still recorded for the GL thread go first
+  scApplyDeferred();
   if (gParent) {
     STx* t = F.txCreate();
     for (auto& k : gKids) F.reparent(t, k.sc, nullptr);
@@ -171,7 +177,16 @@ static int frameFence() {
 
 static double nowMs() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
 
-std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers) {
+static std::function<void()> gDeferred;
+void scApplyDeferred() {
+  if (!gDeferred) return;
+  auto f = std::move(gDeferred);
+  gDeferred = nullptr;
+  f();
+}
+
+std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer) {
+  scApplyDeferred();
   std::vector<CompRef> now;
   if (!gParent) { for (auto& l : layers) now.push_back(l.ref); return now; }
   double t0 = nowMs();
@@ -231,18 +246,25 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers) {
       gInFlight.push_back(p);
     }
     // after the frame's GL work: on the GL thread when GL runs there
-    auto apply = [t, p, bufs = std::move(bufs)] {
+    int64_t vsync = gDiag.scTimeline ? gVsyncId : 0;
+    auto apply = [t, p, vsync, bufs = std::move(bufs)] {
       int fence = bufs.empty() ? -1 : frameFence();
       for (auto& b : bufs) {
         F.setBuffer(t, b.sc, b.ahb, fence >= 0 ? dup(fence) : -1);
         AHardwareBuffer_release(b.ahb);
       }
       if (fence >= 0) close(fence);
+      if (vsync > 0 && F.setFrameTimeline) F.setFrameTimeline(t, vsync);
       F.setOnComplete(t, p, onComplete);
       F.txApply(t);
       F.txDelete(t);
     };
-    if (glq::direct()) apply(); else glq::push(std::move(apply));
+    if (defer && glq::direct()) {
+      // applied with the next vsync's frame (scApplyDeferred): its GPU work is under way now
+      glFlush();
+      gDeferred = std::move(apply);
+    } else if (glq::direct()) apply();
+    else glq::push(std::move(apply));
     gStats.txns++;
   } else delete p;
   gStats.ms += nowMs() - t0;

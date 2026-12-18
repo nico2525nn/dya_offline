@@ -158,7 +158,10 @@ bool scSupported();
 bool scActive();                     // a SurfaceControl tree exists for the window
 bool scSetWindow(ANativeWindow* win);   // creates (or with nullptr tears down) the tree
 // Shows the layers (refs are taken over); returns refs that can be released now (already shown).
-std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers);
+// defer: the transaction is applied by scApplyDeferred (the next vsync) instead of now.
+std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer = false);
+void scApplyDeferred();
+void scSetVsync(int64_t vsyncId);   // the frame being made (Choreographer frame timeline)
 struct ScStats { double txns = 0, buffers = 0, ms = 0, releaseWaits = 0, fenceWaits = 0; };
 ScStats scStats(bool reset);
 void scForceOldest();               // a completion that does not come: its buffers are taken back
@@ -219,7 +222,17 @@ struct Diag {
   // Presentation: 0 the runtime composes the canvases into the window and swaps; 1 SurfaceControl
   // layers (API 29+; the display scales and blends, no composite pass); falls back to 0 if unsupported
   int sc = 1;   // default since 0.3.1; unsupported devices keep composing (see applySc)
-  bool scFail = false;   // debug: pretend SurfaceControl cannot be made (tests the fallback)
+  bool scFail = false;
+  // SurfaceControl with pacing 3 on fast displays: the frame's transaction goes to SurfaceFlinger on the
+  // vsync after it was drawn (the one without a frame), when its GPU work is done. Two buffers in one
+  // transaction are latched only once their fences signalled: applied right away, frames the GPU
+  // finished late were shown a vsync late (25 ms intervals at 120 Hz)
+  bool scDefer = false;
+  bool scTimeline = true;
+  // Displays at ~105 Hz or more keep composing: there SurfaceFlinger showed SurfaceControl frames one
+  // vsync early or late in turn (25 / 8 ms intervals for 30-40% of frames at 120 Hz, against 2% composed).
+  // scFast: use SurfaceControl there anyway
+  bool scFast = false;   // transactions carry the frame's vsync id (API 33+)   // debug: pretend SurfaceControl cannot be made (tests the fallback)
   int scUsage = 0;   // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
   // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
   // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's); adpf: 0 the

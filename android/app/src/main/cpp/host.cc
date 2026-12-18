@@ -275,8 +275,9 @@ static void applyFrameRate() {
 // gDiag.sc: show buffers become hardware buffers (or plain textures again) and the window gets
 // (or loses) its SurfaceControl layers. WebGL drawing buffers start again cleared (the page draws
 // every frame); 2D canvases keep their contents (only their presentation copies change).
+static bool gFastDisplay = false;   // vsync under 9.5 ms
 static void applySc() {
-  bool want = gDiag.sc == 1 && scSupported() && gfxRgbxOpaque();
+  bool want = gDiag.sc == 1 && (!gFastDisplay || gDiag.scFast) && scSupported() && gfxRgbxOpaque();
   scSetWindow(nullptr);
   releaseDone(compTakeDone(false));
   if (want != gfxScBuffers()) {
@@ -392,6 +393,12 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
       }
     }
     if (o->Get(ctx, v8str(iso, "scUsage")).ToLocal(&pv) && pv->IsNumber()) gDiag.scUsage = (int)num(ctx, pv);
+    if (o->Get(ctx, v8str(iso, "scFast")).ToLocal(&pv) && !pv->IsUndefined()) {
+      bool f = pv->BooleanValue(iso);
+      if (f != gDiag.scFast) { gDiag.scFast = f; applySc(); }
+    }
+    if (o->Get(ctx, v8str(iso, "scTimeline")).ToLocal(&pv) && !pv->IsUndefined()) gDiag.scTimeline = pv->BooleanValue(iso);
+    if (o->Get(ctx, v8str(iso, "scDefer")).ToLocal(&pv) && !pv->IsUndefined()) { gDiag.scDefer = pv->BooleanValue(iso); scApplyDeferred(); }
     if (o->Get(ctx, v8str(iso, "scFail")).ToLocal(&pv) && !pv->IsUndefined()) {
       bool f = pv->BooleanValue(iso);
       if (f != gDiag.scFail) { gDiag.scFail = f; applySc(); }
@@ -416,6 +423,9 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
   r->Set(ctx, v8str(iso, "pacing"), v8::Integer::New(iso, gDiag.pacing)).Check();
   r->Set(ctx, v8str(iso, "vsyncMs"), v8::Number::New(iso, gVsyncMs)).Check();
   r->Set(ctx, v8str(iso, "sc"), v8::Integer::New(iso, gDiag.sc)).Check();
+  r->Set(ctx, v8str(iso, "scDefer"), v8::Boolean::New(iso, gDiag.scDefer)).Check();
+  r->Set(ctx, v8str(iso, "scFast"), v8::Boolean::New(iso, gDiag.scFast)).Check();
+  r->Set(ctx, v8str(iso, "fastDisplay"), v8::Boolean::New(iso, gFastDisplay)).Check();
   r->Set(ctx, v8str(iso, "jsNice"), v8::Integer::New(iso, gDiag.jsNice)).Check();
   r->Set(ctx, v8str(iso, "affinity"), v8::Integer::New(iso, gDiag.affinity)).Check();
   r->Set(ctx, v8str(iso, "adpf"), v8::Integer::New(iso, gDiag.adpf)).Check();
@@ -825,7 +835,10 @@ static void composite() {
     }
     webglRestoreState();
     diagQueryEnd();
-    for (auto& r : scPresent(sl)) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r); }
+    // pacing 3 on a fast display: the next vsync has no frame, the transaction goes then
+    bool defer = gDiag.scDefer && gDiag.pacing == 3 && gVsyncMs > 0 && gVsyncMs < 8.5;
+    if (defer) callStaticV("requestFrame", "()V");   // a vsync callback comes to apply it
+    for (auto& r : scPresent(sl, defer)) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r); }
     gStats.composites++;
     gStats.compositeMs += monoMs() - t0;
     gRt->dirty = false;
@@ -894,6 +907,7 @@ static void destroyRuntime(JNIEnv* e) {
   adpfClose();
   if (gWindow) { ANativeWindow_release(gWindow); gWindow = nullptr; }
   gLastVsync = gVsyncMs = gLastRun = 0;
+  gFastDisplay = false;
   if (!gRt) { gfxDestroy(); return; }
   auto iso = gRt->iso;
   audioReset();
@@ -1089,6 +1103,9 @@ JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
   }
 }
 
+// The coming frame's vsync id (API 33+, 0 otherwise): SurfaceControl transactions carry it.
+JNIEXPORT void JNICALL RTFN(nVsync)(JNIEnv* e, jclass, jlong vsyncId, jlong expectedPresentNs) { scSetVsync(vsyncId); }
+
 // One Choreographer frame: runs requestAnimationFrame callbacks; returns true if more are pending.
 JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
   if (!gRt) return 0;
@@ -1098,16 +1115,22 @@ JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) {
     if (dv > 2 && dv < 50) gVsyncMs = gVsyncMs <= 0 ? dv : std::min(dv, gVsyncMs * 1.002);
   }
   gLastVsync = ts;
+  {
+    bool fast = gVsyncMs > 0 && gVsyncMs < 9.5;
+    if (fast != gFastDisplay) { gFastDisplay = fast; if (gDiag.sc == 1 && !gDiag.scFast) { v8::HandleScope hs(gRt->iso); applySc(); } }
+  }
   bool skip = gDiag.pacing == 1 && gVsyncMs > 0 && gVsyncMs < 10 && gLastRun > 0 && ts - gLastRun < gVsyncMs * 1.5;
   if (gDiag.pacing == 3 && gLastDrew && gVsyncMs > 0 && gVsyncMs < 8.5 && ts - gLastRun < gVsyncMs * 1.5) skip = true;
   if (skip) {
     double ts0 = monoMs();
+    scApplyDeferred();   // the frame drawn on the previous vsync
     gStats.paced++;   // this vsync gets no animation frame; anything already changed is still shown
     gCompositeRequested = false;
     if (gRt->dirty) { v8::HandleScope hs(gRt->iso); composite(); }
     adpfFrame(false, monoMs() - ts0, gVsyncMs);
     return 1 | (gDiag.adpf != 0 ? 4 : 0);
   }
+  scApplyDeferred();
   gLastRun = ts;
   gLastDrew = false;
   gCompositeRequested = false;
