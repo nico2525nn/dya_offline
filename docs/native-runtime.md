@@ -117,7 +117,7 @@ online lobby). Only the members below were touched.
 - The page code is the game's own files from dya.jp (stored and patched on the device), not
   arbitrary sites, so an attack needs dya.jp (or the online servers' data) to be compromised.
 - The network rules are enforced in Java, not in JavaScript: `Host.http` and `WsClient` accept
-  only https/wss to db.dya.jp and sv2.splaxserver.net (redirects too), local files are read only
+  only https/wss to db.dya.jp, sv2.splaxserver.net and play.splax.net (redirects too), local files are read only
   from the game directory (canonical paths), and everything else is refused. The page cannot
   reach the host interface objects directly in release builds.
 - The bundled V8 is 16.0.141.28, the stable branch of Chrome 160 at the time of the build. It

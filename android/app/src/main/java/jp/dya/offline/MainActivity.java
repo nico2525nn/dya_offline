@@ -80,7 +80,7 @@ public class MainActivity extends Activity {
     private static final String START_URL = "https://dya.jp/d11/m.html";
     private static final String SITE_HOST = "dya.jp";
     /** Hosts outside dya.jp the game may reach: online play and accounts only. */
-    private static final String[] ONLINE_HOSTS = {"db.dya.jp", "sv2.splaxserver.net"};
+    private static final String[] ONLINE_HOSTS = {"db.dya.jp", "sv2.splaxserver.net", "play.splax.net"};
     /**
      * Content-Security-Policy for the game's HTML. 'unsafe-inline' and 'unsafe-eval'
      * are needed because the original code uses inline handlers and string timers.
@@ -92,7 +92,7 @@ public class MainActivity extends Activity {
             + "img-src https://dya.jp data: blob:; "
             + "media-src https://dya.jp data: blob:; "
             + "font-src https://dya.jp data:; "
-            + "connect-src https://dya.jp https://db.dya.jp https://sv2.splaxserver.net wss://sv2.splaxserver.net; "
+            + "connect-src https://dya.jp https://db.dya.jp https://sv2.splaxserver.net https://play.splax.net wss://sv2.splaxserver.net; "
             + "frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'";
 
     private WebView webView;

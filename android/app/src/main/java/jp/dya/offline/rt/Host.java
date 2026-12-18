@@ -46,7 +46,7 @@ public final class Host {
     private static final ExecutorService io = Executors.newFixedThreadPool(3);
     private static final ExecutorService decode = Executors.newFixedThreadPool(2);
     private static final Map<Integer, WsClient> sockets = new HashMap<>();
-    private static final String[] ONLINE_HOSTS = {"db.dya.jp", "sv2.splaxserver.net"};
+    private static final String[] ONLINE_HOSTS = {"db.dya.jp", "sv2.splaxserver.net", "play.splax.net"};
 
     private Host() { }
 

@@ -937,10 +937,11 @@ function dataURLBytes(u) {
 
 // ------------------------------------------------------------------ XMLHttpRequest
 // Stored files (https://dya.jp/d11/...) come from app storage; other dya.jp URLs answer an empty
-// 204 like the WebView's interceptor; db.dya.jp and sv2.splaxserver.net go to the network;
+// 204 like the WebView's interceptor; db.dya.jp, sv2.splaxserver.net and play.splax.net (the
+// game's IP check, polled at the end of an online match) go to the network;
 // anything else fails as the page's CSP makes it fail.
 var xhrs = {}, xhrSeq = 1;
-var ONLINE_HOSTS = { 'db.dya.jp': 1, 'sv2.splaxserver.net': 1 };
+var ONLINE_HOSTS = { 'db.dya.jp': 1, 'sv2.splaxserver.net': 1, 'play.splax.net': 1 };
 function requestKind(abs) {
   var p = URLParts(abs);
   if (p.protocol !== 'https:' && p.protocol !== 'http:') return abs.indexOf('blob:') === 0 ? 'blob' : abs.indexOf('data:') === 0 ? 'data' : 'fail';
@@ -1096,10 +1097,37 @@ function onHttp(id, status, headers, body) {
   if (status <= 0) x._fail(); else x._done(status, headers, body);
 }
 G.XMLHttpRequest = XMLHttpRequest;
+// The game aborts its database requests with an AbortController timeout; without these the
+// call throws and a logged-in match never records its result.
+function AbortSignal() { EventTarget.call(this); this.aborted = false; this.reason = undefined; this.onabort = null; }
+AbortSignal.prototype = Object.create(EventTarget.prototype);
+AbortSignal.prototype.throwIfAborted = function () { if (this.aborted) throw this.reason; };
+function AbortController() { this.signal = new AbortSignal(); }
+AbortController.prototype.abort = function (reason) {
+  var s = this.signal;
+  if (s.aborted) return;
+  s.aborted = true;
+  s.reason = reason !== undefined ? reason : new Error('AbortError');
+  s.reason.name = 'AbortError';
+  var ev = new Event('abort');
+  s.dispatchEvent(ev);
+  if (s.onabort) s.onabort(ev);
+};
+G.AbortController = AbortController;
+G.AbortSignal = AbortSignal;
 G.fetch = function (input, init) {
   return new Promise(function (resolve, reject) {
+    var signal = init && init.signal;
+    if (signal && signal.aborted) { reject(signal.reason); return; }
     var x = new XMLHttpRequest();
     x.open((init && init.method) || 'GET', typeof input === 'string' ? input : input.url, true);
+    if (init && init.headers) {
+      var hs = init.headers;
+      if (typeof hs.forEach === 'function') hs.forEach(function (v, k) { x.setRequestHeader(k, v); });
+      else if (Array.isArray(hs)) hs.forEach(function (h) { x.setRequestHeader(h[0], h[1]); });
+      else for (var k in hs) x.setRequestHeader(k, hs[k]);
+    }
+    if (signal) signal.addEventListener('abort', function () { x.abort(); reject(signal.reason); });
     x.responseType = 'arraybuffer';
     x.onload = function () {
       var buf = x.response;
