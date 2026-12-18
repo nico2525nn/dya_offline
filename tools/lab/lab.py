@@ -72,6 +72,10 @@ def state(): return js('JSON.stringify({run_mode,cmr_st,inning_rv,inning_cnt,ca:
 TALL = 'emulator' not in D
 TITLE, NEXT, SWAP = ((540, 1479), (921, 2415), (540, 850)) if TALL else ((540, 1418), (918, 2290), (540, 791))
 def Y(y): return round(y * 1.05) if TALL else y   # in-game positions
+# other screens: LAB_TAPS="x,y;x,y" (title button; the menus' next button), e.g. "540,1185;986,95" on a
+# 1080x1920 tablet at density 204
+if os.environ.get('LAB_TAPS'):
+    TITLE, NEXT = (tuple(int(v) for v in p.split(',')) for p in os.environ['LAB_TAPS'].split(';')[:2])
 def to_batting(defend=False):
     """from the title to the first pitch, all at fixed frames"""
     js('__lab.seed(777); __lab.tap(%d,%d,%d); "ok"' % (30, *TITLE)); run(200)

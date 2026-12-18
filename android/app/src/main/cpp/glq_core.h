@@ -55,6 +55,10 @@ auto call(F&& f) -> decltype(f()) {
 }
 
 void unpackSet(GLenum pname, GLint v);
+extern bool gCheck;                 // check glGetError after every recorded call (gDiag.glCheck)
+void chkSlow(const char* fn);
+inline void chk(const char* fn) { if (gCheck) chkSlow(fn); }
+GLenum takeErr();
 size_t unpackBytes(GLsizei w, GLsizei h, GLenum format, GLenum type);
 void genNames(int kind, GLsizei n, GLuint* out);   // from a pool filled by the GL thread
 

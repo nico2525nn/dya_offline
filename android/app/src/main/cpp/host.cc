@@ -368,6 +368,7 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
       if (o->Get(ctx, v8str(iso, "adpf")).ToLocal(&pv) && pv->IsNumber()) gDiag.adpf = (int)num(ctx, pv);
       if (n0 != gDiag.jsNice || a0 != gDiag.affinity) thrApply();
     }
+    if (o->Get(ctx, v8str(iso, "glCheck")).ToLocal(&pv) && !pv->IsUndefined()) glq::gCheck = pv->BooleanValue(iso);
     if (o->Get(ctx, v8str(iso, "glThread")).ToLocal(&pv) && !pv->IsUndefined()) {
       bool on = pv->BooleanValue(iso);
       if (on != gDiag.glThread) {

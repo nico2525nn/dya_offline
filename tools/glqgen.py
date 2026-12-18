@@ -77,12 +77,17 @@ for fn in used:
     elif fn in ('glVertexAttribPointer', 'glDrawElements', 'glDrawElementsInstanced'):
         # the pointer is an offset into the bound buffer (WebGL has no client-side arrays)
         w(pfx + f'  glq::push([=] {{ ::{fn}({call}); }});\n}}')
+    elif fn == 'glGetError':
+        # an error the GL thread's check took (gDiag.glCheck) is reported first
+        w(f'inline GLenum glq_glGetError() {{\n  if (glq::direct()) {{ GLenum p = glq::takeErr(); return p ? p : ::glGetError(); }}\n  return glq::call([&] {{ GLenum p = glq::takeErr(); return p ? p : ::glGetError(); }});\n}}')
     elif ret != 'void' or '*' in a or fn in ('glFinish',):
         # results (or outputs through pointers): wait for the GL thread
         if ret == 'void': w(pfx + f'  glq::call([&] {{ ::{fn}({call}); }});\n}}')
         else: w(pfx + f'  return glq::call([&] {{ return ::{fn}({call}); }});\n}}')
     else:
         w(pfx + f'  glq::push([=] {{ ::{fn}({call}); }});\n}}')
+    # (gDiag.glCheck) the GL thread checks for a GL error after each recorded call and logs where
+    if fn != 'glGetError': out[-1] = out[-1].replace('); });', f'); glq::chk("{fn}"); }});')
 w('')
 w('#ifndef GLQ_NO_MACROS')
 for fn in names: w(f'#define {fn} glq_{fn}')

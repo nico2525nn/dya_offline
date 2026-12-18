@@ -8,223 +8,223 @@
 
 inline void glq_glActiveTexture(GLenum texture) {
   if (glq::direct()) return ::glActiveTexture(texture);
-  glq::push([=] { ::glActiveTexture(texture); });
+  glq::push([=] { ::glActiveTexture(texture); glq::chk("glActiveTexture"); });
 }
 inline void glq_glAttachShader(GLuint program, GLuint shader) {
   if (glq::direct()) return ::glAttachShader(program, shader);
-  glq::push([=] { ::glAttachShader(program, shader); });
+  glq::push([=] { ::glAttachShader(program, shader); glq::chk("glAttachShader"); });
 }
 inline void glq_glBeginQuery(GLenum target, GLuint id) {
   if (glq::direct()) return ::glBeginQuery(target, id);
-  glq::push([=] { ::glBeginQuery(target, id); });
+  glq::push([=] { ::glBeginQuery(target, id); glq::chk("glBeginQuery"); });
 }
 inline void glq_glBindAttribLocation(GLuint program, GLuint index, const GLchar * name) {
   if (glq::direct()) return ::glBindAttribLocation(program, index, name);
   auto b = glq::copy(name, strlen(name) + 1);
-  glq::push([=, b = std::move(b)] { ::glBindAttribLocation(program, index, (const GLchar*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glBindAttribLocation(program, index, (const GLchar*)b.p); glq::chk("glBindAttribLocation"); });
 }
 inline void glq_glBindBuffer(GLenum target, GLuint buffer) {
   if (glq::direct()) return ::glBindBuffer(target, buffer);
-  glq::push([=] { ::glBindBuffer(target, buffer); });
+  glq::push([=] { ::glBindBuffer(target, buffer); glq::chk("glBindBuffer"); });
 }
 inline void glq_glBindFramebuffer(GLenum target, GLuint framebuffer) {
   if (glq::direct()) return ::glBindFramebuffer(target, framebuffer);
-  glq::push([=] { ::glBindFramebuffer(target, framebuffer); });
+  glq::push([=] { ::glBindFramebuffer(target, framebuffer); glq::chk("glBindFramebuffer"); });
 }
 inline void glq_glBindRenderbuffer(GLenum target, GLuint renderbuffer) {
   if (glq::direct()) return ::glBindRenderbuffer(target, renderbuffer);
-  glq::push([=] { ::glBindRenderbuffer(target, renderbuffer); });
+  glq::push([=] { ::glBindRenderbuffer(target, renderbuffer); glq::chk("glBindRenderbuffer"); });
 }
 inline void glq_glBindTexture(GLenum target, GLuint texture) {
   if (glq::direct()) return ::glBindTexture(target, texture);
-  glq::push([=] { ::glBindTexture(target, texture); });
+  glq::push([=] { ::glBindTexture(target, texture); glq::chk("glBindTexture"); });
 }
 inline void glq_glBindVertexArray(GLuint array) {
   if (glq::direct()) return ::glBindVertexArray(array);
-  glq::push([=] { ::glBindVertexArray(array); });
+  glq::push([=] { ::glBindVertexArray(array); glq::chk("glBindVertexArray"); });
 }
 inline void glq_glBlendColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha) {
   if (glq::direct()) return ::glBlendColor(red, green, blue, alpha);
-  glq::push([=] { ::glBlendColor(red, green, blue, alpha); });
+  glq::push([=] { ::glBlendColor(red, green, blue, alpha); glq::chk("glBlendColor"); });
 }
 inline void glq_glBlendEquation(GLenum mode) {
   if (glq::direct()) return ::glBlendEquation(mode);
-  glq::push([=] { ::glBlendEquation(mode); });
+  glq::push([=] { ::glBlendEquation(mode); glq::chk("glBlendEquation"); });
 }
 inline void glq_glBlendEquationSeparate(GLenum modeRGB, GLenum modeAlpha) {
   if (glq::direct()) return ::glBlendEquationSeparate(modeRGB, modeAlpha);
-  glq::push([=] { ::glBlendEquationSeparate(modeRGB, modeAlpha); });
+  glq::push([=] { ::glBlendEquationSeparate(modeRGB, modeAlpha); glq::chk("glBlendEquationSeparate"); });
 }
 inline void glq_glBlendFunc(GLenum sfactor, GLenum dfactor) {
   if (glq::direct()) return ::glBlendFunc(sfactor, dfactor);
-  glq::push([=] { ::glBlendFunc(sfactor, dfactor); });
+  glq::push([=] { ::glBlendFunc(sfactor, dfactor); glq::chk("glBlendFunc"); });
 }
 inline void glq_glBlendFuncSeparate(GLenum sfactorRGB, GLenum dfactorRGB, GLenum sfactorAlpha, GLenum dfactorAlpha) {
   if (glq::direct()) return ::glBlendFuncSeparate(sfactorRGB, dfactorRGB, sfactorAlpha, dfactorAlpha);
-  glq::push([=] { ::glBlendFuncSeparate(sfactorRGB, dfactorRGB, sfactorAlpha, dfactorAlpha); });
+  glq::push([=] { ::glBlendFuncSeparate(sfactorRGB, dfactorRGB, sfactorAlpha, dfactorAlpha); glq::chk("glBlendFuncSeparate"); });
 }
 inline void glq_glBlitFramebuffer(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1, GLbitfield mask, GLenum filter) {
   if (glq::direct()) return ::glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
-  glq::push([=] { ::glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter); });
+  glq::push([=] { ::glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter); glq::chk("glBlitFramebuffer"); });
 }
 inline void glq_glBufferData(GLenum target, GLsizeiptr size, const void * data, GLenum usage) {
   if (glq::direct()) return ::glBufferData(target, size, data, usage);
-  if (!data) { glq::push([=] { ::glBufferData(target, size, nullptr, usage); }); return; }
+  if (!data) { glq::push([=] { ::glBufferData(target, size, nullptr, usage); glq::chk("glBufferData"); }); return; }
   auto b = glq::copy(data, (size_t)size);
-  glq::push([=, b = std::move(b)] { ::glBufferData(target, size, b.p, usage); });
+  glq::push([=, b = std::move(b)] { ::glBufferData(target, size, b.p, usage); glq::chk("glBufferData"); });
 }
 inline void glq_glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void * data) {
   if (glq::direct()) return ::glBufferSubData(target, offset, size, data);
   auto b = glq::copy(data, (size_t)size);
-  glq::push([=, b = std::move(b)] { ::glBufferSubData(target, offset, size, b.p); });
+  glq::push([=, b = std::move(b)] { ::glBufferSubData(target, offset, size, b.p); glq::chk("glBufferSubData"); });
 }
 inline GLenum glq_glCheckFramebufferStatus(GLenum target) {
   if (glq::direct()) return ::glCheckFramebufferStatus(target);
-  return glq::call([&] { return ::glCheckFramebufferStatus(target); });
+  return glq::call([&] { return ::glCheckFramebufferStatus(target); glq::chk("glCheckFramebufferStatus"); });
 }
 inline void glq_glClear(GLbitfield mask) {
   if (glq::direct()) return ::glClear(mask);
-  glq::push([=] { ::glClear(mask); });
+  glq::push([=] { ::glClear(mask); glq::chk("glClear"); });
 }
 inline void glq_glClearColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha) {
   if (glq::direct()) return ::glClearColor(red, green, blue, alpha);
-  glq::push([=] { ::glClearColor(red, green, blue, alpha); });
+  glq::push([=] { ::glClearColor(red, green, blue, alpha); glq::chk("glClearColor"); });
 }
 inline void glq_glClearDepthf(GLfloat d) {
   if (glq::direct()) return ::glClearDepthf(d);
-  glq::push([=] { ::glClearDepthf(d); });
+  glq::push([=] { ::glClearDepthf(d); glq::chk("glClearDepthf"); });
 }
 inline void glq_glClearStencil(GLint s) {
   if (glq::direct()) return ::glClearStencil(s);
-  glq::push([=] { ::glClearStencil(s); });
+  glq::push([=] { ::glClearStencil(s); glq::chk("glClearStencil"); });
 }
 inline void glq_glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha) {
   if (glq::direct()) return ::glColorMask(red, green, blue, alpha);
-  glq::push([=] { ::glColorMask(red, green, blue, alpha); });
+  glq::push([=] { ::glColorMask(red, green, blue, alpha); glq::chk("glColorMask"); });
 }
 inline void glq_glCompileShader(GLuint shader) {
   if (glq::direct()) return ::glCompileShader(shader);
-  glq::push([=] { ::glCompileShader(shader); });
+  glq::push([=] { ::glCompileShader(shader); glq::chk("glCompileShader"); });
 }
 inline GLuint glq_glCreateProgram() {
   if (glq::direct()) return ::glCreateProgram();
-  return glq::call([&] { return ::glCreateProgram(); });
+  return glq::call([&] { return ::glCreateProgram(); glq::chk("glCreateProgram"); });
 }
 inline GLuint glq_glCreateShader(GLenum type) {
   if (glq::direct()) return ::glCreateShader(type);
-  return glq::call([&] { return ::glCreateShader(type); });
+  return glq::call([&] { return ::glCreateShader(type); glq::chk("glCreateShader"); });
 }
 inline void glq_glCullFace(GLenum mode) {
   if (glq::direct()) return ::glCullFace(mode);
-  glq::push([=] { ::glCullFace(mode); });
+  glq::push([=] { ::glCullFace(mode); glq::chk("glCullFace"); });
 }
 inline void glq_glDeleteBuffers(GLsizei n, const GLuint * buffers) {
   if (glq::direct()) return ::glDeleteBuffers(n, buffers);
   auto b = glq::copy(buffers, sizeof(GLuint) * (size_t)(n > 0 ? n : 0));
-  glq::push([=, b = std::move(b)] { ::glDeleteBuffers(n, (const GLuint*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glDeleteBuffers(n, (const GLuint*)b.p); glq::chk("glDeleteBuffers"); });
 }
 inline void glq_glDeleteFramebuffers(GLsizei n, const GLuint * framebuffers) {
   if (glq::direct()) return ::glDeleteFramebuffers(n, framebuffers);
   auto b = glq::copy(framebuffers, sizeof(GLuint) * (size_t)(n > 0 ? n : 0));
-  glq::push([=, b = std::move(b)] { ::glDeleteFramebuffers(n, (const GLuint*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glDeleteFramebuffers(n, (const GLuint*)b.p); glq::chk("glDeleteFramebuffers"); });
 }
 inline void glq_glDeleteProgram(GLuint program) {
   if (glq::direct()) return ::glDeleteProgram(program);
-  glq::push([=] { ::glDeleteProgram(program); });
+  glq::push([=] { ::glDeleteProgram(program); glq::chk("glDeleteProgram"); });
 }
 inline void glq_glDeleteRenderbuffers(GLsizei n, const GLuint * renderbuffers) {
   if (glq::direct()) return ::glDeleteRenderbuffers(n, renderbuffers);
   auto b = glq::copy(renderbuffers, sizeof(GLuint) * (size_t)(n > 0 ? n : 0));
-  glq::push([=, b = std::move(b)] { ::glDeleteRenderbuffers(n, (const GLuint*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glDeleteRenderbuffers(n, (const GLuint*)b.p); glq::chk("glDeleteRenderbuffers"); });
 }
 inline void glq_glDeleteShader(GLuint shader) {
   if (glq::direct()) return ::glDeleteShader(shader);
-  glq::push([=] { ::glDeleteShader(shader); });
+  glq::push([=] { ::glDeleteShader(shader); glq::chk("glDeleteShader"); });
 }
 inline void glq_glDeleteSync(GLsync sync) {
   if (glq::direct()) return ::glDeleteSync(sync);
-  glq::push([=] { ::glDeleteSync(sync); });
+  glq::push([=] { ::glDeleteSync(sync); glq::chk("glDeleteSync"); });
 }
 inline void glq_glDeleteTextures(GLsizei n, const GLuint * textures) {
   if (glq::direct()) return ::glDeleteTextures(n, textures);
   auto b = glq::copy(textures, sizeof(GLuint) * (size_t)(n > 0 ? n : 0));
-  glq::push([=, b = std::move(b)] { ::glDeleteTextures(n, (const GLuint*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glDeleteTextures(n, (const GLuint*)b.p); glq::chk("glDeleteTextures"); });
 }
 inline void glq_glDepthFunc(GLenum func) {
   if (glq::direct()) return ::glDepthFunc(func);
-  glq::push([=] { ::glDepthFunc(func); });
+  glq::push([=] { ::glDepthFunc(func); glq::chk("glDepthFunc"); });
 }
 inline void glq_glDepthMask(GLboolean flag) {
   if (glq::direct()) return ::glDepthMask(flag);
-  glq::push([=] { ::glDepthMask(flag); });
+  glq::push([=] { ::glDepthMask(flag); glq::chk("glDepthMask"); });
 }
 inline void glq_glDepthRangef(GLfloat n, GLfloat f) {
   if (glq::direct()) return ::glDepthRangef(n, f);
-  glq::push([=] { ::glDepthRangef(n, f); });
+  glq::push([=] { ::glDepthRangef(n, f); glq::chk("glDepthRangef"); });
 }
 inline void glq_glDetachShader(GLuint program, GLuint shader) {
   if (glq::direct()) return ::glDetachShader(program, shader);
-  glq::push([=] { ::glDetachShader(program, shader); });
+  glq::push([=] { ::glDetachShader(program, shader); glq::chk("glDetachShader"); });
 }
 inline void glq_glDisable(GLenum cap) {
   if (glq::direct()) return ::glDisable(cap);
-  glq::push([=] { ::glDisable(cap); });
+  glq::push([=] { ::glDisable(cap); glq::chk("glDisable"); });
 }
 inline void glq_glDisableVertexAttribArray(GLuint index) {
   if (glq::direct()) return ::glDisableVertexAttribArray(index);
-  glq::push([=] { ::glDisableVertexAttribArray(index); });
+  glq::push([=] { ::glDisableVertexAttribArray(index); glq::chk("glDisableVertexAttribArray"); });
 }
 inline void glq_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
   if (glq::direct()) return ::glDrawArrays(mode, first, count);
-  glq::push([=] { ::glDrawArrays(mode, first, count); });
+  glq::push([=] { ::glDrawArrays(mode, first, count); glq::chk("glDrawArrays"); });
 }
 inline void glq_glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei instancecount) {
   if (glq::direct()) return ::glDrawArraysInstanced(mode, first, count, instancecount);
-  glq::push([=] { ::glDrawArraysInstanced(mode, first, count, instancecount); });
+  glq::push([=] { ::glDrawArraysInstanced(mode, first, count, instancecount); glq::chk("glDrawArraysInstanced"); });
 }
 inline void glq_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void * indices) {
   if (glq::direct()) return ::glDrawElements(mode, count, type, indices);
-  glq::push([=] { ::glDrawElements(mode, count, type, indices); });
+  glq::push([=] { ::glDrawElements(mode, count, type, indices); glq::chk("glDrawElements"); });
 }
 inline void glq_glDrawElementsInstanced(GLenum mode, GLsizei count, GLenum type, const void * indices, GLsizei instancecount) {
   if (glq::direct()) return ::glDrawElementsInstanced(mode, count, type, indices, instancecount);
-  glq::push([=] { ::glDrawElementsInstanced(mode, count, type, indices, instancecount); });
+  glq::push([=] { ::glDrawElementsInstanced(mode, count, type, indices, instancecount); glq::chk("glDrawElementsInstanced"); });
 }
 inline void glq_glEnable(GLenum cap) {
   if (glq::direct()) return ::glEnable(cap);
-  glq::push([=] { ::glEnable(cap); });
+  glq::push([=] { ::glEnable(cap); glq::chk("glEnable"); });
 }
 inline void glq_glEnableVertexAttribArray(GLuint index) {
   if (glq::direct()) return ::glEnableVertexAttribArray(index);
-  glq::push([=] { ::glEnableVertexAttribArray(index); });
+  glq::push([=] { ::glEnableVertexAttribArray(index); glq::chk("glEnableVertexAttribArray"); });
 }
 inline void glq_glEndQuery(GLenum target) {
   if (glq::direct()) return ::glEndQuery(target);
-  glq::push([=] { ::glEndQuery(target); });
+  glq::push([=] { ::glEndQuery(target); glq::chk("glEndQuery"); });
 }
 inline GLsync glq_glFenceSync(GLenum condition, GLbitfield flags) {
   if (glq::direct()) return ::glFenceSync(condition, flags);
-  return glq::call([&] { return ::glFenceSync(condition, flags); });
+  return glq::call([&] { return ::glFenceSync(condition, flags); glq::chk("glFenceSync"); });
 }
 inline void glq_glFinish() {
   if (glq::direct()) return ::glFinish();
-  glq::call([&] { ::glFinish(); });
+  glq::call([&] { ::glFinish(); glq::chk("glFinish"); });
 }
 inline void glq_glFlush() {
   if (glq::direct()) return ::glFlush();
-  glq::push([=] { ::glFlush(); });
+  glq::push([=] { ::glFlush(); glq::chk("glFlush"); });
 }
 inline void glq_glFramebufferRenderbuffer(GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer) {
   if (glq::direct()) return ::glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
-  glq::push([=] { ::glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer); });
+  glq::push([=] { ::glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer); glq::chk("glFramebufferRenderbuffer"); });
 }
 inline void glq_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level) {
   if (glq::direct()) return ::glFramebufferTexture2D(target, attachment, textarget, texture, level);
-  glq::push([=] { ::glFramebufferTexture2D(target, attachment, textarget, texture, level); });
+  glq::push([=] { ::glFramebufferTexture2D(target, attachment, textarget, texture, level); glq::chk("glFramebufferTexture2D"); });
 }
 inline void glq_glFrontFace(GLenum mode) {
   if (glq::direct()) return ::glFrontFace(mode);
-  glq::push([=] { ::glFrontFace(mode); });
+  glq::push([=] { ::glFrontFace(mode); glq::chk("glFrontFace"); });
 }
 inline void glq_glGenBuffers(GLsizei n, GLuint * buffers) {
   if (glq::direct()) return ::glGenBuffers(n, buffers);
@@ -252,297 +252,297 @@ inline void glq_glGenVertexArrays(GLsizei n, GLuint * arrays) {
 }
 inline void glq_glGenerateMipmap(GLenum target) {
   if (glq::direct()) return ::glGenerateMipmap(target);
-  glq::push([=] { ::glGenerateMipmap(target); });
+  glq::push([=] { ::glGenerateMipmap(target); glq::chk("glGenerateMipmap"); });
 }
 inline void glq_glGetActiveAttrib(GLuint program, GLuint index, GLsizei bufSize, GLsizei * length, GLint * size, GLenum * type, GLchar * name) {
   if (glq::direct()) return ::glGetActiveAttrib(program, index, bufSize, length, size, type, name);
-  glq::call([&] { ::glGetActiveAttrib(program, index, bufSize, length, size, type, name); });
+  glq::call([&] { ::glGetActiveAttrib(program, index, bufSize, length, size, type, name); glq::chk("glGetActiveAttrib"); });
 }
 inline void glq_glGetActiveUniform(GLuint program, GLuint index, GLsizei bufSize, GLsizei * length, GLint * size, GLenum * type, GLchar * name) {
   if (glq::direct()) return ::glGetActiveUniform(program, index, bufSize, length, size, type, name);
-  glq::call([&] { ::glGetActiveUniform(program, index, bufSize, length, size, type, name); });
+  glq::call([&] { ::glGetActiveUniform(program, index, bufSize, length, size, type, name); glq::chk("glGetActiveUniform"); });
 }
 inline GLint glq_glGetAttribLocation(GLuint program, const GLchar * name) {
   if (glq::direct()) return ::glGetAttribLocation(program, name);
-  return glq::call([&] { return ::glGetAttribLocation(program, name); });
+  return glq::call([&] { return ::glGetAttribLocation(program, name); glq::chk("glGetAttribLocation"); });
 }
 inline void glq_glGetBooleanv(GLenum pname, GLboolean * data) {
   if (glq::direct()) return ::glGetBooleanv(pname, data);
-  glq::call([&] { ::glGetBooleanv(pname, data); });
+  glq::call([&] { ::glGetBooleanv(pname, data); glq::chk("glGetBooleanv"); });
 }
 inline GLenum glq_glGetError() {
-  if (glq::direct()) return ::glGetError();
-  return glq::call([&] { return ::glGetError(); });
+  if (glq::direct()) { GLenum p = glq::takeErr(); return p ? p : ::glGetError(); }
+  return glq::call([&] { GLenum p = glq::takeErr(); return p ? p : ::glGetError(); });
 }
 inline void glq_glGetFloatv(GLenum pname, GLfloat * data) {
   if (glq::direct()) return ::glGetFloatv(pname, data);
-  glq::call([&] { ::glGetFloatv(pname, data); });
+  glq::call([&] { ::glGetFloatv(pname, data); glq::chk("glGetFloatv"); });
 }
 inline void glq_glGetIntegerv(GLenum pname, GLint * data) {
   if (glq::direct()) return ::glGetIntegerv(pname, data);
-  glq::call([&] { ::glGetIntegerv(pname, data); });
+  glq::call([&] { ::glGetIntegerv(pname, data); glq::chk("glGetIntegerv"); });
 }
 inline void glq_glGetProgramInfoLog(GLuint program, GLsizei bufSize, GLsizei * length, GLchar * infoLog) {
   if (glq::direct()) return ::glGetProgramInfoLog(program, bufSize, length, infoLog);
-  glq::call([&] { ::glGetProgramInfoLog(program, bufSize, length, infoLog); });
+  glq::call([&] { ::glGetProgramInfoLog(program, bufSize, length, infoLog); glq::chk("glGetProgramInfoLog"); });
 }
 inline void glq_glGetProgramiv(GLuint program, GLenum pname, GLint * params) {
   if (glq::direct()) return ::glGetProgramiv(program, pname, params);
-  glq::call([&] { ::glGetProgramiv(program, pname, params); });
+  glq::call([&] { ::glGetProgramiv(program, pname, params); glq::chk("glGetProgramiv"); });
 }
 inline void glq_glGetQueryObjectuiv(GLuint id, GLenum pname, GLuint * params) {
   if (glq::direct()) return ::glGetQueryObjectuiv(id, pname, params);
-  glq::call([&] { ::glGetQueryObjectuiv(id, pname, params); });
+  glq::call([&] { ::glGetQueryObjectuiv(id, pname, params); glq::chk("glGetQueryObjectuiv"); });
 }
 inline void glq_glGetShaderInfoLog(GLuint shader, GLsizei bufSize, GLsizei * length, GLchar * infoLog) {
   if (glq::direct()) return ::glGetShaderInfoLog(shader, bufSize, length, infoLog);
-  glq::call([&] { ::glGetShaderInfoLog(shader, bufSize, length, infoLog); });
+  glq::call([&] { ::glGetShaderInfoLog(shader, bufSize, length, infoLog); glq::chk("glGetShaderInfoLog"); });
 }
 inline void glq_glGetShaderPrecisionFormat(GLenum shadertype, GLenum precisiontype, GLint * range, GLint * precision) {
   if (glq::direct()) return ::glGetShaderPrecisionFormat(shadertype, precisiontype, range, precision);
-  glq::call([&] { ::glGetShaderPrecisionFormat(shadertype, precisiontype, range, precision); });
+  glq::call([&] { ::glGetShaderPrecisionFormat(shadertype, precisiontype, range, precision); glq::chk("glGetShaderPrecisionFormat"); });
 }
 inline void glq_glGetShaderSource(GLuint shader, GLsizei bufSize, GLsizei * length, GLchar * source) {
   if (glq::direct()) return ::glGetShaderSource(shader, bufSize, length, source);
-  glq::call([&] { ::glGetShaderSource(shader, bufSize, length, source); });
+  glq::call([&] { ::glGetShaderSource(shader, bufSize, length, source); glq::chk("glGetShaderSource"); });
 }
 inline void glq_glGetShaderiv(GLuint shader, GLenum pname, GLint * params) {
   if (glq::direct()) return ::glGetShaderiv(shader, pname, params);
-  glq::call([&] { ::glGetShaderiv(shader, pname, params); });
+  glq::call([&] { ::glGetShaderiv(shader, pname, params); glq::chk("glGetShaderiv"); });
 }
 inline const GLubyte * glq_glGetString(GLenum name) {
   if (glq::direct()) return ::glGetString(name);
-  return glq::call([&] { return ::glGetString(name); });
+  return glq::call([&] { return ::glGetString(name); glq::chk("glGetString"); });
 }
 inline const GLubyte * glq_glGetStringi(GLenum name, GLuint index) {
   if (glq::direct()) return ::glGetStringi(name, index);
-  return glq::call([&] { return ::glGetStringi(name, index); });
+  return glq::call([&] { return ::glGetStringi(name, index); glq::chk("glGetStringi"); });
 }
 inline GLint glq_glGetUniformLocation(GLuint program, const GLchar * name) {
   if (glq::direct()) return ::glGetUniformLocation(program, name);
-  return glq::call([&] { return ::glGetUniformLocation(program, name); });
+  return glq::call([&] { return ::glGetUniformLocation(program, name); glq::chk("glGetUniformLocation"); });
 }
 inline void glq_glHint(GLenum target, GLenum mode) {
   if (glq::direct()) return ::glHint(target, mode);
-  glq::push([=] { ::glHint(target, mode); });
+  glq::push([=] { ::glHint(target, mode); glq::chk("glHint"); });
 }
 inline void glq_glInvalidateFramebuffer(GLenum target, GLsizei numAttachments, const GLenum * attachments) {
   if (glq::direct()) return ::glInvalidateFramebuffer(target, numAttachments, attachments);
   auto b = glq::copy(attachments, sizeof(GLenum) * (size_t)(numAttachments > 0 ? numAttachments : 0));
-  glq::push([=, b = std::move(b)] { ::glInvalidateFramebuffer(target, numAttachments, (const GLenum*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glInvalidateFramebuffer(target, numAttachments, (const GLenum*)b.p); glq::chk("glInvalidateFramebuffer"); });
 }
 inline GLboolean glq_glIsEnabled(GLenum cap) {
   if (glq::direct()) return ::glIsEnabled(cap);
-  return glq::call([&] { return ::glIsEnabled(cap); });
+  return glq::call([&] { return ::glIsEnabled(cap); glq::chk("glIsEnabled"); });
 }
 inline void glq_glLineWidth(GLfloat width) {
   if (glq::direct()) return ::glLineWidth(width);
-  glq::push([=] { ::glLineWidth(width); });
+  glq::push([=] { ::glLineWidth(width); glq::chk("glLineWidth"); });
 }
 inline void glq_glLinkProgram(GLuint program) {
   if (glq::direct()) return ::glLinkProgram(program);
-  glq::push([=] { ::glLinkProgram(program); });
+  glq::push([=] { ::glLinkProgram(program); glq::chk("glLinkProgram"); });
 }
 inline void glq_glPixelStorei(GLenum pname, GLint param) {
   glq::unpackSet(pname, param);
   if (glq::direct()) return ::glPixelStorei(pname, param);
-  glq::push([=] { ::glPixelStorei(pname, param); });
+  glq::push([=] { ::glPixelStorei(pname, param); glq::chk("glPixelStorei"); });
 }
 inline void glq_glPolygonOffset(GLfloat factor, GLfloat units) {
   if (glq::direct()) return ::glPolygonOffset(factor, units);
-  glq::push([=] { ::glPolygonOffset(factor, units); });
+  glq::push([=] { ::glPolygonOffset(factor, units); glq::chk("glPolygonOffset"); });
 }
 inline void glq_glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void * pixels) {
   if (glq::direct()) return ::glReadPixels(x, y, width, height, format, type, pixels);
-  glq::call([&] { ::glReadPixels(x, y, width, height, format, type, pixels); });
+  glq::call([&] { ::glReadPixels(x, y, width, height, format, type, pixels); glq::chk("glReadPixels"); });
 }
 inline void glq_glRenderbufferStorage(GLenum target, GLenum internalformat, GLsizei width, GLsizei height) {
   if (glq::direct()) return ::glRenderbufferStorage(target, internalformat, width, height);
-  glq::push([=] { ::glRenderbufferStorage(target, internalformat, width, height); });
+  glq::push([=] { ::glRenderbufferStorage(target, internalformat, width, height); glq::chk("glRenderbufferStorage"); });
 }
 inline void glq_glRenderbufferStorageMultisample(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height) {
   if (glq::direct()) return ::glRenderbufferStorageMultisample(target, samples, internalformat, width, height);
-  glq::push([=] { ::glRenderbufferStorageMultisample(target, samples, internalformat, width, height); });
+  glq::push([=] { ::glRenderbufferStorageMultisample(target, samples, internalformat, width, height); glq::chk("glRenderbufferStorageMultisample"); });
 }
 inline void glq_glScissor(GLint x, GLint y, GLsizei width, GLsizei height) {
   if (glq::direct()) return ::glScissor(x, y, width, height);
-  glq::push([=] { ::glScissor(x, y, width, height); });
+  glq::push([=] { ::glScissor(x, y, width, height); glq::chk("glScissor"); });
 }
 inline void glq_glShaderSource(GLuint shader, GLsizei count, const GLchar *const* string, const GLint * length) {
   if (glq::direct()) return ::glShaderSource(shader, count, string, length);
   std::string s;
   for (GLsizei i = 0; i < count; i++) s.append(string[i], length && length[i] >= 0 ? (size_t)length[i] : strlen(string[i]));
-  glq::push([=, s = std::move(s)] { const GLchar* p = s.c_str(); GLint l = (GLint)s.size(); ::glShaderSource(shader, 1, &p, &l); });
+  glq::push([=, s = std::move(s)] { const GLchar* p = s.c_str(); GLint l = (GLint)s.size(); ::glShaderSource(shader, 1, &p, &l); glq::chk("glShaderSource"); });
 }
 inline void glq_glStencilFunc(GLenum func, GLint ref, GLuint mask) {
   if (glq::direct()) return ::glStencilFunc(func, ref, mask);
-  glq::push([=] { ::glStencilFunc(func, ref, mask); });
+  glq::push([=] { ::glStencilFunc(func, ref, mask); glq::chk("glStencilFunc"); });
 }
 inline void glq_glStencilFuncSeparate(GLenum face, GLenum func, GLint ref, GLuint mask) {
   if (glq::direct()) return ::glStencilFuncSeparate(face, func, ref, mask);
-  glq::push([=] { ::glStencilFuncSeparate(face, func, ref, mask); });
+  glq::push([=] { ::glStencilFuncSeparate(face, func, ref, mask); glq::chk("glStencilFuncSeparate"); });
 }
 inline void glq_glStencilMask(GLuint mask) {
   if (glq::direct()) return ::glStencilMask(mask);
-  glq::push([=] { ::glStencilMask(mask); });
+  glq::push([=] { ::glStencilMask(mask); glq::chk("glStencilMask"); });
 }
 inline void glq_glStencilMaskSeparate(GLenum face, GLuint mask) {
   if (glq::direct()) return ::glStencilMaskSeparate(face, mask);
-  glq::push([=] { ::glStencilMaskSeparate(face, mask); });
+  glq::push([=] { ::glStencilMaskSeparate(face, mask); glq::chk("glStencilMaskSeparate"); });
 }
 inline void glq_glStencilOp(GLenum fail, GLenum zfail, GLenum zpass) {
   if (glq::direct()) return ::glStencilOp(fail, zfail, zpass);
-  glq::push([=] { ::glStencilOp(fail, zfail, zpass); });
+  glq::push([=] { ::glStencilOp(fail, zfail, zpass); glq::chk("glStencilOp"); });
 }
 inline void glq_glStencilOpSeparate(GLenum face, GLenum sfail, GLenum dpfail, GLenum dppass) {
   if (glq::direct()) return ::glStencilOpSeparate(face, sfail, dpfail, dppass);
-  glq::push([=] { ::glStencilOpSeparate(face, sfail, dpfail, dppass); });
+  glq::push([=] { ::glStencilOpSeparate(face, sfail, dpfail, dppass); glq::chk("glStencilOpSeparate"); });
 }
 inline void glq_glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void * pixels) {
   if (glq::direct()) return ::glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels);
-  if (!pixels) { glq::push([=] { ::glTexImage2D(target, level, internalformat, width, height, border, format, type, nullptr); }); return; }
+  if (!pixels) { glq::push([=] { ::glTexImage2D(target, level, internalformat, width, height, border, format, type, nullptr); glq::chk("glTexImage2D"); }); return; }
   auto b = glq::copy(pixels, glq::unpackBytes(width, height, format, type));
-  glq::push([=, b = std::move(b)] { ::glTexImage2D(target, level, internalformat, width, height, border, format, type, b.p); });
+  glq::push([=, b = std::move(b)] { ::glTexImage2D(target, level, internalformat, width, height, border, format, type, b.p); glq::chk("glTexImage2D"); });
 }
 inline void glq_glTexParameterf(GLenum target, GLenum pname, GLfloat param) {
   if (glq::direct()) return ::glTexParameterf(target, pname, param);
-  glq::push([=] { ::glTexParameterf(target, pname, param); });
+  glq::push([=] { ::glTexParameterf(target, pname, param); glq::chk("glTexParameterf"); });
 }
 inline void glq_glTexParameteri(GLenum target, GLenum pname, GLint param) {
   if (glq::direct()) return ::glTexParameteri(target, pname, param);
-  glq::push([=] { ::glTexParameteri(target, pname, param); });
+  glq::push([=] { ::glTexParameteri(target, pname, param); glq::chk("glTexParameteri"); });
 }
 inline void glq_glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void * pixels) {
   if (glq::direct()) return ::glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
   auto b = glq::copy(pixels, glq::unpackBytes(width, height, format, type));
-  glq::push([=, b = std::move(b)] { ::glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, b.p); });
+  glq::push([=, b = std::move(b)] { ::glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, b.p); glq::chk("glTexSubImage2D"); });
 }
 inline void glq_glUniform1f(GLint location, GLfloat v0) {
   if (glq::direct()) return ::glUniform1f(location, v0);
-  glq::push([=] { ::glUniform1f(location, v0); });
+  glq::push([=] { ::glUniform1f(location, v0); glq::chk("glUniform1f"); });
 }
 inline void glq_glUniform1fv(GLint location, GLsizei count, const GLfloat * value) {
   if (glq::direct()) return ::glUniform1fv(location, count, value);
   auto b = glq::copy(value, sizeof(GLfloat) * 1 * (size_t)(count > 0 ? count : 0));
-  glq::push([=, b = std::move(b)] { ::glUniform1fv(location, count, (const GLfloat*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glUniform1fv(location, count, (const GLfloat*)b.p); glq::chk("glUniform1fv"); });
 }
 inline void glq_glUniform1i(GLint location, GLint v0) {
   if (glq::direct()) return ::glUniform1i(location, v0);
-  glq::push([=] { ::glUniform1i(location, v0); });
+  glq::push([=] { ::glUniform1i(location, v0); glq::chk("glUniform1i"); });
 }
 inline void glq_glUniform1iv(GLint location, GLsizei count, const GLint * value) {
   if (glq::direct()) return ::glUniform1iv(location, count, value);
   auto b = glq::copy(value, sizeof(GLint) * 1 * (size_t)(count > 0 ? count : 0));
-  glq::push([=, b = std::move(b)] { ::glUniform1iv(location, count, (const GLint*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glUniform1iv(location, count, (const GLint*)b.p); glq::chk("glUniform1iv"); });
 }
 inline void glq_glUniform2f(GLint location, GLfloat v0, GLfloat v1) {
   if (glq::direct()) return ::glUniform2f(location, v0, v1);
-  glq::push([=] { ::glUniform2f(location, v0, v1); });
+  glq::push([=] { ::glUniform2f(location, v0, v1); glq::chk("glUniform2f"); });
 }
 inline void glq_glUniform2fv(GLint location, GLsizei count, const GLfloat * value) {
   if (glq::direct()) return ::glUniform2fv(location, count, value);
   auto b = glq::copy(value, sizeof(GLfloat) * 2 * (size_t)(count > 0 ? count : 0));
-  glq::push([=, b = std::move(b)] { ::glUniform2fv(location, count, (const GLfloat*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glUniform2fv(location, count, (const GLfloat*)b.p); glq::chk("glUniform2fv"); });
 }
 inline void glq_glUniform2i(GLint location, GLint v0, GLint v1) {
   if (glq::direct()) return ::glUniform2i(location, v0, v1);
-  glq::push([=] { ::glUniform2i(location, v0, v1); });
+  glq::push([=] { ::glUniform2i(location, v0, v1); glq::chk("glUniform2i"); });
 }
 inline void glq_glUniform2iv(GLint location, GLsizei count, const GLint * value) {
   if (glq::direct()) return ::glUniform2iv(location, count, value);
   auto b = glq::copy(value, sizeof(GLint) * 2 * (size_t)(count > 0 ? count : 0));
-  glq::push([=, b = std::move(b)] { ::glUniform2iv(location, count, (const GLint*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glUniform2iv(location, count, (const GLint*)b.p); glq::chk("glUniform2iv"); });
 }
 inline void glq_glUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2) {
   if (glq::direct()) return ::glUniform3f(location, v0, v1, v2);
-  glq::push([=] { ::glUniform3f(location, v0, v1, v2); });
+  glq::push([=] { ::glUniform3f(location, v0, v1, v2); glq::chk("glUniform3f"); });
 }
 inline void glq_glUniform3fv(GLint location, GLsizei count, const GLfloat * value) {
   if (glq::direct()) return ::glUniform3fv(location, count, value);
   auto b = glq::copy(value, sizeof(GLfloat) * 3 * (size_t)(count > 0 ? count : 0));
-  glq::push([=, b = std::move(b)] { ::glUniform3fv(location, count, (const GLfloat*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glUniform3fv(location, count, (const GLfloat*)b.p); glq::chk("glUniform3fv"); });
 }
 inline void glq_glUniform3i(GLint location, GLint v0, GLint v1, GLint v2) {
   if (glq::direct()) return ::glUniform3i(location, v0, v1, v2);
-  glq::push([=] { ::glUniform3i(location, v0, v1, v2); });
+  glq::push([=] { ::glUniform3i(location, v0, v1, v2); glq::chk("glUniform3i"); });
 }
 inline void glq_glUniform3iv(GLint location, GLsizei count, const GLint * value) {
   if (glq::direct()) return ::glUniform3iv(location, count, value);
   auto b = glq::copy(value, sizeof(GLint) * 3 * (size_t)(count > 0 ? count : 0));
-  glq::push([=, b = std::move(b)] { ::glUniform3iv(location, count, (const GLint*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glUniform3iv(location, count, (const GLint*)b.p); glq::chk("glUniform3iv"); });
 }
 inline void glq_glUniform4f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) {
   if (glq::direct()) return ::glUniform4f(location, v0, v1, v2, v3);
-  glq::push([=] { ::glUniform4f(location, v0, v1, v2, v3); });
+  glq::push([=] { ::glUniform4f(location, v0, v1, v2, v3); glq::chk("glUniform4f"); });
 }
 inline void glq_glUniform4fv(GLint location, GLsizei count, const GLfloat * value) {
   if (glq::direct()) return ::glUniform4fv(location, count, value);
   auto b = glq::copy(value, sizeof(GLfloat) * 4 * (size_t)(count > 0 ? count : 0));
-  glq::push([=, b = std::move(b)] { ::glUniform4fv(location, count, (const GLfloat*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glUniform4fv(location, count, (const GLfloat*)b.p); glq::chk("glUniform4fv"); });
 }
 inline void glq_glUniform4i(GLint location, GLint v0, GLint v1, GLint v2, GLint v3) {
   if (glq::direct()) return ::glUniform4i(location, v0, v1, v2, v3);
-  glq::push([=] { ::glUniform4i(location, v0, v1, v2, v3); });
+  glq::push([=] { ::glUniform4i(location, v0, v1, v2, v3); glq::chk("glUniform4i"); });
 }
 inline void glq_glUniform4iv(GLint location, GLsizei count, const GLint * value) {
   if (glq::direct()) return ::glUniform4iv(location, count, value);
   auto b = glq::copy(value, sizeof(GLint) * 4 * (size_t)(count > 0 ? count : 0));
-  glq::push([=, b = std::move(b)] { ::glUniform4iv(location, count, (const GLint*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glUniform4iv(location, count, (const GLint*)b.p); glq::chk("glUniform4iv"); });
 }
 inline void glq_glUniformMatrix2fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat * value) {
   if (glq::direct()) return ::glUniformMatrix2fv(location, count, transpose, value);
   auto b = glq::copy(value, sizeof(GLfloat) * 4 * (size_t)(count > 0 ? count : 0));
-  glq::push([=, b = std::move(b)] { ::glUniformMatrix2fv(location, count, transpose, (const GLfloat*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glUniformMatrix2fv(location, count, transpose, (const GLfloat*)b.p); glq::chk("glUniformMatrix2fv"); });
 }
 inline void glq_glUniformMatrix3fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat * value) {
   if (glq::direct()) return ::glUniformMatrix3fv(location, count, transpose, value);
   auto b = glq::copy(value, sizeof(GLfloat) * 9 * (size_t)(count > 0 ? count : 0));
-  glq::push([=, b = std::move(b)] { ::glUniformMatrix3fv(location, count, transpose, (const GLfloat*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glUniformMatrix3fv(location, count, transpose, (const GLfloat*)b.p); glq::chk("glUniformMatrix3fv"); });
 }
 inline void glq_glUniformMatrix4fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat * value) {
   if (glq::direct()) return ::glUniformMatrix4fv(location, count, transpose, value);
   auto b = glq::copy(value, sizeof(GLfloat) * 16 * (size_t)(count > 0 ? count : 0));
-  glq::push([=, b = std::move(b)] { ::glUniformMatrix4fv(location, count, transpose, (const GLfloat*)b.p); });
+  glq::push([=, b = std::move(b)] { ::glUniformMatrix4fv(location, count, transpose, (const GLfloat*)b.p); glq::chk("glUniformMatrix4fv"); });
 }
 inline void glq_glUseProgram(GLuint program) {
   if (glq::direct()) return ::glUseProgram(program);
-  glq::push([=] { ::glUseProgram(program); });
+  glq::push([=] { ::glUseProgram(program); glq::chk("glUseProgram"); });
 }
 inline void glq_glValidateProgram(GLuint program) {
   if (glq::direct()) return ::glValidateProgram(program);
-  glq::push([=] { ::glValidateProgram(program); });
+  glq::push([=] { ::glValidateProgram(program); glq::chk("glValidateProgram"); });
 }
 inline void glq_glVertexAttrib1f(GLuint index, GLfloat x) {
   if (glq::direct()) return ::glVertexAttrib1f(index, x);
-  glq::push([=] { ::glVertexAttrib1f(index, x); });
+  glq::push([=] { ::glVertexAttrib1f(index, x); glq::chk("glVertexAttrib1f"); });
 }
 inline void glq_glVertexAttrib2f(GLuint index, GLfloat x, GLfloat y) {
   if (glq::direct()) return ::glVertexAttrib2f(index, x, y);
-  glq::push([=] { ::glVertexAttrib2f(index, x, y); });
+  glq::push([=] { ::glVertexAttrib2f(index, x, y); glq::chk("glVertexAttrib2f"); });
 }
 inline void glq_glVertexAttrib3f(GLuint index, GLfloat x, GLfloat y, GLfloat z) {
   if (glq::direct()) return ::glVertexAttrib3f(index, x, y, z);
-  glq::push([=] { ::glVertexAttrib3f(index, x, y, z); });
+  glq::push([=] { ::glVertexAttrib3f(index, x, y, z); glq::chk("glVertexAttrib3f"); });
 }
 inline void glq_glVertexAttrib4f(GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
   if (glq::direct()) return ::glVertexAttrib4f(index, x, y, z, w);
-  glq::push([=] { ::glVertexAttrib4f(index, x, y, z, w); });
+  glq::push([=] { ::glVertexAttrib4f(index, x, y, z, w); glq::chk("glVertexAttrib4f"); });
 }
 inline void glq_glVertexAttribDivisor(GLuint index, GLuint divisor) {
   if (glq::direct()) return ::glVertexAttribDivisor(index, divisor);
-  glq::push([=] { ::glVertexAttribDivisor(index, divisor); });
+  glq::push([=] { ::glVertexAttribDivisor(index, divisor); glq::chk("glVertexAttribDivisor"); });
 }
 inline void glq_glVertexAttribPointer(GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void * pointer) {
   if (glq::direct()) return ::glVertexAttribPointer(index, size, type, normalized, stride, pointer);
-  glq::push([=] { ::glVertexAttribPointer(index, size, type, normalized, stride, pointer); });
+  glq::push([=] { ::glVertexAttribPointer(index, size, type, normalized, stride, pointer); glq::chk("glVertexAttribPointer"); });
 }
 inline void glq_glViewport(GLint x, GLint y, GLsizei width, GLsizei height) {
   if (glq::direct()) return ::glViewport(x, y, width, height);
-  glq::push([=] { ::glViewport(x, y, width, height); });
+  glq::push([=] { ::glViewport(x, y, width, height); glq::chk("glViewport"); });
 }
 inline void glq_glWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) {
   if (glq::direct()) return ::glWaitSync(sync, flags, timeout);
-  glq::push([=] { ::glWaitSync(sync, flags, timeout); });
+  glq::push([=] { ::glWaitSync(sync, flags, timeout); glq::chk("glWaitSync"); });
 }
 
 #ifndef GLQ_NO_MACROS

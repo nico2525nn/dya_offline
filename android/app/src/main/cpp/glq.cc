@@ -174,6 +174,7 @@ void frameEnd() {
   gStats.frameWaits++;
 }
 
+static void dropPool();
 bool start(EGLDisplay dpy, EGLContext ctx) {
   if (gOn) return true;
   gDpy = dpy;
@@ -206,6 +207,7 @@ void stop() {
   gThread.join();
   gOn = false;
   eglMakeCurrent(gDpy, gDraw, gRead, gCtx);
+  dropPool();
   rt::thrSet(1, 0);
   gTid = 0;
 }
@@ -218,6 +220,20 @@ Stats stats(bool reset) {
   if (reset) gStats = Stats();
   return s;
 }
+
+// ---- GL errors seen by the check (kept for the page's getError)
+bool gCheck = false;
+static GLenum gErr = GL_NO_ERROR;
+static int gErrLogs = 0;
+static uint64_t gCalls = 0;
+void chkSlow(const char* fn) {
+  gCalls++;
+  GLenum e = glGetError();
+  if (e == GL_NO_ERROR) return;
+  if (gErr == GL_NO_ERROR) gErr = e;
+  if (gErrLogs++ < 40) LOGW("GL thread: error 0x%x after %s (call %llu)", e, fn, (unsigned long long)gCalls);
+}
+GLenum takeErr() { GLenum e = gErr; gErr = GL_NO_ERROR; return e; }
 
 // ---- pixel unpack state (recorded on the JS thread: copies need the size GL will read)
 static GLint gAlign = 4, gRowLen = 0, gSkipRows = 0, gSkipPix = 0;
@@ -259,6 +275,24 @@ size_t unpackBytes(GLsizei w, GLsizei h, GLenum format, GLenum type) {
 
 // ---- object names, made ahead by the GL thread (glGen* would otherwise wait for it)
 static std::vector<GLuint> gPool[6];
+// Names still in the pool when the GL thread stops are deleted (with the JS thread current
+// again): they belong to this context, and a new context (a new page) must not get them.
+static void dropPool() {
+  for (int k = 0; k < 6; k++) {
+    auto& p = gPool[k];
+    if (p.empty()) continue;
+    GLsizei n = (GLsizei)p.size();
+    switch (k) {
+      case 0: glDeleteBuffers(n, p.data()); break;
+      case 1: glDeleteTextures(n, p.data()); break;
+      case 2: glDeleteFramebuffers(n, p.data()); break;
+      case 3: glDeleteRenderbuffers(n, p.data()); break;
+      case 4: glDeleteVertexArrays(n, p.data()); break;
+      default: glDeleteQueries(n, p.data()); break;
+    }
+    p.clear();
+  }
+}
 void genNames(int kind, GLsizei n, GLuint* out) {
   for (GLsizei i = 0; i < n; i++) {
     auto& p = gPool[kind];
