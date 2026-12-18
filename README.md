@@ -1,6 +1,6 @@
-# dya-offline（ダイナマイト野球 オフライン版・個人用）
+# dya-offline（ダイナマイト野球 オフラインパッチ）
 
-ブラウザゲーム「ダイナマイト野球」（https://dya.jp/d11/）を、Android でオフラインでも軽く遊べるようにした個人用アプリです。
+ブラウザゲーム「ダイナマイト野球」（https://dya.jp/d11 ）を、Android でオフラインでも軽く遊べるようにした個人用アプリです。
 
 ![ネイティブ実行と WebView の比較（Xperia 1 III、打撃画面）](tools/lab/dya_native_vs_webview.png)
 
