@@ -1107,8 +1107,8 @@ AbortController.prototype.abort = function (reason) {
   var s = this.signal;
   if (s.aborted) return;
   s.aborted = true;
-  s.reason = reason !== undefined ? reason : new Error('AbortError');
-  s.reason.name = 'AbortError';
+  if (reason !== undefined) s.reason = reason;
+  else { s.reason = new Error('AbortError'); s.reason.name = 'AbortError'; }
   var ev = new Event('abort');
   s.dispatchEvent(ev);
   if (s.onabort) s.onabort(ev);
@@ -1155,7 +1155,7 @@ function WebSocket(url) {
   var p = URLParts(abs);
   this._id = wsSeq++;
   sockets[this._id] = this;
-  if (p.protocol !== 'wss:' || !ONLINE_HOSTS[p.hostname]) {
+  if (p.protocol !== 'wss:' || p.hostname !== 'sv2.splaxserver.net') {
     var self = this;
     setTimeoutInternal(function () { self.readyState = 3; self.dispatchEvent(new Event('error')); var ev = new Event('close'); ev.code = 1006; ev.reason = ''; ev.wasClean = false; self.dispatchEvent(ev); delete sockets[self._id]; });
     return;

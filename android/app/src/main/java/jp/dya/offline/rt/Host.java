@@ -102,6 +102,11 @@ public final class Host {
         });
     }
 
+    /** WebSocket is only the game server; play.splax.net is https-only (the IP check). */
+    static boolean isWsHost(String host) {
+        return "sv2.splaxserver.net".equals(host);
+    }
+
     static boolean isOnlineHost(String host) {
         if (host == null) return false;
         String h = host.toLowerCase(Locale.ROOT);

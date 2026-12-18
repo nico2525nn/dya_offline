@@ -86,7 +86,7 @@ final class WsClient {
         boolean opened = false;
         try {
             URI u = new URI(url);
-            if (!"wss".equals(u.getScheme()) || !Host.isOnlineHost(u.getHost())) throw new IOException("blocked");
+            if (!"wss".equals(u.getScheme()) || !Host.isWsHost(u.getHost())) throw new IOException("blocked");
             String host = u.getHost();
             int port = u.getPort() > 0 ? u.getPort() : 443;
             SSLSocketFactory f = (SSLSocketFactory) SSLSocketFactory.getDefault();
