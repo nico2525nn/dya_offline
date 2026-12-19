@@ -4,9 +4,11 @@
 
 ![ネイティブ実行と WebView の比較（Xperia 1 III、打撃画面）](tools/lab/dya_native_vs_webview.png)
 
+測定条件：Xperia 1 III（SOG05、Android 13、120Hz）、打撃画面を無操作で25秒、ネイティブ実行と WebView を交互に各4回。CPU 使用量の中央値は WebView 1,516ms/秒に対してネイティブ 504ms/秒（-67%）。表示間隔は両方とも p50/p90/p99 = 16.7/16.8/25.1ms で、25ms 超の割合は WebView 5.4% に対してネイティブ 2.3%。生データは `tools/lab/dya_measure_20261218.json`。
+
 ## 概要
 
-- 初回起動時に公式サイトからゲームを取得し、端末内でパッチを当てます。原作（Splax / dya.jp）のファイルは、リポジトリにも APK にも含みません。再配布はしないでください。非公式で、公式とは無関係です。
+- 初回起動時に公式サイトからゲームを取得し、端末内でパッチを当てます。原作（Splax / dya.jp）のファイルと、取得済みのゲームデータは、リポジトリにも APK にも含みません。それらの再配布はしないでください（このリポジトリのコード自体のライセンスは末尾のとおりです）。非公式で、公式とは無関係です。
 - 既定は自作のネイティブ実行（V8 16、WebGL/Canvas を GLES で実装）です。使えない端末では自動で WebView に切り替わります。画質は原作と同じです。
 - CPU 対戦と操作説明はオフラインで動きます。オンライン対戦もアプリ内で遊べます。
 - 通信は許可リスト方式です。許可するのは `db.dya.jp`・`sv2.splaxserver.net`・`play.splax.net`（オンライン用）だけで、広告・解析・外部サイトは遮断します。
@@ -24,4 +26,4 @@ adb install -r build/DYAOffline.apk
 
 詳細は `docs/native-runtime.md`、パッチは `android/app/src/main/assets/setup/patches.json`（検査は `node tools/check_patches.js`）、サードパーティは `THIRD_PARTY.md` を見てください。
 
-ライセンス：GPL-3.0-or-later（`LICENSE`）。原作の権利には影響しません。
+ライセンス：このリポジトリのコードは GPL-3.0-or-later（`LICENSE`）です。原作ファイルと取得済みゲームデータには GPL は適用されず、再配布もできません。原作の権利には影響しません。
