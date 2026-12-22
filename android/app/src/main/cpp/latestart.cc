@@ -37,6 +37,7 @@ static constexpr int kEnough = 60;
 static constexpr double kMinPeriod = 13;     // with less there is little to win, and frames came out less even (120 Hz)
 static constexpr double kBusy = 15;          // the page draws every 16.9 ms: a thread that needs more is behind anyway
 static constexpr double kMargin = 2.5;       // ms kept free before the pick-up
+static constexpr double kBack = 2;           // ms the frames must be clear of an earlier pick-up to go back to it
 static constexpr double kRamp = 0.1;         // ms more per frame
 
 struct Working { int fd; double planned; int logId; };
@@ -47,6 +48,7 @@ static std::deque<double> gBusy;             // ms the JS thread worked
 static std::deque<double> gLatch;            // ms from the vsync to the pick-up
 static double gPlanned = -1, gStart = 0, gWait = 0;   // gPlanned < 0: not in a frame
 static int gOddVsyncs = 0;
+static int gAim = 0;                         // the pick-up aimed for: periods after the first
 
 static void push(std::deque<double>& d, double v) { d.push_back(v); if (d.size() > kFrames) d.pop_front(); }
 static double quantile(std::deque<double> d, double q) {
@@ -62,6 +64,7 @@ static void resetLocked() {
   gBusy.clear();
   gLatch.clear();
   gWait = 0;
+  gAim = 0;
 }
 void lateReset() { std::lock_guard<std::mutex> lk(gMu); resetLocked(); }
 
@@ -110,9 +113,14 @@ double lateWait(double period) {
   }
   if (!gDiag.lateStart || period < kMinPeriod || gReady.size() < kEnough || gLatch.size() < kEnough) return gWait = 0;
   if (quantile(gBusy, .5) > kBusy) return gWait = 0;
-  // The pick-ups are a period apart; the one to aim for is the first that most frames make anyway.
+  // The pick-ups are a period apart; the one to aim for is the first that most frames make anyway. Frames
+  // that end right at one do not change the aim back and forth: every change costs seconds of growing.
   double point = std::fmod(*std::min_element(gLatch.begin(), gLatch.end()), period);
-  point += std::ceil((quantile(gReady, .8) - point) / period) * period;
+  double most = quantile(gReady, .8);
+  int first = std::max(0, (int)std::ceil((most - point) / period));
+  if (first > gAim) gAim = first;
+  else gAim = std::min(gAim, std::max(0, (int)std::ceil((most + kBack - point) / period)));
+  point += gAim * period;
   double spare = point - *std::max_element(gReady.begin(), gReady.end()) - kMargin;
   return gWait = std::clamp(spare, 0.0, gWait + kRamp);
 }

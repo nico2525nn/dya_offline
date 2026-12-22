@@ -120,7 +120,7 @@ order on the JVM. Run it, and the pixel comparison below, before a release.
 - From the finger to the display: moves are asked for unbuffered (`requestUnbufferedDispatch`).
   Android otherwise keeps them until the UI thread's next vsync callback, which runs just after
   this thread's frame of that vsync has begun, so every move was shown a frame late.
-- The GPU gets the 3D scene as soon as the page goes on to 2D (`batchFor`), not at the frame's end.
+- With SurfaceControl the GPU gets the 3D scene as soon as the page goes on to 2D (`batchFor`), not at the frame's end.
 - With SurfaceControl on displays up to about 75 Hz a frame starts as late as it can afford
   (`latestart.cc`): a frame that just misses SurfaceFlinger's pick-up would lie around for most of a
   vsync period, and that time is spent before the frame instead, which then has newer touches.
@@ -221,7 +221,7 @@ after it, median ms:
 | 120 Hz | 39 | 26 |
 | 60 Hz | 43-60 | 34 |
 | slow cores only, 120 Hz | 48 | 35 |
-| slow cores only, 60 Hz | 70 | 42 (51 without the late start) |
+| slow cores only, 60 Hz | 70 | 40 (51 without the late start) |
 
 The slow cores (`"affinity":2`) stand in for a cheap phone: about 10 ms of CPU a frame. Tried there
 without effect on the lag: GL on its own thread, no frame timeline, swapping instead of
