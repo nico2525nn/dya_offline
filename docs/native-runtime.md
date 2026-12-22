@@ -75,7 +75,8 @@ Under `android/app/src/main`:
   are those of its output).
 - `cpp/`: `host.cc` (life cycle, JNI entry points), `host_fns.cc` (the `__host` functions),
   `host_diag.cc` (measurements), `js_util.cc` (conversions, calls into the prelude), `present.cc`
-  (frames, pacing, composition), shared through `runtime.h`. WebGL: `gl_binding.cc` and
+  (frames, pacing, composition), `latestart.cc` (when frames start), `framelog.cc`
+  (measurement), shared through `runtime.h`. WebGL: `gl_binding.cc` and
   `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`). Canvas 2D: `canvas2d.cc`
   (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`). `glq.h` is generated
   (`tools/glqgen.py`).
@@ -94,7 +95,9 @@ order on the JVM. Run it, and the pixel comparison below, before a release.
   EGL context on a pbuffer), timers, input. Choreographer on this thread runs
   requestAnimationFrame callbacks with the vsync time.
 - Composition depends on the GPU (chosen from `GL_RENDERER` at start):
-  - **Real GPUs (inline)**: the JS thread draws the canvases onto the SurfaceView itself and
+  - **SurfaceControl layers (`sc.cc`)**: Android 10 and later on displays under about 105 Hz. Each
+    canvas' buffer goes to SurfaceFlinger as a layer of its own; nothing is composed or swapped here.
+  - **Other real GPUs and faster displays (inline)**: the JS thread draws the canvases onto the SurfaceView itself and
     swaps, right after the frame's callbacks. Swapping costs about 1 ms there, so a second thread
     would only add work: no second context, no copies, no fences. 2D canvases are drawn from
     their own textures; the WebGL drawing buffer still alternates between two buffers like
@@ -114,6 +117,13 @@ order on the JVM. Run it, and the pixel comparison below, before a release.
   animation frame callbacks (like Chrome's rAF-aligned input); a touchstart, touchend or
   touchcancel takes the moves before it along, so a move never overtakes the event before it
   (tools/test.sh tests the queue on the JVM).
+- From the finger to the display: moves are asked for unbuffered (`requestUnbufferedDispatch`).
+  Android otherwise keeps them until the UI thread's next vsync callback, which runs just after
+  this thread's frame of that vsync has begun, so every move was shown a frame late.
+- The GPU gets the 3D scene as soon as the page goes on to 2D (`batchFor`), not at the frame's end.
+- With SurfaceControl on displays up to about 75 Hz a frame starts as late as it can afford
+  (`latestart.cc`): a frame that just misses SurfaceFlinger's pick-up would lie around for most of a
+  vsync period, and that time is spent before the frame instead, which then has newer touches.
 - ADPF hint session (API 31+) for both threads with the display's frame time as target.
 
 ### Canvas 2D details that follow Chrome
@@ -198,6 +208,24 @@ through the menus into batting or fielding (`px.py`, compared with `pxcmp.py`), 
 be checked for identical output. `perf.py` measures the same session: JS thread CPU per frame,
 CPU per thread, V8 profile self time by script and function, heap and GC, and WebGL/Canvas2D calls
 per frame. Nothing of it goes into the APK; outputs go to `build/lab`.
+
+`latency.py` measures how far the bat lags behind the finger: a virtual touch panel (the device's
+`hid` command, so touches take the real way through the kernel) moves up and down, the runtime logs
+each touch with its hardware time and each frame with the time the display showed it, and the lag is
+the shift that fits both curves best (it repeats within about 0.5 ms). What the panel and the screen's
+pixels add themselves is not in it. Measured on an Xperia 5 III, version 1.0.1 against the version
+after it, median ms:
+
+| | 1.0.1 | after |
+|---|---|---|
+| 120 Hz | 39 | 26 |
+| 60 Hz | 43-60 | 34 |
+| slow cores only, 120 Hz | 48 | 35 |
+| slow cores only, 60 Hz | 70 | 42 |
+
+The slow cores (`"affinity":2`) stand in for a cheap phone: about 10 ms of CPU a frame. Tried there
+without effect on the lag: GL on its own thread, no frame timeline, swapping instead of
+SurfaceControl, discarding depth, one vertex buffer.
 
 On the emulator the GL numbers say little about a phone: gfxstream makes some calls round trips
 to the host (`glBufferData` waits for the host, which makes Canvas2D `stroke`/`fill` look like
