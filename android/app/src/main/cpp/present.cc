@@ -158,7 +158,10 @@ int runFrame(double ts) {
   // vsync period: the shortest interval between consecutive frame times seen lately
   if (gLastVsync > 0) {
     double dv = ts - gLastVsync;
-    if (dv > 2 && dv < 50) gVsyncMs = gVsyncMs <= 0 ? dv : std::min(dv, gVsyncMs * 1.002);
+    if (dv > 2 && dv < 50) {
+      gVsyncMs = gVsyncMs <= 0 ? dv : std::min(dv, gVsyncMs * 1.002);
+      lateVsync(dv, gVsyncMs);
+    }
   }
   gLastVsync = ts;
   {
@@ -212,7 +215,7 @@ int runFrame(double ts) {
   if (drew) { gDiagStats.frames++; gDiagStats.jsMs += w1 - t0; gDiagStats.compMs += monoMs() - w2; }
   else gStats.empty++;
   gLastDrew = drew;
-  if (drew) lateEnd(monoMs());
+  lateEnd(monoMs(), drew);
   if (drew) { gStats.renderFrames++; gStats.cpuRender += c3 - c0; }
   double wall = monoMs() - t0;
   if (wall > 8) gStats.slow8++;

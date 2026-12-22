@@ -45,7 +45,8 @@ static std::deque<Working> gWorking;
 static std::deque<double> gReady;            // ms from the planned start to the end of the GPU's work
 static std::deque<double> gBusy;             // ms the JS thread worked
 static std::deque<double> gLatch;            // ms from the vsync to the pick-up
-static double gPlanned = 0, gStart = 0, gWait = 0;
+static double gPlanned = -1, gStart = 0, gWait = 0;   // gPlanned < 0: not in a frame
+static int gOddVsyncs = 0;
 
 static void push(std::deque<double>& d, double v) { d.push_back(v); if (d.size() > kFrames) d.pop_front(); }
 static double quantile(std::deque<double> d, double q) {
@@ -54,14 +55,23 @@ static double quantile(std::deque<double> d, double q) {
   return d[i];
 }
 
-void lateReset() {
-  std::lock_guard<std::mutex> lk(gMu);
+static void resetLocked() {
   for (auto& w : gWorking) close(w.fd);
   gWorking.clear();
   gReady.clear();
   gBusy.clear();
   gLatch.clear();
   gWait = 0;
+}
+void lateReset() { std::lock_guard<std::mutex> lk(gMu); resetLocked(); }
+
+// The interval between two frames' vsyncs, and the period it is taken for. After the display went to a
+// lower rate the assumed period is too short for a while: no waiting on wrong numbers.
+void lateVsync(double interval, double period) {
+  std::lock_guard<std::mutex> lk(gMu);
+  double n = period > 0 ? interval / period : 0;
+  if (n < 0.5 || std::fabs(n - std::round(n)) < 0.05) { gOddVsyncs = 0; return; }
+  if (++gOddVsyncs >= 3) resetLocked();
 }
 
 void lateBegin(double vsync, double start) {
@@ -70,12 +80,19 @@ void lateBegin(double vsync, double start) {
   gStart = start;
 }
 
-void lateEnd(double end) { std::lock_guard<std::mutex> lk(gMu); push(gBusy, end - gStart); }
+void lateEnd(double end, bool drew) {
+  std::lock_guard<std::mutex> lk(gMu);
+  if (drew) push(gBusy, end - gStart);
+  gPlanned = -1;
+}
 
-void lateSubmitted(int fd, int logId) {
+double latePlanned() { std::lock_guard<std::mutex> lk(gMu); return gPlanned; }
+
+void lateSubmitted(int fd, double planned, int logId) {
+  if (planned < 0) { close(fd); return; }   // shown outside a frame (a new window)
   std::lock_guard<std::mutex> lk(gMu);
   if (gWorking.size() >= 8) { close(gWorking.front().fd); gWorking.pop_front(); }
-  gWorking.push_back({fd, gPlanned, logId});
+  gWorking.push_back({fd, planned, logId});
 }
 
 void lateLatched(double vsync, double latch) { std::lock_guard<std::mutex> lk(gMu); push(gLatch, latch - vsync); }

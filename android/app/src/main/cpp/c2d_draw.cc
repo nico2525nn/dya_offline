@@ -178,9 +178,10 @@ static void flushBatch() {
 // Starts or continues a batch for this target/texture/compositing; tex 0 = no image texture.
 void batchFor(Canvas2D* c, GLuint tex) {
   // The 3D scene is done: without this the driver keeps it until the frame's end, and on a slow CPU the
-  // GPU idles for the milliseconds in between, which can cost the frame its vsync.
+  // GPU idles for the milliseconds in between, which can cost the frame its vsync. (Not when the canvases
+  // are composed here: no gain was measured, and it costs about 0.5 ms of CPU.)
   if (gWebglDrew) {
-    if (gDiag.earlyFlush) glFlush();
+    if (gDiag.earlyFlush && scActive()) glFlush();
     gWebglDrew = false;
   }
   Canvas* cv = c->canvas;

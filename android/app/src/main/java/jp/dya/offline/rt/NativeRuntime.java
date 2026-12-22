@@ -48,6 +48,7 @@ public final class NativeRuntime {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private Choreographer choreographer;
     private boolean framePosted;
+    private boolean wantsFrames;   // the last frame asked for another
     private boolean paused;
     private boolean destroyed;
     /** Set (UI thread) when destroy() starts; dialogs then return at once. */
@@ -222,7 +223,7 @@ public final class NativeRuntime {
         if (paused) { framePosted = true; return; }   // re-posted on resume
         double wait = nLateWait();
         if (wait > 0) {
-            requestFrame();   // now: this frame may still be at work at the next vsync
+            if (wantsFrames) requestFrame();   // now: this frame may still be at work at the next vsync
             long until = frameTimeNanos + (long) (wait * 1e6);
             for (long left; (left = until - System.nanoTime()) > 100_000; ) LockSupport.parkNanos(left);
         }
@@ -231,7 +232,8 @@ public final class NativeRuntime {
         nVsync(vsyncId, frameTimeNanos / 1e6);
         int r = nFrame(frameTimeNanos / 1e6);
         if (hints != null && (r & 4) == 0) hints.report(System.nanoTime() - t0);   // 4: native ADPF switch (debuggable builds)
-        if ((r & 1) != 0) requestFrame();
+        wantsFrames = (r & 1) != 0;
+        if (wantsFrames) requestFrame();
     }
 
     private FrameHints hints;

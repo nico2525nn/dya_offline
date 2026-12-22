@@ -162,7 +162,7 @@ bool scSetWindow(ANativeWindow* win);   // creates (or with nullptr tears down) 
 // defer: the transaction is applied by scApplyDeferred (the next vsync) instead of now.
 std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer = false);
 void scApplyDeferred();
-void scSetVsync(int64_t id, double time);   // the frame's vsync: id (0: none) and time (ms)   // the frame being made (Choreographer frame timeline)
+void scSetVsync(int64_t id, double time);   // the frame's vsync: id (0: none) and time (ms)
 struct ScStats { double txns = 0, buffers = 0, ms = 0, releaseWaits = 0, fenceWaits = 0; };
 ScStats scStats(bool reset);
 void scForceOldest();               // a completion that does not come: its buffers are taken back
@@ -277,8 +277,10 @@ extern DiagStats gDiagStats;
 double fenceSignalMs(int fd, int timeoutMs);     // when the sync fence signalled (CLOCK_MONOTONIC), 0: not yet
 void lateReset();                                // other frames, other times
 void lateBegin(double vsync, double start);      // a frame starts
-void lateEnd(double end);                        // it drew something
-void lateSubmitted(int fenceFd, int logId);      // its GPU work; takes the fd over
+void lateEnd(double end, bool drew);
+void lateVsync(double interval, double period);
+double latePlanned();                            // when the current frame was to start; < 0: none
+void lateSubmitted(int fenceFd, double planned, int logId);   // its GPU work; takes the fd over
 void lateLatched(double vsync, double latch);    // SurfaceFlinger picked it up
 double lateWait(double period);                  // ms the next frame can wait after its vsync
 std::string lateState();                         // measurement

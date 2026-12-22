@@ -221,7 +221,7 @@ after it, median ms:
 | 120 Hz | 39 | 26 |
 | 60 Hz | 43-60 | 34 |
 | slow cores only, 120 Hz | 48 | 35 |
-| slow cores only, 60 Hz | 70 | 42 |
+| slow cores only, 60 Hz | 70 | 42 (51 without the late start) |
 
 The slow cores (`"affinity":2`) stand in for a cheap phone: about 10 ms of CPU a frame. Tried there
 without effect on the lag: GL on its own thread, no frame timeline, swapping instead of
