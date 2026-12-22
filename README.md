@@ -24,6 +24,6 @@ JDK、Android SDK（build-tools 36.0.0、android-36）、NDK、CMake/Ninja が�
 adb install -r build/DYAOffline.apk
 ```
 
-詳細は `docs/native-runtime.md`、パッチは `android/app/src/main/assets/setup/patches.json`（検査は `node tools/check_patches.js`）、サードパーティは `THIRD_PARTY.md` を見てください。
+詳細は `docs/native-runtime.md`、パッチは `android/app/src/main/assets/setup/patches.json`（検査は `node tools/check_patches.js`、端末なしのテスト全部は `./tools/test.sh`）、サードパーティは `THIRD_PARTY.md` を見てください。
 
 ライセンス：このリポジトリのコードは GPL-3.0-or-later（`LICENSE`）です。原作ファイルと取得済みゲームデータには GPL は適用されず、再配布もできません。原作の権利には影響しません。

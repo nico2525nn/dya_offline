@@ -7,6 +7,7 @@ import android.util.Log;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -17,6 +18,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.Locale;
+
+import jp.dya.offline.NetPolicy;
+import jp.dya.offline.StoredFiles;
 
 /**
  * What the page sees of the device (viewport, user agent, language, network) and the cookie jar.
@@ -38,15 +42,28 @@ public final class Boot {
         return l.getLanguage().equals(tag) ? tag : tag + "," + l.getLanguage() + ";q=0.9";
     }
 
-    /** Debuggable builds: measurement switches given at start (am start --es dyart_diag '{...}'). */
-    public static String diag;
+    private static JSONObject diag;
 
-    /** The boot JSON for the prelude. widthPx/heightPx: the view size in device pixels. */
-    public static String build(Context ctx, int widthPx, int heightPx, boolean online, boolean debug) {
-        return build(ctx, widthPx, heightPx, online, debug, null);
+    /** Debuggable builds: measurement switches for the next start (am start --es dyart_diag '{...}'). */
+    public static void setDiag(String json) {
+        try {
+            diag = new JSONObject(json);
+        } catch (JSONException e) {
+            // measuring with switches that were not applied gives wrong numbers: say so
+            Log.e(TAG, "dyart_diag is not a JSON object, ignored: " + e.getMessage());
+            diag = null;
+        }
     }
 
-    /** url: the m.html URL to open (with its query and fragment); null for the plain page. */
+    /** V8's worker threads (the "v8workers" switch); 0: V8 decides. */
+    static int v8Workers() {
+        return diag != null ? diag.optInt("v8workers", 0) : 0;
+    }
+
+    /**
+     * The boot JSON for the prelude. widthPx/heightPx: the view size in device pixels. url: the
+     * m.html URL to open (with its query and fragment); null for the plain page.
+     */
     public static String build(Context ctx, int widthPx, int heightPx, boolean online, boolean debug, String url) {
         float density = ctx.getResources().getDisplayMetrics().density;
         userAgent = WebSettings.getDefaultUserAgent(ctx);
@@ -62,9 +79,9 @@ public final class Boot {
             o.put("online", online);
             o.put("debug", debug);
             if (url != null) o.put("url", url);
-            if (debug && diag != null) {
-                try { o.put("diag", new JSONObject(diag)); } catch (JSONException ignored) { }
-            }
+            if (debug && diag != null) o.put("diag", diag);
+            o.put("onlineHosts", new JSONArray(NetPolicy.ONLINE_HOSTS));
+            o.put("socketHost", NetPolicy.SOCKET_HOST);
             o.put("cpus", Runtime.getRuntime().availableProcessors());
             o.put("platform", Build.SUPPORTED_ABIS.length > 0 && Build.SUPPORTED_ABIS[0].startsWith("x86") ? "Linux x86_64" : "Linux armv8l");
             o.put("cookies", loadCookies().toString());
@@ -75,16 +92,15 @@ public final class Boot {
     }
 
     /** Cookies from the CookieManager, with expiry times from the side file when they still match. */
-    private static JSONObject loadCookies() {
+    private static JSONObject loadCookies() throws JSONException {
         JSONObject meta = new JSONObject();
-        try {
-            if (cookieFile.isFile()) {
-                byte[] b;
-                try (FileInputStream in = new FileInputStream(cookieFile)) { b = Host.readAll(in); }
-                meta = new JSONObject(new String(b, StandardCharsets.UTF_8));
+        if (cookieFile.isFile()) {
+            try (FileInputStream in = new FileInputStream(cookieFile)) {
+                meta = new JSONObject(new String(StoredFiles.readAll(in), StandardCharsets.UTF_8));
+            } catch (IOException | JSONException e) {
+                // the values are in the CookieManager; only the expiry times shown to the page are lost
+                Log.w(TAG, "cookie expiry times not read: " + e.getClass().getSimpleName());
             }
-        } catch (IOException | JSONException e) {
-            meta = new JSONObject();
         }
         JSONObject out = new JSONObject();
         String jar = CookieManager.getInstance().getCookie(COOKIE_URL);
@@ -94,14 +110,12 @@ public final class Boot {
             if (kv.isEmpty()) continue;
             int i = kv.indexOf('=');
             String name = i < 0 ? "" : kv.substring(0, i), value = i < 0 ? kv : kv.substring(i + 1);
-            try {
-                JSONObject c = new JSONObject();
-                c.put("v", value);
-                JSONObject m = meta.optJSONObject(name);
-                c.put("e", m != null && value.equals(m.optString("v")) ? m.optDouble("e", 0) : 0);
-                if (m != null && m.has("p")) c.put("p", m.optString("p"));
-                out.put(name, c);
-            } catch (JSONException ignored) { }
+            JSONObject c = new JSONObject();
+            c.put("v", value);
+            JSONObject m = meta.optJSONObject(name);
+            c.put("e", m != null && value.equals(m.optString("v")) ? m.optDouble("e", 0) : 0);
+            if (m != null && m.has("p")) c.put("p", m.optString("p"));
+            out.put(name, c);
         }
         return out;
     }

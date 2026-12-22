@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Shared by the WebGL binding's source files (gl_*.cc): the per-canvas context state, the argument
+// helpers of the V8 callbacks, and what each file adds to the context's prototype.
+#pragma once
+#include <cmath>
+#include <cstring>
+#include <unordered_map>
+
+#include "rt.h"
+
+namespace rt::webgl {
+
+using v8::FunctionCallbackInfo;
+using v8::Local;
+using v8::Value;
+
+// What WebGL validation needs to know about a buffer: its size, the target it was first bound to
+// (WebGL 1 does not allow both), and for index buffers a copy of the data, so that draws can be
+// checked against the vertex data (as Chrome does) instead of letting GL read out of range.
+struct BufInfo {
+  GLsizeiptr size = 0;
+  GLenum target = 0;
+  std::vector<uint8_t> data;                        // ELEMENT_ARRAY_BUFFER only
+  std::unordered_map<uint64_t, uint32_t> maxIndex;  // (type, offset, count) -> largest index
+};
+struct Attrib {
+  bool enabled = false;
+  GLuint buffer = 0;
+  GLint size = 4;
+  GLenum type = GL_FLOAT;
+  GLsizei stride = 0;
+  GLintptr offset = 0;
+  GLuint divisor = 0;
+  bool normalized = false;
+};
+static const int kMaxAttribs = 16;   // WebGL reports at most this many (getParameter)
+
+struct WebGL {
+  Canvas* canvas = nullptr;
+  GLenum error = GL_NO_ERROR;   // first error found by the binding's own checks (getError reports it first)
+  GLuint elementBuffer = 0;
+  std::unordered_map<GLuint, BufInfo> bufs;
+  Attrib attribs[kMaxAttribs];
+  bool flipY = false, premultiply = false;
+  int unpackAlignment = 4, packAlignment = 4;
+  // shadow of the state WebGL code set
+  GLuint program = 0, arrayBuffer = 0, framebuffer = 0, renderbuffer = 0;
+  GLenum activeTexture = GL_TEXTURE0;
+  GLuint tex2d[32] = {0}, texCube[32] = {0};
+  bool caps[8] = {false};
+  GLenum blendEqRGB = GL_FUNC_ADD, blendEqA = GL_FUNC_ADD;
+  GLenum bSrcRGB = GL_ONE, bDstRGB = GL_ZERO, bSrcA = GL_ONE, bDstA = GL_ZERO;
+  float blendColor[4] = {0, 0, 0, 0};
+  GLenum depthFunc = GL_LESS;
+  bool depthMask = true;
+  float depthNear = 0, depthFar = 1;
+  bool colorMask[4] = {true, true, true, true};
+  GLenum stFunc[2] = {GL_ALWAYS, GL_ALWAYS};
+  GLint stRef[2] = {0, 0};
+  GLuint stValMask[2] = {0xffffffff, 0xffffffff}, stWriteMask[2] = {0xffffffff, 0xffffffff};
+  GLenum stFail[2] = {GL_KEEP, GL_KEEP}, stZFail[2] = {GL_KEEP, GL_KEEP}, stZPass[2] = {GL_KEEP, GL_KEEP};
+  GLenum cullFace = GL_BACK, frontFace = GL_CCW;
+  float lineWidth = 1, polyFactor = 0, polyUnits = 0;
+  GLint viewport[4] = {0, 0, 0, 0}, scissor[4] = {0, 0, 0, 0};
+  float clearColor[4] = {0, 0, 0, 0};
+  float clearDepth = 1;
+  GLint clearStencil = 0;
+  bool alpha = false;
+};
+
+extern const GLenum kCaps[8];   // the capabilities WebGL::caps shadows, in its order
+enum { CAP_BLEND = 0, CAP_CULL = 1, CAP_DEPTH = 2, CAP_STENCIL = 3, CAP_SCISSOR = 4, CAP_DITHER = 6 };
+
+// ---- gl_state.cc
+// Each WebGL canvas has its own context state (bindings, capabilities, ...); gCurGL is the one
+// whose state is in GL now (all of them share the one GL context and its object names).
+extern WebGL* gCurGL;
+// one-entry cache of the canvas id -> context lookup in glOf (cleared when a context goes)
+extern int gLastGLId;
+extern WebGL* gLastGL;
+extern v8::Global<v8::FunctionTemplate> gCtxTpl;
+extern v8::Global<v8::ObjectTemplate> gObjTpl;   // WebGLBuffer, WebGLTexture, ... (see wrap)
+void applyFramebuffer(WebGL* g);
+void restore(WebGL* g);      // puts the context's shadow state into GL
+void lazyClear(WebGL* g);    // the drawing buffer was presented and must read as cleared
+void setErr(WebGL* g, GLenum e);   // records an error like GL would (the first one until getError reads it)
+Local<v8::Object> wrap(v8::Isolate* iso, GLuint name, int kind);   // a WebGL object holding a GL name
+enum { K_BUFFER = 1, K_TEXTURE, K_PROGRAM, K_SHADER, K_FRAMEBUFFER, K_RENDERBUFFER, K_LOCATION };
+
+
+// The WebGL context of a call: from the receiver (a context object holds its canvas id) or, for
+// extension functions, from the function's data; null when the canvas is gone.
+inline WebGL* glOf(const FunctionCallbackInfo<Value>& a) {
+  Local<Value> idv = a.Data().As<Value>();
+  if (idv.IsEmpty() || !idv->IsInt32()) {
+    auto self = a.This();
+    if (self->InternalFieldCount() < 1) return nullptr;
+    idv = self->GetInternalField(0).As<Value>();
+    if (!idv->IsInt32()) return nullptr;
+  }
+  int id = idv.As<v8::Int32>()->Value();
+  if (id == gLastGLId) return gLastGL;   // the same context as the last call (no canvas lookup)
+  Canvas* c = canvasById(id);
+  if (!c || c->kind != CanvasKind::WebGL || !c->ctx) return nullptr;
+  gLastGLId = id;
+  gLastGL = (WebGL*)c->ctx;
+  return gLastGL;
+}
+// The context for a WebGL call, with its GL state current; null (the call does nothing) when
+// there is none.
+inline WebGL* G(const FunctionCallbackInfo<Value>& a) {
+  WebGL* g = glOf(a);
+  if (!g) return nullptr;
+  if (gGLOwner != GL_OWNER_WEBGL || gCurGL != g) restore(g);
+  return g;
+}
+#define CTX auto ctx = a.GetIsolate()->GetCurrentContext()
+#define I(n) ((GLint)num(ctx, a[n]))
+#define U(n) ((GLuint)(int64_t)num(ctx, a[n]))
+#define F(n) ((GLfloat)num(ctx, a[n]))
+#define B(n) (a[n]->BooleanValue(a.GetIsolate()))
+
+inline GLuint unwrap(Local<Value> v) {
+  if (!v->IsObject()) return 0;
+  auto o = v.As<v8::Object>();
+  if (o->InternalFieldCount() < 2) return 0;
+  return o->GetInternalField(0).As<v8::Value>().As<v8::Uint32>()->Value();
+}
+inline GLint unwrapLoc(Local<Value> v) {
+  if (!v->IsObject()) return -1;
+  auto o = v.As<v8::Object>();
+  if (o->InternalFieldCount() < 2) return -1;
+  return o->GetInternalField(0).As<v8::Value>().As<v8::Int32>()->Value();
+}
+
+// The bytes an ArrayBuffer(View) argument covers (valid during the call).
+struct Bytes { const void* p = nullptr; size_t n = 0; };
+bool viewBytes(Local<Value> v, Bytes* b);
+
+// Drawing into the drawing buffer (not into a framebuffer object) changes what is shown.
+inline void drew(WebGL* g) {
+  if (g->framebuffer) return;
+  g->canvas->changed = true;
+  g->canvas->presentDirty = true;
+  if (g->canvas->inLayers) markDirty();
+}
+
+// ---- gl_validate.cc: WebGL 1 rules (each records the GL error itself where it returns bool)
+bool checkDrawArrays(WebGL* g, GLint first, GLsizei count, GLsizei instances);
+bool checkDrawElements(WebGL* g, GLsizei count, GLenum type, int64_t offset, GLsizei instances);
+int typeSize(GLenum type);
+int64_t offsetOf(double d);   // a byte offset from the page; NaN and values no buffer can hold become -1
+bool pixelBytes(GLenum format, GLenum type, GLsizei w, GLsizei h, int align, size_t* need);
+bool viewMatchesType(Local<Value> v, GLenum type);
+constexpr size_t kMaxUpload = (size_t)256 << 20;   // a single texture/buffer upload larger than this is refused
+
+// ---- the methods each file implements, collected by installWebGL
+struct FnEntry { const char* name; v8::FunctionCallback fn; };
+using FnList = std::vector<FnEntry>;
+FnList textureFns();   // gl_texture.cc
+FnList uniformFns();   // gl_uniform.cc
+FnList queryFns();     // gl_query.cc
+void textureReset();                 // the GL context is going away
+void textureForget(GLuint texture);  // a texture was deleted
+
+}  // namespace rt::webgl

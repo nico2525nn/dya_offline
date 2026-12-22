@@ -2,12 +2,12 @@
 package jp.dya.offline;
 
 import android.content.Context;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -39,6 +39,8 @@ final class SiteSync {
     interface Listener {
         void onProgress(int done, int total);
     }
+
+    private static final String TAG = "DYAOffline";
 
     /** One lock for the whole process, so two Activities never install at the same time. */
     private static final Object LOCK = new Object();
@@ -77,23 +79,33 @@ final class SiteSync {
         return new File(c.getFilesDir(), "site.tmp");
     }
 
-    /** The installed copy matches the current patch version. Read-only. */
-    static boolean isReady(Context c) {
-        try {
-            File site = siteDir(c);
-            return hasCompleteCopy(site) && markerVersion(site) == patchVersion(c);
-        } catch (Exception e) {
-            return false;
+    /** The installed copy is there but could not be read this time (nothing says it is damaged). */
+    static final class UnreadableException extends IOException {
+        UnreadableException(IOException cause) {
+            super(cause.getMessage(), cause);
         }
+    }
+
+    /**
+     * The installed copy matches the current patch version. Read-only. A copy that cannot be read
+     * is an error, not "not ready": fetching everything again is the user's decision then.
+     */
+    private static boolean isReady(Context c) throws IOException, JSONException {
+        File site = siteDir(c);
+        if (!hasCompleteCopy(site)) return false;
+        int wanted = readSpec(c).optInt("patchVersion", 0);
+        JSONObject ready;
+        try {
+            ready = readMarker(site);
+        } catch (IOException e) {
+            throw new UnreadableException(e);
+        }
+        return ready != null && ready.optInt("patchVersion", -1) == wanted;
     }
 
     /** Some complete copy exists, whatever its patch version. Read-only. */
     static boolean hasData(Context c) {
         return hasCompleteCopy(siteDir(c)) || hasCompleteCopy(previousDir(c));
-    }
-
-    static int patchVersion(Context c) throws IOException, JSONException {
-        return readSpec(c).optInt("patchVersion", 0);
     }
 
     /**
@@ -261,11 +273,18 @@ final class SiteSync {
         }
     }
 
-    /** The installed copy's ready.json (null if there is none). */
-    static JSONObject readyInfo(Context c) {
+    /** The installed copy's ready.json, or null if there is none (or it is damaged). */
+    static JSONObject readyInfo(Context c) throws IOException {
+        File site = siteDir(c);
+        return hasCompleteCopy(site) ? readMarker(site) : null;
+    }
+
+    /** ready.json, or null when its contents are damaged (the copy is then installed again). */
+    private static JSONObject readMarker(File site) throws IOException {
         try {
-            return new JSONObject(readFile(new File(siteDir(c), "ready.json")));
-        } catch (Exception e) {
+            return new JSONObject(readFile(new File(site, "ready.json")));
+        } catch (JSONException e) {
+            Log.w(TAG, "ready.json is damaged", e);
             return null;
         }
     }
@@ -283,20 +302,12 @@ final class SiteSync {
 
     private static String sha256(File f) throws IOException {
         try (InputStream in = new FileInputStream(f)) {
-            return sha256(readBytes(in));
+            return sha256(StoredFiles.readAll(in));
         }
     }
 
     private static boolean hasCompleteCopy(File site) {
         return new File(site, "ready.json").isFile() && new File(site, "game/m.html").isFile();
-    }
-
-    private static int markerVersion(File site) {
-        try {
-            return new JSONObject(readFile(new File(site, "ready.json"))).optInt("patchVersion", -1);
-        } catch (Exception e) {
-            return -1;
-        }
     }
 
     private static JSONObject readSpec(Context c) throws IOException, JSONException {
@@ -327,17 +338,7 @@ final class SiteSync {
     }
 
     private static String readAll(InputStream in) throws IOException {
-        return new String(readBytes(in), StandardCharsets.UTF_8);
-    }
-
-    static byte[] readBytes(InputStream in) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        byte[] buf = new byte[32 * 1024];
-        int n;
-        while ((n = in.read(buf)) > 0) {
-            bytes.write(buf, 0, n);
-        }
-        return bytes.toByteArray();
+        return new String(StoredFiles.readAll(in), StandardCharsets.UTF_8);
     }
 
     private static void writeFile(File f, String text) throws IOException {

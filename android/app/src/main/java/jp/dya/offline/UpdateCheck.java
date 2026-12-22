@@ -52,12 +52,7 @@ final class UpdateCheck {
         }
         // A copy fetched before the fingerprint was kept: compare the dya.js?v= of the two pages.
         String remote = scriptVersion(new String(page, StandardCharsets.UTF_8));
-        String local;
-        try {
-            local = scriptVersion(SiteSync.readFile(new File(SiteSync.gameDir(c), PAGE)));
-        } catch (IOException e) {
-            return null;
-        }
+        String local = scriptVersion(SiteSync.readFile(new File(SiteSync.gameDir(c), PAGE)));
         if (remote == null || local == null || remote.equals(local)) return null;
         return pageSha;
     }
@@ -83,8 +78,8 @@ final class UpdateCheck {
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IOException("HTTP " + code + " for " + PAGE);
             try (InputStream in = conn.getInputStream()) {
-                byte[] data = SiteSync.readBytes(in);
-                if (data.length == 0 || data.length > MAX_PAGE) throw new IOException("unexpected " + PAGE);
+                byte[] data = StoredFiles.readAll(in, MAX_PAGE);
+                if (data.length == 0) throw new IOException("empty " + PAGE);
                 return data;
             }
         } finally {

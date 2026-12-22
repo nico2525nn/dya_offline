@@ -167,7 +167,7 @@ ScStats scStats(bool reset);
 void scForceOldest();               // a completion that does not come: its buffers are taken back
 void canvasEnsureCleared(Canvas* c);
 
-// gl_binding.cc
+// gl_binding.cc, gl_state.cc
 void installWebGL(v8::Isolate* iso, v8::Local<v8::Object> host);
 void* webglCreate(Canvas* c);
 void webglDestroy(void* g);                 // a WebGL canvas' context state, when the canvas goes
@@ -189,11 +189,14 @@ void installAudio(v8::Isolate* iso, v8::Local<v8::Object> host);
 void audioPause(bool paused);
 void audioReset();
 
-// host.cc helpers usable by the bindings
+// host.cc, js_util.cc: helpers usable by the bindings
 Canvas* canvasById(int id);
 Image* imageById(int id);
 JNIEnv* env();
 jclass hostClass();
+// After a call into Java: true (logged and cleared) if it threw. Any further JNI call with an
+// exception pending ends the process.
+bool javaThrew(JNIEnv* e, const char* what);
 // Largest canvas / pixel readback the runtime accepts (pixels); larger canvases get no bitmap.
 constexpr double kMaxCanvasPixels = 8192.0 * 8192.0;
 constexpr int kMaxCanvasSide = 16384;
@@ -222,17 +225,17 @@ struct Diag {
   // Presentation: 0 the runtime composes the canvases into the window and swaps; 1 SurfaceControl
   // layers (API 29+; the display scales and blends, no composite pass); falls back to 0 if unsupported
   int sc = 1;   // default since 0.3.1; unsupported devices keep composing (see applySc)
-  bool scFail = false;
+  bool scFail = false;   // pretend SurfaceControl cannot be made (tests the fallback)
   // SurfaceControl with pacing 3 on fast displays: the frame's transaction goes to SurfaceFlinger on the
   // vsync after it was drawn (the one without a frame), when its GPU work is done. Two buffers in one
   // transaction are latched only once their fences signalled: applied right away, frames the GPU
   // finished late were shown a vsync late (25 ms intervals at 120 Hz)
   bool scDefer = false;
-  bool scTimeline = true;
+  bool scTimeline = true;   // transactions carry the frame's vsync id (API 33+)
   // Displays at ~105 Hz or more keep composing: there SurfaceFlinger showed SurfaceControl frames one
   // vsync early or late in turn (25 / 8 ms intervals for 30-40% of frames at 120 Hz, against 2% composed).
   // scFast: use SurfaceControl there anyway
-  bool scFast = false;   // transactions carry the frame's vsync id (API 33+)   // debug: pretend SurfaceControl cannot be made (tests the fallback)
+  bool scFast = false;
   int scUsage = 0;   // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
   // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
   // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's); adpf: 0 the

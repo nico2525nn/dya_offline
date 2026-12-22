@@ -6,6 +6,7 @@ import android.content.res.AssetManager;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Choreographer;
@@ -62,7 +63,7 @@ public final class NativeRuntime {
             try {
                 System.loadLibrary("c++_shared");
                 // V8 is linked into libdyart when built from source; the prebuilt is a library of its own
-                try { System.loadLibrary("v8android"); } catch (UnsatisfiedLinkError absent) { }
+                try { System.loadLibrary("v8android"); } catch (UnsatisfiedLinkError absent) { Log.d(TAG, "V8 is part of libdyart"); }
                 System.loadLibrary("dyart");
                 loaded = true;
             } catch (UnsatisfiedLinkError e) {
@@ -82,7 +83,7 @@ public final class NativeRuntime {
         this.siteDir = siteDir;
         this.density = activity.getResources().getDisplayMetrics().density;
         this.view = new SurfaceView(activity);
-        this.thread = new HandlerThread("dya-js", android.os.Process.THREAD_PRIORITY_DISPLAY);
+        this.thread = new HandlerThread("dya-js", Process.THREAD_PRIORITY_DISPLAY);
         thread.start();
         this.js = new Handler(thread.getLooper());
         view.getHolder().addCallback(new SurfaceHolder.Callback() {
@@ -102,30 +103,42 @@ public final class NativeRuntime {
                 final CountDownLatch done = new CountDownLatch(1);
                 if (!js.postAtFrontOfQueue(() -> { if (!destroyed) nSurface(null); done.countDown(); })) return;
                 if (closing || dialogWait != null) return;
-                try { done.await(1, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+                await(done, 1);
             }
         });
         view.setOnTouchListener((v, e) -> { onTouch(e); return true; });
     }
 
     /** Starts the page once the view is laid out (the viewport size comes from it). */
-    public void start(String bootJson) {
+    public void start(String bootJson, boolean debug) {
         Host.attach(this);
         js.post(() -> {
             choreographer = Choreographer.getInstance();
             AssetManager am = activity.getAssets();
-            if (!nCreate(am, siteDir, density, bootJson)) {
+            if (!nCreate(am, siteDir, density, bootJson, debug, debug ? Boot.v8Workers() : 0)) {
                 Log.e(TAG, "runtime failed to start");
                 destroyed = true;
                 ui.post(shell::onRuntimeFailed);
                 return;
             }
-            startHints();
+            int comp = nCompositorTid();
+            int[] tids = comp > 0 ? new int[] {Process.myTid(), comp} : new int[] {Process.myTid()};
+            hints = FrameHints.start(activity, tids);
             nStart();
         });
     }
 
-    public float density() { return density; }
+    /** Waits for the latch (seconds 0: without limit). An interrupt ends the wait and stays set. */
+    static boolean await(CountDownLatch latch, int seconds) {
+        try {
+            if (seconds > 0) return latch.await(seconds, TimeUnit.SECONDS);
+            latch.await();
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
 
     // ------------------------------------------------------------ lifecycle
 
@@ -157,19 +170,22 @@ public final class NativeRuntime {
         closing = true;
         CountDownLatch w = dialogWait;
         if (w != null) w.countDown();
-        if (dialog != null) { try { dialog.dismiss(); } catch (RuntimeException ignored) { } dialog = null; }
+        if (dialog != null) {
+            try { dialog.dismiss(); } catch (IllegalArgumentException e) { Log.d(TAG, "the dialog's window is already gone"); }
+            dialog = null;
+        }
         final CountDownLatch done = new CountDownLatch(1);
         js.post(() -> {
             if (!destroyed) {
-                try { nEvent("unload", ""); } catch (Throwable ignored) { }
+                nEvent("unload", "");   // errors of the page stay in the page
                 destroyed = true;
-                closeHints();
+                if (hints != null) hints.close();
                 js.removeCallbacks(timerTask);
                 nDestroy();
             }
             done.countDown();
         });
-        try { done.await(3, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+        if (!await(done, 3)) Log.w(TAG, "the JS thread is still busy; it ends the page when it gets to it");
         Host.detach(this);
         thread.quitSafely();
     }
@@ -206,38 +222,11 @@ public final class NativeRuntime {
         touches.deliverAll(touchSink);
         nVsync(vsyncId, expectedPresentNanos);
         int r = nFrame(frameTimeNanos / 1e6);
-        if ((r & 4) == 0) reportWork(System.nanoTime() - t0);   // 4: native ADPF switch (debuggable builds)
+        if (hints != null && (r & 4) == 0) hints.report(System.nanoTime() - t0);   // 4: native ADPF switch (debuggable builds)
         if ((r & 1) != 0) requestFrame();
     }
 
-    // ADPF: tell the system how long each frame's work takes on the JS and compositor threads, so
-    // the CPU is clocked for the display's frame deadline (as HWUI does for its RenderThread).
-    private Object hintSession;
-
-    private void startHints() {
-        if (android.os.Build.VERSION.SDK_INT < 31) return;
-        try {
-            android.os.PerformanceHintManager phm = activity.getSystemService(android.os.PerformanceHintManager.class);
-            if (phm == null) return;
-            int comp = nCompositorTid();
-            int[] tids = comp > 0 ? new int[] {android.os.Process.myTid(), comp} : new int[] {android.os.Process.myTid()};
-            float hz = activity.getDisplay() != null ? activity.getDisplay().getRefreshRate() : 60f;
-            hintSession = phm.createHintSession(tids, (long) (1e9 / Math.max(30f, hz)));
-        } catch (Throwable t) {
-            hintSession = null;
-        }
-    }
-
-    private void reportWork(long nanos) {
-        if (hintSession == null || android.os.Build.VERSION.SDK_INT < 31) return;
-        try { ((android.os.PerformanceHintManager.Session) hintSession).reportActualWorkDuration(Math.max(1, nanos)); } catch (Throwable ignored) { }
-    }
-
-    private void closeHints() {
-        if (hintSession == null || android.os.Build.VERSION.SDK_INT < 31) return;
-        try { ((android.os.PerformanceHintManager.Session) hintSession).close(); } catch (Throwable ignored) { }
-        hintSession = null;
-    }
+    private FrameHints hints;
 
     void requestFrame() {
         if (framePosted || choreographer == null) return;
@@ -316,16 +305,15 @@ public final class NativeRuntime {
         final String[] out = {null};
         final CountDownLatch done = new CountDownLatch(1);
         js.post(() -> {
-            try { out[0] = destroyed ? "ERR destroyed" : nEval(code); } catch (Throwable t) { out[0] = "ERR " + t; }
+            out[0] = destroyed ? "ERR destroyed" : nEval(code);   // JavaScript errors come back as "ERR ..."
             done.countDown();
         });
-        try { done.await(30, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
-        return out[0];
+        return await(done, 30) ? out[0] : "ERR timeout";
     }
 
     // ------------------------------------------------------------ natives (libdyart)
 
-    static native boolean nCreate(AssetManager assets, String siteDir, float density, String bootJson);
+    static native boolean nCreate(AssetManager assets, String siteDir, float density, String bootJson, boolean debug, int v8Workers);
     static native void nStart();
     static native void nSurface(Surface surface);
     /** Bit 0: more frames wanted; bit 1: something was drawn (composited). */

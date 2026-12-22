@@ -33,9 +33,12 @@ echo "== assets"
 # The game and the manual are NOT bundled: the app downloads and patches them
 # on first start (see SiteSync.java). Drop any leftovers from older builds.
 rm -rf "$APP/assets/game" "$APP/assets/manual"
+# the native runtime's browser environment: js/*.js share one function scope, in name order
+rm -rf "$OUT"
+mkdir -p "$OUT/assets/runtime"
+tools/prelude.sh > "$OUT/assets/runtime/prelude.js"
 
 echo "== resources"
-rm -rf "$OUT"
 mkdir -p "$OUT/res" "$OUT/gen" "$OUT/classes" "$OUT/dex"
 "$BUILD_TOOLS/aapt2" compile --dir "$APP/res" -o "$OUT/res.zip"
 
@@ -50,6 +53,7 @@ fi
   -I "$PLATFORM" \
   --manifest "$APP/AndroidManifest.xml" \
   -A "$APP/assets" \
+  -A "$OUT/assets" \
   "$OUT/res.zip" \
   --java "$OUT/gen" \
   --min-sdk-version 26 \

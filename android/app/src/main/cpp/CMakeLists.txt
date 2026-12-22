@@ -10,7 +10,11 @@ if(NOT V8_DIR)
   message(FATAL_ERROR "set V8_DIR: tools/build_v8.sh's dist (V8_MONOLITH=ON) or tools/fetch_v8.sh's build/third_party/v8")
 endif()
 
-add_library(dyart SHARED host.cc gl_binding.cc canvas2d.cc gfx.cc audio.cc compositor.cc sc.cc threads.cc glq.cc)
+add_library(dyart SHARED
+  host.cc host_fns.cc host_diag.cc js_util.cc present.cc      # runtime, __host, measurements, frames
+  gl_binding.cc gl_state.cc gl_validate.cc gl_texture.cc gl_uniform.cc gl_query.cc   # WebGL
+  canvas2d.cc c2d_style.cc c2d_path.cc c2d_text.cc c2d_draw.cc                       # Canvas 2D
+  gfx.cc compositor.cc sc.cc audio.cc threads.cc glq.cc)
 target_include_directories(dyart PRIVATE ${V8_DIR}/include)
 target_compile_options(dyart PRIVATE -Wall -Wno-unused-parameter -fvisibility=hidden -O2)
 

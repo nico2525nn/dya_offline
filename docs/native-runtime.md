@@ -59,12 +59,34 @@ online lobby). Only the members below were touched.
 - One JS/GL thread with a Looper; Choreographer drives requestAnimationFrame. Each canvas is a
   GL framebuffer; at the end of a frame the WebGL canvas and the 2D canvas are composited onto
   one SurfaceView surface the way the WebView's compositor stacks them.
-- DOM/BOM objects are a small JavaScript prelude (assets/runtime) over native functions;
+- DOM/BOM objects are a small JavaScript prelude (`js/`, one asset in the APK) over native functions;
   WebGL and Canvas2D are native objects.
 - Java does what needs the platform: text rasterization and measurement (Paint), image decoding
   (BitmapFactory, the same Skia decoders as the WebView), MP3 decoding (MediaCodec), HTTPS and
   WebSocket over TLS, dialogs, share routing, lifecycle. (Java rather than Kotlin: the app is
   Java already and no Kotlin-only API is needed.)
+
+### Where things are
+
+Under `android/app/src/main`:
+
+- `js/NN-*.js`: the prelude, a file per browser area. They share one function scope and are put
+  together in name order by `tools/prelude.sh` when the APK is built (line numbers in stack traces
+  are those of its output).
+- `cpp/`: `host.cc` (life cycle, JNI entry points), `host_fns.cc` (the `__host` functions),
+  `host_diag.cc` (measurements), `js_util.cc` (conversions, calls into the prelude), `present.cc`
+  (frames, pacing, composition), shared through `runtime.h`. WebGL: `gl_binding.cc` and
+  `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`). Canvas 2D: `canvas2d.cc`
+  (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`). `glq.h` is generated
+  (`tools/glqgen.py`).
+- `java/.../rt/`: `NativeRuntime` (threads, frames, input), `Host` (what native code calls),
+  `HttpRequest`, `WsClient` over `WsFrames`, `AudioDecoder`, `TextRenderer`, `Boot`, `TouchQueue`.
+- `java/.../`: `MainActivity` puts `SetupPanel`, `GameWebView`, `UpdatePrompt`, `ShareLinks` and
+  the engines together; `NetPolicy` and `StoredFiles` are used by both engines.
+
+`tools/test.sh` runs what can be tested without a device: the patches, the prelude's networking,
+cookies and input in Node, and the network policy, path checks, HTTP, WebSocket frames and touch
+order on the JVM. Run it, and the pixel comparison below, before a release.
 
 ### Threads and frames
 
@@ -91,7 +113,7 @@ online lobby). Only the members below were touched.
   Moves that directly follow each other are merged and delivered once per frame, right before the
   animation frame callbacks (like Chrome's rAF-aligned input); a touchstart, touchend or
   touchcancel takes the moves before it along, so a move never overtakes the event before it
-  (tools/check_touch_queue.sh tests the queue on the JVM).
+  (tools/test.sh tests the queue on the JVM).
 - ADPF hint session (API 31+) for both threads with the display's frame time as target.
 
 ### Canvas 2D details that follow Chrome
@@ -116,10 +138,12 @@ online lobby). Only the members below were touched.
   network rules, which then are only as strong as the process.
 - The page code is the game's own files from dya.jp (stored and patched on the device), not
   arbitrary sites, so an attack needs dya.jp (or the online servers' data) to be compromised.
-- The network rules are enforced in Java, not in JavaScript: `Host.http` and `WsClient` accept
-  only https/wss to db.dya.jp, sv2.splaxserver.net and play.splax.net (redirects too), local files are read only
-  from the game directory (canonical paths), and everything else is refused. The page cannot
-  reach the host interface objects directly in release builds.
+- The network rules are enforced in Java, not in JavaScript, and are written down once, in
+  `NetPolicy`: https to three online hosts and one WebSocket server, port 443 only, checked again
+  for every redirect. The WebView's Content-Security-Policy and the prelude's host list come from
+  the same constants. Local files are read only from the game directory (canonical paths), and
+  everything else is refused. The page cannot reach the host interface objects directly in release
+  builds.
 - The bundled V8 is 16.0.141.28, the stable branch of Chrome 160 at the time of the build. It
   gets security fixes only when it is rebuilt: updating means moving `V8_VERSION`/`V8_REV` in
   tools/build_v8.sh to a newer stable tag, rebuilding and releasing the app. (The prebuilt

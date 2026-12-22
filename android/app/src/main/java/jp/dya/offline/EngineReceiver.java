@@ -16,7 +16,7 @@ public final class EngineReceiver extends BroadcastReceiver {
     public void onReceive(Context ctx, Intent intent) {
         String e = intent.getStringExtra("engine");
         if ("native".equals(e) || "webview".equals(e)) {
-            ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putString("engine", e).commit();
+            ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).edit().putString(MainActivity.PREF_ENGINE, e).commit();
         }
     }
 }

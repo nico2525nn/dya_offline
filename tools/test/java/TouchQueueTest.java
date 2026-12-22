@@ -9,7 +9,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-/** Order of touch events between the UI and the JS thread (run by tools/check_touch_queue.sh). */
+/** Order of touch events between the UI and the JS thread (run by tools/test.sh). */
 public final class TouchQueueTest {
     static final String[] NAMES = {"start", "move", "end", "cancel"};
     static int failures;
