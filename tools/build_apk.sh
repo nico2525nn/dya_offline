@@ -116,7 +116,8 @@ for ABI in arm64-v8a x86_64; do
     -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DCMAKE_MAKE_PROGRAM="$NINJA" \
     -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_shared \
     -DCMAKE_BUILD_TYPE=Release -DV8_DIR="$V8_DIR" -DV8_MONOLITH=$([ "$V8_MODE" = source ] && echo ON || echo OFF) >/dev/null
-  "$CMAKE" --build "$BDIR" >/dev/null
+  # ninja prints the compiler's errors on stdout
+  "$CMAKE" --build "$BDIR" > "$BDIR/build.log" || { cat "$BDIR/build.log" >&2; exit 1; }
   mkdir -p "$OUT/native/lib/$ABI" "$OUT/native/assets/v8/$ABI"
   rm -f "$OUT/native/lib/$ABI/"*.so
   cp "$BDIR/libdyart.so" "$NDK_HOST/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$OUT/native/lib/$ABI/"

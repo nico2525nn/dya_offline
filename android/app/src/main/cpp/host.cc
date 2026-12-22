@@ -205,8 +205,9 @@ JNIEXPORT jdouble JNICALL RTFN(nTimers)(JNIEnv* e, jclass) {
   return r.IsEmpty() ? -1 : num(gRt->iso->GetCurrentContext(), r, -1);
 }
 
-// Touch: type 0 start, 1 move, 2 end, 3 cancel; arrays of all pointers (CSS px) and the changed one.
-JNIEXPORT void JNICALL RTFN(nTouch)(JNIEnv* e, jclass, jint type, jintArray ids, jfloatArray xs, jfloatArray ys, jint changed) {
+// Touch: type 0 start, 1 move, 2 end, 3 cancel; arrays of all pointers (CSS px), the changed one, and
+// when the finger was there (CLOCK_MONOTONIC ms).
+JNIEXPORT void JNICALL RTFN(nTouch)(JNIEnv* e, jclass, jint type, jintArray ids, jfloatArray xs, jfloatArray ys, jint changed, jdouble time) {
   if (!gRt) return;
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
@@ -223,8 +224,8 @@ JNIEXPORT void JNICALL RTFN(nTouch)(JNIEnv* e, jclass, jint type, jintArray ids,
     arr->Set(ctx, i * 3 + 1, v8::Number::New(iso, x[i])).Check();
     arr->Set(ctx, i * 3 + 2, v8::Number::New(iso, y[i])).Check();
   }
-  v8::Local<v8::Value> a[] = {v8::Integer::New(iso, type), arr, v8::Integer::New(iso, changed)};
-  callRt("touch", 3, a);
+  v8::Local<v8::Value> a[] = {v8::Integer::New(iso, type), arr, v8::Integer::New(iso, changed), v8::Number::New(iso, time - gRt->t0)};
+  callRt("touch", 4, a);
   afterTask();
   if (gRt->dirty) requestComposite();
 }

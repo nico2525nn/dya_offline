@@ -261,6 +261,7 @@ void compDrawInline(const CompFrame& f) {
   diagQueryEnd();
   if (gDiag.finish) { glFinish(); gDiagStats.compFinishMs += nowMs() - tq; }
   double ts = nowMs();
+  flogSwap(gDpy, gWin, flogSubmit());
   eglSwapBuffers(gDpy, gWin);
   gDiagStats.swapMs += nowMs() - ts;
   std::lock_guard<std::mutex> lk(gMu);

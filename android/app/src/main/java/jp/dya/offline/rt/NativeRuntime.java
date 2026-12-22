@@ -10,6 +10,7 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Choreographer;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -106,6 +107,7 @@ public final class NativeRuntime {
                 await(done, 1);
             }
         });
+        unbufferedMoves(true);
         view.setOnTouchListener((v, e) -> { onTouch(e); return true; });
     }
 
@@ -258,8 +260,19 @@ public final class NativeRuntime {
 
     // ------------------------------------------------------------ input (UI thread -> JS thread)
 
+    /**
+     * Android holds moves back until the UI thread's next vsync callback; the JS thread's frame of that
+     * vsync has begun by then, so they would be shown a whole frame late. Unbuffered they come as they
+     * happen, and each frame takes the newest.
+     */
+    private void unbufferedMoves(boolean on) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) view.requestUnbufferedDispatch(on ? InputDevice.SOURCE_CLASS_POINTER : InputDevice.SOURCE_CLASS_NONE);
+    }
+
     private void onTouch(MotionEvent e) {
+        if (touchLog != null) touchLog.add(e, SystemClock.uptimeMillis());
         int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN && android.os.Build.VERSION.SDK_INT < 30) view.requestUnbufferedDispatch(e);   // until it is up
         int type;
         switch (action) {
             case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: type = TouchQueue.START; break;
@@ -280,12 +293,12 @@ public final class NativeRuntime {
         if (type == TouchQueue.CANCEL) {
             // every pointer is cancelled
             long seq = -1;
-            for (int i = 0; i < n; i++) seq = touches.add(type, ids, xs, ys, ids[i]);
+            for (int i = 0; i < n; i++) seq = touches.add(type, ids, xs, ys, ids[i], e.getEventTime());
             final long last = seq;
             post(() -> touches.deliverThrough(last, touchSink));
             return;
         }
-        final long seq = touches.add(type, ids, xs, ys, changed);
+        final long seq = touches.add(type, ids, xs, ys, changed, e.getEventTime());
         if (type == TouchQueue.MOVE) {
             // Like Chrome's rAF-aligned input: moves are delivered once per frame, right before the
             // animation frame callbacks, with the latest positions.
@@ -296,12 +309,18 @@ public final class NativeRuntime {
     }
 
     private final TouchQueue touches = new TouchQueue();
-    private final TouchQueue.Sink touchSink = t -> nTouch(t.type, t.ids, t.xs, t.ys, t.changed);
+    private final TouchQueue.Sink touchSink = t -> nTouch(t.type, t.ids, t.xs, t.ys, t.changed, t.time);
 
     // ------------------------------------------------------------ debug channel helpers
 
     /** Evaluates code on the JS thread and returns the result (debuggable builds only). */
     public String evalBlocking(String code) {
+        if (code.startsWith("//input ")) {
+            int mode = Integer.parseInt(code.substring(8).trim());
+            ui.post(() -> unbufferedMoves(mode >= 1));
+            return "ok";
+        }
+        if (code.startsWith("//touchlog")) return touchLog("//touchlog on".equals(code));
         final String[] out = {null};
         final CountDownLatch done = new CountDownLatch(1);
         js.post(() -> {
@@ -309,6 +328,14 @@ public final class NativeRuntime {
             done.countDown();
         });
         return await(done, 30) ? out[0] : "ERR timeout";
+    }
+
+    private volatile TouchLog touchLog;
+
+    /** "//touchlog on" starts it; "//touchlog" returns what came since. */
+    private String touchLog(boolean start) {
+        if (start) touchLog = new TouchLog();
+        return touchLog != null ? touchLog.take() : "ERR off";
     }
 
     // ------------------------------------------------------------ natives (libdyart)
@@ -320,7 +347,7 @@ public final class NativeRuntime {
     static native int nFrame(double frameTimeMs);
     static native void nVsync(long vsyncId, long expectedPresentNanos);
     static native double nTimers();
-    static native void nTouch(int type, int[] ids, float[] xs, float[] ys, int changed);
+    static native void nTouch(int type, int[] ids, float[] xs, float[] ys, int changed, double timeMs);
     static native void nFileDone(int id, int status, String headers, byte[] body);
     static native void nImageDone(int id, android.graphics.Bitmap bitmap);
     static native void nWsEvent(int id, int type, String data);

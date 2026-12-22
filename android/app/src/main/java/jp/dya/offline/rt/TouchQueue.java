@@ -16,16 +16,19 @@ final class TouchQueue {
         final int type;
         int[] ids;
         float[] xs, ys;
+        /** When the pointers were there (uptime ms; for merged moves the latest). */
+        double time;
         final int changed;
         private final long seq;
 
-        private Event(long seq, int type, int[] ids, float[] xs, float[] ys, int changed) {
+        private Event(long seq, int type, int[] ids, float[] xs, float[] ys, int changed, double time) {
             this.seq = seq;
             this.type = type;
             this.ids = ids;
             this.xs = xs;
             this.ys = ys;
             this.changed = changed;
+            this.time = time;
         }
     }
 
@@ -38,16 +41,17 @@ final class TouchQueue {
      * UI thread. Returns the event's number for {@link #deliverThrough}, or -1 when the move was
      * merged into one that is still waiting (whoever delivers that one delivers this too).
      */
-    synchronized long add(int type, int[] ids, float[] xs, float[] ys, int changed) {
+    synchronized long add(int type, int[] ids, float[] xs, float[] ys, int changed, double time) {
         Event last = events.peekLast();
         if (type == MOVE && last != null && last.type == MOVE) {
             last.ids = ids;
             last.xs = xs;
             last.ys = ys;
+            last.time = time;
             return -1;
         }
         long seq = nextSeq++;
-        events.addLast(new Event(seq, type, ids, xs, ys, changed));
+        events.addLast(new Event(seq, type, ids, xs, ys, changed, time));
         return seq;
     }
 

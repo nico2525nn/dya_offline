@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""latency.py [SECONDS [ROUNDS]] [NAME=SWITCHES ...]: how far the bat on the screen lags behind the finger.
+
+A virtual touch panel (the device's own `hid` command: the whole way through the kernel and Android's
+input system, also on phones that refuse injected events) moves a finger up and down in a sine while the
+game is at bat. The runtime of a debuggable build logs every touch sample with its hardware time, every frame
+with the time the display really showed it, and what the page drew in it. The lag is the shift in time
+that fits the finger's curve best to the drawn one. Each NAME=SWITCHES is measured ROUNDS times in turn, in
+one session; SWITCHES is a JSON object for __host.diag, plus "input" (see NativeRuntime.inputMode).
+
+  D=<serial> PORT=9365 tools/lab/latency.py 6 3 'before={"input":0}' 'after={"input":1}'
+  FINGER=1 ...   no virtual panel: somebody moves a real finger up and down while it measures
+  STAY=1 ...     the game is at bat already"""
+import json, os, socket, subprocess, sys, time, math, statistics as st, bisect
+D = os.environ['D']; PORT = int(os.environ.get('PORT', '9365'))
+HZ = float(os.environ.get('SWING', '1.0')); RATE = int(os.environ.get('TOUCH_MS', '4')); FINGER = os.environ.get('FINGER') == '1'
+def adb(*a): return subprocess.run(['adb', '-s', D, *a], capture_output=True, text=True).stdout
+def js(code):
+    s = socket.create_connection(('127.0.0.1', PORT), timeout=40); s.sendall((json.dumps(code) + '\n').encode()); b = b''
+    while not b.endswith(b'\n'):
+        d = s.recv(1 << 20)
+        if not d: raise RuntimeError('the app closed the debug socket')
+        b += d
+    r = json.loads(b)[0]
+    if isinstance(r, str) and r.startswith('ERR'): raise RuntimeError(r)
+    return r
+
+class Panel:
+    """a single-touch screen; coordinates 0..1 of the display"""
+    MAX = 16383
+    DESC = [0x05,0x0d,0x09,0x04,0xa1,0x01,0x09,0x22,0xa1,0x02,0x09,0x42,0x15,0,0x25,1,0x75,1,0x95,1,0x81,2,0x09,0x32,0x81,2,
+            0x95,6,0x81,3,0x05,1,0x09,0x30,0x26,0xff,0x3f,0x75,16,0x95,1,0x81,2,0x09,0x31,0x81,2,0xc0,0xc0]
+    def __init__(self):
+        self.p = subprocess.Popen(['adb', '-s', D, 'shell', 'hid -'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+        self.send(command='register', name='dya lab touch panel', vid=0x1d6b, pid=0x0104, bus='usb', descriptor=self.DESC); time.sleep(2)
+    def send(self, **k): self.p.stdin.write(json.dumps({'id': 1, **k}) + '\n'); self.p.stdin.flush()
+    def at(self, x, y, down=1):
+        X, Y = int(x * self.MAX), int(y * self.MAX)
+        self.send(command='report', report=[3 * down, X & 255, X >> 8, Y & 255, Y >> 8])
+    def delay(self, ms): self.send(command='delay', duration=ms)
+    def tap(self, x, y): self.at(x, y); self.delay(60); self.at(x, y, 0)
+    def swing(self, seconds, x=.5, y=.62, amp=.035):
+        n = int(seconds * 1000 / RATE)
+        for i in range(n):
+            self.at(x, y + amp * math.sin(2 * math.pi * HZ * i * RATE / 1000)); self.delay(RATE)
+    def close(self): self.p.stdin.close(); self.p.terminate()
+
+HOOK = '''(function(){ if (G.__lat) return "ok"; var L = G.__lat = {log: [], ts: 0}, f = __rt.frame;
+  window.addEventListener("touchmove", function (e) { L.ts = e.timeStamp; }, true);
+  __rt.frame = function (t) { var r = f(t); L.log.push([t, bat_y, L.ts]); return r; };
+  return "ok"; })()'''.replace('G.', 'globalThis.')
+
+def fit(show, finger, lo=-20, hi=250):
+    """(lag ms, rms of what is left in px of the drawn curve): least squares over lag, scale and offset"""
+    T = [f[0] for f in finger]; F = [f[1] for f in finger]
+    def at(t):
+        i = bisect.bisect_right(T, t)
+        if i == 0 or i == len(T): return None
+        a, b = T[i-1], T[i]
+        return None if b - a > 60 else F[i-1] + (F[i] - F[i-1]) * (t - a) / (b - a)
+    def err(L):
+        P = [(at(p - L), y) for p, y in show]; P = [q for q in P if q[0] is not None]; n = len(P)
+        if n < 30: return 1e9
+        mx = sum(q[0] for q in P) / n; my = sum(q[1] for q in P) / n
+        sxx = sum((q[0]-mx)**2 for q in P); sxy = sum((q[0]-mx)*(q[1]-my) for q in P); syy = sum((q[1]-my)**2 for q in P)
+        return math.sqrt(max(0, syy - sxy*sxy/sxx) / n) if sxx else 1e9
+    best = min(range(lo, hi, 4), key=err)
+    fine = min((best + d / 4 for d in range(-20, 21)), key=err)
+    return fine, err(fine)
+
+def measure(seconds, panel):
+    js('//touchlog on'); js('__lat.log.length = 0; __host.frames(); "ok"')
+    t0 = time.time()
+    if panel: panel.swing(seconds + .3)
+    time.sleep(max(0, seconds - (time.time() - t0)))
+    page, frames = json.loads(js('JSON.stringify([__lat.log.splice(0), __host.frames()])')); time.sleep(.4)
+    touch = json.loads(js('//touchlog'))
+    fr = [frames[i:i+4] for i in range(0, len(frames), 4)]
+    n = min(len(fr), len(page)); fr = fr[-n:]; page = page[-n:]   # one entry each per frame
+    zero = st.median(f[0] - p[0] for f, p in zip(fr, page))
+    assert all(abs(f[0] - p[0] - zero) < 1 for f, p in zip(fr, page)), 'frame logs do not match'
+    finger = sorted({(t[0], t[3]) for t in touch if t[4] in (0, 2)})
+    shown = [(f, p) for f, p in zip(fr, page) if f[2] > 0 and f[3] > 0][8:]
+    if len(shown) < 40 or len(finger) < 40: return {'n': len(shown), 'touch': len(finger), 'submitted': sum(f[2] > 0 for f in fr)}
+    lag, rms = fit([(f[3], p[1]) for f, p in shown], finger)
+    span = [f[3] - f[1] for f, p in shown]
+    gaps = [b[0][3] - a[0][3] for a, b in zip(shown, shown[1:])]
+    return {'n': len(shown), 'lag': lag, 'rms': rms,
+            'age': st.median(f[1] - (p[2] + zero) for f, p in shown),        # finger sample used -> frame start
+            'start': st.median(f[1] - f[0] for f, p in shown),               # vsync -> frame start
+            'work': st.median(f[2] - f[1] for f, p in shown),                # frame start -> submitted
+            'queue': st.median(f[3] - f[2] for f, p in shown),               # submitted -> on the display
+            'shown95': sorted(span)[int(len(span) * .95)], 'interval': st.mean(gaps),
+            'heard': st.median(t[1] - t[0] for t in touch), 'vsync': min(b[0] - a[0] for a, b in zip(fr, fr[1:]))}
+
+def to_bat(panel):
+    adb('shell', 'am', 'force-stop', 'jp.dya.offline'); adb('shell', 'am', 'start', '-n', 'jp.dya.offline/.MainActivity')
+    for _ in range(40):
+        time.sleep(1); adb('forward', f'tcp:{PORT}', 'localabstract:dyart_debug')
+        try:
+            if js('typeof run_mode!=="undefined" && run_mode===1 ? "y" : "n"') == 'y': break
+        except (OSError, RuntimeError): pass
+    else: sys.exit('title not reached')
+    time.sleep(3)
+    w, h = (int(v) for v in adb('shell', 'wm', 'size').split()[-1].split('x'))
+    pts = os.environ.get('LAB_TAPS', '540,1479;921,2415;921,2415')   # device px: title button, next, next
+    for p in pts.split(';'):
+        x, y = (int(v) for v in p.split(',')); panel.tap(x / w, y / h); time.sleep(4)
+
+if __name__ == '__main__':
+    nums = [a for a in sys.argv[1:] if a.replace('.', '').isdigit()]; variants = [a.split('=', 1) for a in sys.argv[1:] if '=' in a] or [['now', '{}']]
+    seconds = float(nums[0]) if nums else 6; rounds = int(nums[1]) if len(nums) > 1 else 2
+    panel = None if FINGER else Panel()
+    try:
+        if os.environ.get('STAY') != '1': to_bat(panel)
+        js(HOOK); js('__host.diag({frameLog: true}); "ok"')
+        print('state', js('JSON.stringify({run_mode, cmr_st, bat_y, str_y1, str_y2, errors: __rt.errors.length})'))
+        all_ = {}
+        for r in range(rounds):
+            for name, sw in (variants if r % 2 == 0 else variants[::-1]):
+                sw = json.loads(sw); inp = sw.pop('input', None)
+                if inp is not None: js(f'//input {inp}')
+                if sw: js('__host.diag(%s); "ok"' % json.dumps(sw))
+                time.sleep(.3); m = measure(seconds, panel); all_.setdefault(name, []).append(m)
+                print(f'{name:14}', ' '.join(f'{k}={v:.1f}' if isinstance(v, float) else f'{k}={v}' for k, v in m.items()), flush=True)
+        for name, ms in all_.items():
+            ok = [m for m in ms if 'lag' in m]
+            if ok: print(f"== {name}: finger -> display {st.median(m['lag'] for m in ok):.1f} ms ({min(m['lag'] for m in ok):.1f}..{max(m['lag'] for m in ok):.1f}, {len(ok)} runs)")
+    finally:
+        if panel: panel.at(.5, .62, 0); time.sleep(.3); panel.close()

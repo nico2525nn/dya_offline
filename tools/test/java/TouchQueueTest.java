@@ -25,7 +25,7 @@ public final class TouchQueueTest {
     static long add(TouchQueue q, int type, int x, int changed, int... ids) {
         float[] xs = new float[ids.length];
         Arrays.fill(xs, x);
-        return q.add(type, ids, xs, xs, changed);
+        return q.add(type, ids, xs, xs, changed, 0);
     }
 
     public static void main(String[] args) throws Exception {

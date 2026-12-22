@@ -23,7 +23,7 @@ G.__rt = {
   start: function () { try { start(); } catch (e) { reportError(e); } flush(); },
   frame: function (ts) { return runFrame(ts); },
   timers: function () { var d = runTimers(); flush(); return d; },
-  touch: function (type, arr, changed) { try { onTouch(type, arr, changed); } catch (e) { reportError(e); } flush(); },
+  touch: function (type, arr, changed, time) { try { onTouch(type, arr, changed, time); } catch (e) { reportError(e); } flush(); },
   onHttp: function (id, status, headers, body) { try { onHttp(id, status, headers, body); } catch (e) { reportError(e); } flush(); },
   onImage: function (id, ok, w, h) { try { onImage(id, ok, w, h); } catch (e) { reportError(e); } flush(); },
   onWs: function (id, type, data) { try { onWs(id, type, data); } catch (e) { reportError(e); } flush(); },

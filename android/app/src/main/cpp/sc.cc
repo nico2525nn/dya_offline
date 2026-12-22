@@ -44,6 +44,7 @@ static struct {
   void (*getControls)(SStats*, SC***, size_t*);
   void (*releaseControls)(SC**);
   int (*prevReleaseFence)(SStats*, SC*);
+  int (*presentFence)(SStats*);
   void (*setFrameTimeline)(STx*, int64_t);   // API 33
 } F;
 static int64_t gVsyncId = 0;
@@ -76,6 +77,7 @@ bool scSupported() {
   sym(F.setBufferTransparency, "ASurfaceTransaction_setBufferTransparency");
   sym(F.getControls, "ASurfaceTransactionStats_getASurfaceControls");
   sym(F.releaseControls, "ASurfaceTransactionStats_releaseASurfaceControls");
+  sym(F.presentFence, "ASurfaceTransactionStats_getPresentFenceFd");
   sym(F.prevReleaseFence, "ASurfaceTransactionStats_getPreviousReleaseFenceFd");
   F.setFrameTimeline = (void (*)(STx*, int64_t))dlsym(h, "ASurfaceTransaction_setFrameTimeline");   // optional
   pCreateSync = (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
@@ -95,7 +97,7 @@ static SC* gParent = nullptr;
 static std::vector<Kid> gKids;
 // In-flight transactions: buffers they replaced come back when SurfaceFlinger has presented them.
 struct Entry { SC* sc; CompRef ref; };
-struct Pending { std::vector<Entry> entries; bool forced = false; };
+struct Pending { std::vector<Entry> entries; bool forced = false; int logId = 0; };
 static std::mutex gMu;
 static std::vector<Pending*> gInFlight;
 static ScStats gStats;
@@ -120,6 +122,7 @@ static void onComplete(void* ctx, SStats* stats) {
     }
   }
   if (list) F.releaseControls(list);
+  if (p->logId) flogPresentFence(p->logId, F.presentFence(stats));
   delete p;
 }
 
@@ -241,6 +244,7 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer) {
     gKids.pop_back();
   }
   if (t) {
+    p->logId = flogSubmit();
     {
       std::lock_guard<std::mutex> lk(gMu);
       gInFlight.push_back(p);

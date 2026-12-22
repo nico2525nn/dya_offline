@@ -17,7 +17,7 @@ G.TouchEvent = TouchEvent;
 var touchTargets = {};   // pointer id -> element it started on
 var tapStart = {};
 var TYPES = ['touchstart', 'touchmove', 'touchend', 'touchcancel'];
-function onTouch(type, arr, changed) {
+function onTouch(type, arr, changed, time) {
   var all = [], changedT = [];
   for (var i = 0; i < arr.length; i += 3) {
     var id = arr[i], x = arr[i + 1], y = arr[i + 2];
@@ -35,6 +35,7 @@ function onTouch(type, arr, changed) {
   ev.changedTouches = new TouchList(changedT);
   ev.altKey = ev.ctrlKey = ev.metaKey = ev.shiftKey = false;
   ev.isTrusted = true;
+  if (time !== undefined) ev.timeStamp = time;   // when the finger was there, not when the page hears of it
   ev.view = G;
   ev.detail = 0;
   ev.which = 0;

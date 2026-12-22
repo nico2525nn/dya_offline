@@ -114,6 +114,7 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
       *dst = (int)num(ctx, v);
       return true;
     };
+    flag("frameLog", &gDiag.frameLog);
     flag("finish", &gDiag.finish);
     flag("query", &gDiag.query);
     flag("invalidate", &gDiag.invalidate);
@@ -233,11 +234,14 @@ static void H_profStop(const v8::FunctionCallbackInfo<v8::Value>& a) {
   a.GetReturnValue().Set(v8str(iso, o.str()));
 }
 
+void H_frames(const v8::FunctionCallbackInfo<v8::Value>& a);   // framelog.cc
+
 void installDiagFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "stats", H_stats);
   setFn(iso, host, "profStart", H_profStart);
   setFn(iso, host, "profStop", H_profStop);
   setFn(iso, host, "diag", H_diag);
+  setFn(iso, host, "frames", H_frames);
   iso->AddGCPrologueCallback(gcStart);
   iso->AddGCEpilogueCallback(gcEnd);
 }

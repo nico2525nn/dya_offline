@@ -186,6 +186,7 @@ int runFrame(double ts) {
   }
   // Choreographer frame time (CLOCK_MONOTONIC ms) in performance.now() terms
   double t0 = monoMs(), c0 = cpuMs();
+  flogBegin(ts, t0);
   v8::Local<v8::Value> a[] = {v8::Number::New(gRt->iso, ts - gRt->t0)};
   diagQueryBegin(0);
   auto r = callRt("frame", 1, a);

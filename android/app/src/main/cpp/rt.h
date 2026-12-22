@@ -211,6 +211,7 @@ void markDirty();       // something visible changed; composite at the end of th
 // Switches for measuring on a device (set by __host.diag() in debuggable builds; release builds
 // keep the defaults). The first group only measures; the second group are candidate changes.
 struct Diag {
+  bool frameLog = false;      // when frames start, are submitted and are shown (framelog.cc)
   bool finish = false;        // glFinish after each stage of a frame and time it (CPU wall)
   bool query = false;         // GPU time of each stage with GL_TIME_ELAPSED queries
   bool noMsaa = false;        // 2D canvases without multisampling (diagnosis only: changes pixels)
@@ -261,6 +262,11 @@ double adpfReports();
 struct DiagStats { double frames = 0, jsMs = 0, drawFinishMs = 0, compMs = 0, compFinishMs = 0, swapMs = 0, gpuDrawMs = 0, gpuCompMs = 0, gpuFrames = 0, invalidated = 0, unsafe = 0; };
 void diagQueryBegin(int stage);   // 0: the frame's WebGL and 2D drawing, 1: composition
 void diagQueryEnd();
+// framelog.cc (gDiag.frameLog)
+void flogBegin(double vsync, double start);
+int flogSubmit();                                        // the frame's id for what follows (0: not logging)
+void flogPresentFence(int id, int fd);                   // takes the fd over; waits for it
+void flogSwap(EGLDisplay dpy, EGLSurface surface, int id);   // before eglSwapBuffers
 extern DiagStats gDiagStats;
 
 }  // namespace rt
