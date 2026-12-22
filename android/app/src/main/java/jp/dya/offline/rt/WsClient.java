@@ -18,6 +18,7 @@ import java.util.Base64;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.locks.ReentrantLock;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLParameters;
@@ -45,10 +46,13 @@ final class WsClient {
     private final Listener listener;
     /** Sends in order, so the JS thread never waits on the network. */
     private final ExecutorService sender = Executors.newSingleThreadExecutor();
-    private Socket socket;        // guarded by this; the TLS socket once there is one
-    private OutputStream out;     // guarded by this
-    private boolean closed;       // guarded by this: close() was called, nobody listens any more
-    private boolean closeSent;    // guarded by this
+    private volatile Socket tcp, tls;
+    private volatile boolean closed;      // close() was called, nobody listens any more
+    /** Held while a frame is written, which can take as long as the network likes: never waited for by close(). */
+    private final ReentrantLock sending = new ReentrantLock();
+    private OutputStream out;             // guarded by sending
+    private boolean closeSent;            // guarded by sending
+    private boolean givenUp;              // guarded by sending: the page closed it before it was open
 
     WsClient(int id, String url, String userAgent, String acceptLanguage, Listener listener) {
         this.id = id;
@@ -81,13 +85,13 @@ final class WsClient {
                 // binary messages are not used by socket.io 0.9; deliver them as text
                 else if (m.op != WsFrames.PONG) listener.onEvent(id, MESSAGE, m.text());
             }
-        } catch (IOException e) {
-            if (!isClosed()) {
+        } catch (IOException | RuntimeException e) {   // Runtime: whatever a device's TLS provider throws must not end the app
+            if (!closed) {
                 Log.d(TAG, "websocket: " + e);
                 listener.onEvent(id, ERROR, "");
             }
         } finally {
-            closeSocket();
+            endConnection();
         }
         listener.onEvent(id, CLOSE, code + " " + reason);
     }
@@ -100,7 +104,7 @@ final class WsClient {
         Socket raw = connectTcp(host, port);
         SSLSocketFactory f = (SSLSocketFactory) SSLSocketFactory.getDefault();
         SSLSocket s = (SSLSocket) f.createSocket(raw, host, port, true);
-        use(s);
+        tls = s;
         SSLParameters params = s.getSSLParameters();
         params.setEndpointIdentificationAlgorithm("HTTPS");
         s.setSSLParameters(params);
@@ -124,14 +128,21 @@ final class WsClient {
         InputStream in = new BufferedInputStream(s.getInputStream());
         WsFrames.checkHandshake(in, key);
         s.setSoTimeout(0);   // from here on silence is normal
-        synchronized (this) { out = o; }
+        sending.lock();
+        try {
+            if (givenUp || closed) throw new IOException("closed while connecting");
+            out = o;
+        } finally {
+            sending.unlock();
+        }
         return new WsFrames(in);
     }
 
     /** A TCP connection to host:port, through the system's HTTP proxy (CONNECT) when one is set. */
     private Socket connectTcp(String host, int port) throws IOException {
         Socket raw = new Socket();
-        use(raw);   // close() can end the wait
+        tcp = raw;   // close() can end the wait
+        if (closed) throw new IOException("closed");
         raw.setSoTimeout(CONNECT_TIMEOUT_MS);
         InetSocketAddress proxy = systemProxy(host, port);
         if (proxy == null) {
@@ -163,22 +174,24 @@ final class WsClient {
         return null;
     }
 
-    private synchronized void use(Socket s) throws IOException {
-        socket = s;
-        if (closed) throw new IOException("closed");
-    }
-
-    private synchronized boolean isClosed() { return closed; }
-
     // ------------------------------------------------------------ sending and closing
 
-    private synchronized void sendFrame(int op, byte[] payload) throws IOException {
-        if (out == null || closeSent) return;
-        closeSent = op == WsFrames.CLOSE;
-        byte[] mask = new byte[4];
-        random.nextBytes(mask);
-        out.write(WsFrames.encode(op, payload, mask));
-        out.flush();
+    private void sendFrame(int op, byte[] payload) throws IOException {
+        sending.lock();
+        try {
+            if (out == null && op == WsFrames.CLOSE) {
+                givenUp = true;
+                throw new IOException("closed while connecting");
+            }
+            if (out == null || closeSent) return;
+            closeSent = op == WsFrames.CLOSE;
+            byte[] mask = new byte[4];
+            random.nextBytes(mask);
+            out.write(WsFrames.encode(op, payload, mask));
+            out.flush();
+        } finally {
+            sending.unlock();
+        }
     }
 
     private void sendLater(int op, byte[] payload) {
@@ -186,9 +199,9 @@ final class WsClient {
             sender.execute(() -> {
                 try {
                     sendFrame(op, payload);
-                } catch (IOException e) {
+                } catch (IOException | RuntimeException e) {
                     Log.d(TAG, "websocket send: " + e);
-                    closeSocket();   // the reading side then reports the end
+                    endConnection();   // the reading side then reports the end
                 }
             });
         } catch (RejectedExecutionException e) {
@@ -198,22 +211,39 @@ final class WsClient {
 
     void send(String text) { sendLater(WsFrames.TEXT, text.getBytes(StandardCharsets.UTF_8)); }
 
+    /** WebSocket.close(): the close handshake, or the end of a connection that is not open yet. */
     void closeGracefully() { sendLater(WsFrames.CLOSE, new byte[] {0x03, (byte) 0xe8}); }
 
-    /** The page is gone: ends the connection without further events that matter. */
+    /**
+     * The page is gone: ends the connection without further events that matter. Returns at once: this
+     * is the UI thread, where closing a TLS socket (it says goodbye to the server) is not allowed.
+     */
     void close() {
-        synchronized (this) { closed = true; }
-        closeSocket();
+        closed = true;
+        Thread t = new Thread(this::endConnection, "dya-ws-close-" + id);
+        t.setDaemon(true);
+        t.start();
     }
 
-    private void closeSocket() {
-        Socket s;
-        synchronized (this) { s = socket; }
+    private void endConnection() {
+        sender.shutdown();
+        // a frame stuck in the network keeps the lock (and would keep the TLS goodbye waiting): then
+        // only the connection below it is closed, which ends that write too
+        if (tls != null && sending.tryLock()) {
+            try {
+                close(tls);
+            } finally {
+                sending.unlock();
+            }
+        }
+        close(tcp);
+    }
+
+    private static void close(Socket s) {
         try {
             if (s != null) s.close();
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             Log.d(TAG, "websocket close: " + e);
         }
-        sender.shutdown();
     }
 }

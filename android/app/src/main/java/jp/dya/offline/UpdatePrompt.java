@@ -43,7 +43,7 @@ final class UpdatePrompt {
             String newer;
             try {
                 newer = UpdateCheck.newerVersion(app);
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {   // no answer is no reason to end the app
                 Log.w(TAG, "update check failed: " + e);
                 return;
             }

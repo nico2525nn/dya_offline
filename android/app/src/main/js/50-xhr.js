@@ -26,6 +26,7 @@ function XMLHttpRequest() {
   this._headers = [];
   this._respHeaders = '';
   this._id = 0;
+  this._gen = 0;
 }
 XMLHttpRequest.prototype = Object.create(EventTarget.prototype);
 XMLHttpRequest.prototype.constructor = XMLHttpRequest;
@@ -35,7 +36,13 @@ Object.defineProperty(XMLHttpRequest.prototype, 'responseText', { get: function 
   return this._text || '';
 } });
 Object.defineProperty(XMLHttpRequest.prototype, 'responseXML', { get: function () { return null; } });
+// What is under way for this object ends here: its answer is dropped (open, abort, timeout).
+XMLHttpRequest.prototype._drop = function () {
+  this._gen++;
+  if (this._id) { delete xhrs[this._id]; this._id = 0; }
+};
 XMLHttpRequest.prototype.open = function (method, url, async) {
+  this._drop();
   this._method = String(method).toUpperCase();
   this._url = resolveURL(url);
   this._async = async !== false;
@@ -45,7 +52,6 @@ XMLHttpRequest.prototype.open = function (method, url, async) {
   this.status = 0;
   this.response = null;
   this._text = '';
-  this._aborted = false;
   this._fire('readystatechange');
 };
 // Headers only the browser sets: a page's attempt is ignored, as browsers do (Fetch standard, plus
@@ -78,23 +84,34 @@ XMLHttpRequest.prototype._fire = function (type, extra) {
   if (extra) for (var k in extra) ev[k] = extra[k];
   this.dispatchEvent(ev);
 };
+XMLHttpRequest.prototype._end = function (type) {   // abort, error, timeout
+  var gen = this._gen;
+  this.readyState = 4;
+  this.status = 0;
+  this._fire('readystatechange');
+  if (this._gen === gen) this._fire(type);
+  if (this._gen === gen) this._fire('loadend');
+};
 XMLHttpRequest.prototype.abort = function () {
-  if (this._id) { delete xhrs[this._id]; this._id = 0; }
-  if (this.readyState > 1 || (this.readyState === 1 && this._sent)) { this._aborted = true; this.readyState = 4; this.status = 0; this._fire('readystatechange'); this._fire('abort'); this._fire('loadend'); }
-  this.readyState = 0;
+  var active = this._sent && this.readyState > 0 && this.readyState < 4;
+  this._drop();
+  if (active) this._end('abort');
+  if (this.readyState === 4) this.readyState = 0;
 };
 XMLHttpRequest.prototype.send = function (body) {
   var self = this;
   if (this.readyState !== 1 || this._sent) throw domError('InvalidStateError', 'send: the request is not open');
   this._sent = true;
-  var kind = requestKind(this._url);
+  var kind = requestKind(this._url), gen = this._gen;
+  function later(fn) { setTimeoutInternal(function () { if (self._gen === gen) fn(); }); }
   this._fire('loadstart', { loaded: 0, total: 0, lengthComputable: false });
-  if (kind === 'fail') { setTimeoutInternal(function () { self._fail(); }); return; }
-  if (kind === 'blocked') { setTimeoutInternal(function () { self._done(204, 'Access-Control-Allow-Origin: https://dya.jp\r\nCache-Control: no-store\r\nContent-Type: text/plain', new ArrayBuffer(0)); }); return; }
+  if (this._gen !== gen) return;   // opened again or aborted by a loadstart handler
+  if (kind === 'fail') { later(function () { self._end('error'); }); return; }
+  if (kind === 'blocked') { later(function () { self._done(204, 'Access-Control-Allow-Origin: https://dya.jp\r\nCache-Control: no-store\r\nContent-Type: text/plain', new ArrayBuffer(0)); }); return; }
   if (kind === 'blob' || kind === 'data') {
     var bytes = kind === 'blob' ? (blobStore[this._url] ? blobStore[this._url]._bytes : null) : dataURLBytes(this._url);
-    setTimeoutInternal(function () {
-      if (!bytes) { self._fail(); return; }
+    later(function () {
+      if (!bytes) { self._end('error'); return; }
       self._done(200, 'Content-Type: ' + (kind === 'blob' ? blobStore[self._url].type : 'text/plain'), bytes.slice().buffer);
     });
     return;
@@ -133,28 +150,24 @@ XMLHttpRequest.prototype.send = function (body) {
   }
   if (this.timeout > 0) {
     var to = this.timeout;
-    G.setTimeout(function () { if (self._id === id && xhrs[id]) { delete xhrs[id]; self._id = 0; self.readyState = 4; self._fire('readystatechange'); self._fire('timeout'); self._fire('loadend'); } }, to);
+    G.setTimeout(function () { if (self._id === id) { self._drop(); self._end('timeout'); } }, to);
   }
 };
-XMLHttpRequest.prototype._fail = function () {
-  this.readyState = 4;
-  this.status = 0;
-  this._fire('readystatechange');
-  this._fire('error');
-  this._fire('loadend');
-};
 XMLHttpRequest.prototype._done = function (status, headers, body) {
-  if (this._aborted) return;
+  var gen = this._gen;   // a handler may abort or open again: the rest is dropped then
   this.status = status;
   this.statusText = status === 200 ? 'OK' : status === 204 ? 'No Content' : status === 404 ? 'Not Found' : '';
   this.responseURL = this._url;
   this._respHeaders = headers || '';
   this.readyState = 2;
   this._fire('readystatechange');
+  if (this._gen !== gen) return;
   this.readyState = 3;
   this._fire('readystatechange');
+  if (this._gen !== gen) return;
   var n = body ? body.byteLength : 0;
   this._fire('progress', { loaded: n, total: n, lengthComputable: true });
+  if (this._gen !== gen) return;
   var rt = this.responseType;
   if (rt === 'arraybuffer') this.response = body || new ArrayBuffer(0);
   else if (rt === 'blob') this.response = new Blob([body || new ArrayBuffer(0)], { type: this.getResponseHeader('content-type') || '' });
@@ -167,15 +180,15 @@ XMLHttpRequest.prototype._done = function (status, headers, body) {
   }
   this.readyState = 4;
   this._fire('readystatechange');
-  this._fire('load', { loaded: n, total: n, lengthComputable: true });
-  this._fire('loadend', { loaded: n, total: n, lengthComputable: true });
+  if (this._gen === gen) this._fire('load', { loaded: n, total: n, lengthComputable: true });
+  if (this._gen === gen) this._fire('loadend', { loaded: n, total: n, lengthComputable: true });
 };
 function onHttp(id, status, headers, body) {
   var x = xhrs[id];
   if (!x) return;
   delete xhrs[id];
   x._id = 0;
-  if (status <= 0) x._fail(); else x._done(status, headers, body);
+  if (status <= 0) x._end('error'); else x._done(status, headers, body);
 }
 G.XMLHttpRequest = XMLHttpRequest;
 // The game aborts its database requests with an AbortController timeout; without these the

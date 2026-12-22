@@ -190,7 +190,7 @@ final class GameWebView {
             NetPolicy.Route route = route(uri);
             if (route != null) return serve(route);
             // other pages of the site (telemetry), ads, analytics and everything else: default deny
-            return "https".equals(scheme) && NetPolicy.isOnlineHost(uri.getHost()) ? null : blocked(uri);
+            return NetPolicy.allowsHttp(scheme, uri.getHost(), uri.getPort()) ? null : blocked(uri);
         }
 
         @Override

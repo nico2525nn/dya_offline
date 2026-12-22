@@ -36,6 +36,7 @@ WebSocket.prototype.close = function () {
 function onWs(id, type, data) {
   var s = sockets[id];
   if (!s) return;
+  if (type < 2 && s.readyState >= 2) return;   // the page has closed it: only the end is told
   if (type === 0) { s.readyState = 1; s.dispatchEvent(new Event('open')); }
   else if (type === 1) { var ev = new Event('message'); ev.data = data; ev.origin = s.url.replace(/^(wss?:\/\/[^\/]+).*$/, '$1'); s.dispatchEvent(ev); }
   else if (type === 2) { s.dispatchEvent(new Event('error')); }

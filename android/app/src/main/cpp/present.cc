@@ -12,6 +12,7 @@ namespace rt {
 static ANativeWindow* gWindow = nullptr;
 static double gLastVsync = 0, gVsyncMs = 0, gLastRun = 0;
 static bool gLastDrew = false;
+static bool gCompositeRequested = false;
 // pacing 2: the window's content is 60 Hz (the display may then run at 60 Hz); otherwise no preference
 void applyFrameRate() {
   if (!gWindow) return;
@@ -58,12 +59,11 @@ void presentReset() {
   scSetWindow(nullptr);
   if (gWindow) { ANativeWindow_release(gWindow); gWindow = nullptr; }
   gLastVsync = gVsyncMs = gLastRun = 0;
-  gFastDisplay = false;
+  gFastDisplay = gLastDrew = gCompositeRequested = false;
 }
 
 // Something visible changed outside an animation frame (timer, input, network): like a browser,
 // it is shown with the next vsync's frame rather than with a swap of its own.
-static bool gCompositeRequested = false;
 void requestComposite() {
   if (gCompositeRequested) return;
   gCompositeRequested = true;

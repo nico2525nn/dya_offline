@@ -24,6 +24,11 @@ public final class PolicyTest {
         for (String u : new String[] {"ws://sv2.splaxserver.net/", "wss://db.dya.jp/", "wss://play.splax.net/", "wss://sv2.splaxserver.net:80/", "wss://a b/", "nonsense"})
             T.ok(NetPolicy.allowedSocket(u) == null, "refused socket " + u);
 
+        String csp = "; " + NetPolicy.contentSecurityPolicy() + ";";
+        for (String d : new String[] {"default-src 'none'", "frame-src 'none'", "object-src 'none'", "form-action 'none'",
+                "connect-src https://dya.jp https://db.dya.jp https://sv2.splaxserver.net https://play.splax.net wss://sv2.splaxserver.net"})
+            T.ok(csp.contains("; " + d + ";"), "policy " + d);
+
         Path dir = Files.createTempDirectory("dya-policy");
         File game = Files.createDirectory(dir.resolve("game")).toFile();
         Files.write(dir.resolve("game/m.html"), new byte[] {1});

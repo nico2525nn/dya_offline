@@ -70,7 +70,7 @@ final class AudioDecoder {
         throw new IOException("no audio track");
     }
 
-    private static Pcm run(MediaExtractor ex, MediaCodec codec, MediaFormat fmt) {
+    private static Pcm run(MediaExtractor ex, MediaCodec codec, MediaFormat fmt) throws IOException {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         ShortBuffer pcm = ShortBuffer.allocate(1 << 20);
         int rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);
@@ -88,7 +88,9 @@ final class AudioDecoder {
                 rate = codec.getOutputFormat().getInteger(MediaFormat.KEY_SAMPLE_RATE);
                 channels = codec.getOutputFormat().getInteger(MediaFormat.KEY_CHANNEL_COUNT);
             } else if (ob >= 0) {
-                if (info.size > 0) pcm = append(pcm, codec.getOutputBuffer(ob), info);
+                ByteBuffer out = codec.getOutputBuffer(ob);
+                if (info.size > 0 && out == null) throw new IOException("the decoder gave no buffer");
+                if (info.size > 0) pcm = append(pcm, out, info);
                 codec.releaseOutputBuffer(ob, false);
                 if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
             }

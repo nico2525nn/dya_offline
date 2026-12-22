@@ -4,6 +4,9 @@ package jp.dya.offline;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Process;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -45,8 +48,9 @@ final class DebugServer {
 
     void stop() {
         try {
-            server.close();   // accept() then fails and its thread ends
-        } catch (IOException e) {
+            Os.shutdown(server.getFileDescriptor(), OsConstants.SHUT_RDWR);   // ends the accept() that waits; close() alone does not
+            server.close();
+        } catch (IOException | ErrnoException e) {
             Log.d(TAG, "debug socket: " + e.getMessage());
         }
     }

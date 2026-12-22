@@ -103,6 +103,52 @@ const tests = {
     assert.strictEqual(p.run('code'), 1006);
     assert.deepStrictEqual(p.calls.filter((c) => c.fn === 'wsOpen').map((c) => c.a[1]), ['wss://sv2.splaxserver.net/x']);
   },
+  'WebSocket: states, messages, close'() {
+    const p = page();
+    p.run("var ev=[],w=new WebSocket('wss://sv2.splaxserver.net/x');['open','message','error','close'].forEach(function(t){w.addEventListener(t,function(e){ev.push(t+(e.data||e.code||'')+w.readyState)})})");
+    const on = (type, data) => p.ctx.__rt.onWs(p.calls.find((c) => c.fn === 'wsOpen').a[0], type, data), sent = (fn) => p.calls.filter((c) => c.fn === fn).length;
+    throws(p, "w.send('x')", 'Error');
+    on(0, ''); on(1, 'hi'); p.run("w.send('a')");
+    assert.strictEqual(sent('wsSend'), 1);
+    p.run('w.close();w.close()');
+    assert.strictEqual(sent('wsClose'), 1);
+    p.run("w.send('b')"); on(1, 'late');
+    assert.strictEqual(sent('wsSend'), 1);
+    on(3, '1000 bye'); on(1, 'later');
+    assert.strictEqual(p.run('ev.join()'), 'open1,messagehi1,close10003');
+  },
+  'WebSocket closed while connecting never opens'() {
+    const p = page();
+    p.run("var ev=[],w=new WebSocket('wss://sv2.splaxserver.net/x');w.onopen=w.onmessage=w.onclose=function(e){ev.push(e.type+w.readyState)};w.close()");
+    const id = p.calls.find((c) => c.fn === 'wsOpen').a[0];
+    p.ctx.__rt.onWs(id, 0, ''); p.ctx.__rt.onWs(id, 1, 'x');
+    assert.strictEqual(p.run('w.readyState'), 2);
+    p.ctx.__rt.onWs(id, 3, '1006 ');
+    assert.strictEqual(p.run('ev.join()'), 'close3');
+  },
+  'XHR opened again or aborted: the old answer is dropped'() {
+    const p = page(), bytes = (s) => p.ctx.eval('Uint8Array').from(Buffer.from(s)).buffer;
+    p.run("var ev=[],x=new XMLHttpRequest();['load','error','abort','timeout','loadend'].forEach(function(t){x.addEventListener(t,function(){ev.push(t+x.responseText)})});x.open('GET','https://db.dya.jp/a');x.send();x.open('GET','https://db.dya.jp/b');x.send()");
+    const [a, b] = p.http().map((c) => c.id);
+    p.ctx.__rt.onHttp(a, 200, '', bytes('A'));
+    assert.strictEqual(p.run('ev.length'), 0);
+    p.ctx.__rt.onHttp(b, 200, '', bytes('B'));
+    assert.strictEqual(p.run('ev.join()+x.readyState'), 'loadB,loadendB4');
+    // aborted: abort and loadend, then nothing, also for an address that is refused
+    for (const url of ['https://db.dya.jp/c', 'https://evil.example/', 'https://dya.jp/cgi/log']) {
+      p.run(`ev=[];x.open('GET','${url}');x.send();x.abort()`);
+      const c = p.http().pop();
+      p.ctx.__rt.onHttp(c.id, 200, '', bytes('C')); p.tick(10);
+      assert.strictEqual(p.run('ev.join()+x.readyState'), 'abort,loadend0', url);
+    }
+    // from inside a handler
+    p.run("ev=[];x.onreadystatechange=function(){if(x.readyState===2){x.onreadystatechange=null;x.abort()}};x.open('GET','https://db.dya.jp/d');x.send()");
+    p.ctx.__rt.onHttp(p.http().pop().id, 200, '', bytes('D'));
+    assert.strictEqual(p.run('ev.join()+x.readyState'), 'abort,loadend0');
+    p.run("ev=[];x.timeout=50;x.open('GET','https://db.dya.jp/e');x.send()");
+    p.tick(60); p.ctx.__rt.onHttp(p.http().pop().id, 200, '', bytes('E'));
+    assert.strictEqual(p.run('ev.join()'), 'timeout,loadend');
+  },
   'cookies: loaded, and a damaged jar is reported'() {
     assert.strictEqual(page({ cookies: '{"a":{"v":"1","e":0}}' }).run('document.cookie'), 'a=1');
     const p = page({ cookies: '{broken' });

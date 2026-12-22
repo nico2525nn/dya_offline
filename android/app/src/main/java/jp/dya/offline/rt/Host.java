@@ -131,7 +131,7 @@ public final class Host {
             Bitmap c = b.copy(Bitmap.Config.ARGB_8888, false);
             b.recycle();
             return c;
-        } catch (IllegalArgumentException | OutOfMemoryError e) {
+        } catch (RuntimeException | OutOfMemoryError e) {
             Log.w(TAG, "image not decoded", e);
             return null;
         }
@@ -159,7 +159,7 @@ public final class Host {
                 AudioDecoder.Pcm pcm = AudioDecoder.decode(data);
                 NativeRuntime.nAudioPcm(id, gen, pcm.samples, pcm.rate, pcm.channels);
                 ok = true;
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException | OutOfMemoryError e) {   // a sound less, not the end of the app
                 Log.w(TAG, "audio not decoded", e);
             }
             final String result = id + "," + (ok ? "1" : "0");

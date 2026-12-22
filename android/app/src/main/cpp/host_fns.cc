@@ -59,6 +59,7 @@ static jmethodID hostMethod(JNIEnv* e, const char* name, const char* sig) {
   auto it = gMethods.find(name);
   if (it != gMethods.end()) return it->second;
   jmethodID m = e->GetStaticMethodID(gRt->host, name, sig);
+  if (javaThrew(e, name) || !m) return nullptr;
   gMethods[name] = m;
   return m;
 }
@@ -66,6 +67,7 @@ static jmethodID hostMethod(JNIEnv* e, const char* name, const char* sig) {
 void callHost(const char* name, const char* sig, ...) {
   JNIEnv* e = env();
   jmethodID m = hostMethod(e, name, sig);
+  if (!m) return;
   va_list ap;
   va_start(ap, sig);
   e->CallStaticVoidMethodV(gRt->host, m, ap);
@@ -114,26 +116,27 @@ static void H_setWake(const v8::FunctionCallbackInfo<v8::Value>& a) {
   callHost("setWake", "(D)V", (jdouble)num(a.GetIsolate()->GetCurrentContext(), a[0], -1));
 }
 
+// Null when v has no bytes, or Java has no memory for them.
+static jbyteArray newBytes(JNIEnv* e, const void* data, size_t n) {
+  jbyteArray b = n <= INT32_MAX ? e->NewByteArray((jsize)n) : nullptr;
+  if (javaThrew(e, "NewByteArray") || !b) return nullptr;
+  e->SetByteArrayRegion(b, 0, (jsize)n, (const jbyte*)data);
+  return b;
+}
 static jbyteArray bytesOf(JNIEnv* e, v8::Isolate* iso, v8::Local<v8::Value> v) {
   if (v->IsArrayBuffer()) {
     auto ab = v.As<v8::ArrayBuffer>();
-    jbyteArray b = e->NewByteArray((jsize)ab->ByteLength());
-    e->SetByteArrayRegion(b, 0, (jsize)ab->ByteLength(), (const jbyte*)abData(ab));
-    return b;
+    return newBytes(e, abData(ab), ab->ByteLength());
   }
   if (v->IsArrayBufferView()) {
     auto view = v.As<v8::ArrayBufferView>();
     std::vector<uint8_t> tmp(view->ByteLength());
     view->CopyContents(tmp.data(), tmp.size());
-    jbyteArray b = e->NewByteArray((jsize)tmp.size());
-    e->SetByteArrayRegion(b, 0, (jsize)tmp.size(), (const jbyte*)tmp.data());
-    return b;
+    return newBytes(e, tmp.data(), tmp.size());
   }
   if (v->IsString()) {
     std::string s = str(iso, v);
-    jbyteArray b = e->NewByteArray((jsize)s.size());
-    e->SetByteArrayRegion(b, 0, (jsize)s.size(), (const jbyte*)s.data());
-    return b;
+    return newBytes(e, s.data(), s.size());
   }
   return nullptr;
 }
@@ -152,8 +155,12 @@ static void H_readFileAsync(const v8::FunctionCallbackInfo<v8::Value>& a) {
 static void H_http(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
-  jstring m = jstr(e, str(iso, a[1])), u = jstr(e, str(iso, a[2])), h = jstr(e, str(iso, a[3]));
   jbyteArray body = a[4]->IsNullOrUndefined() ? nullptr : bytesOf(e, iso, a[4]);
+  if (!body && !a[4]->IsNullOrUndefined()) {   // never sent without its body
+    iso->ThrowException(v8::Exception::RangeError(v8str(iso, "the request body is too large")));
+    return;
+  }
+  jstring m = jstr(e, str(iso, a[1])), u = jstr(e, str(iso, a[2])), h = jstr(e, str(iso, a[3]));
   callHost("http", "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ)V", (jint)num(iso->GetCurrentContext(), a[0]), m, u, h, body,
            (jboolean)a[5]->BooleanValue(iso));
   e->DeleteLocalRef(m); e->DeleteLocalRef(u); e->DeleteLocalRef(h);
@@ -201,7 +208,7 @@ static void H_dialog(const v8::FunctionCallbackInfo<v8::Value>& a) {
   JNIEnv* e = env();
   jstring msg = jstr(e, str(iso, a[1])), def = jstr(e, a[2]->IsNullOrUndefined() ? "" : str(iso, a[2]));
   jmethodID m = hostMethod(e, "dialog", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
-  jstring r = (jstring)e->CallStaticObjectMethod(gRt->host, m, (jint)num(iso->GetCurrentContext(), a[0]), msg, def);
+  jstring r = !m ? nullptr : (jstring)e->CallStaticObjectMethod(gRt->host, m, (jint)num(iso->GetCurrentContext(), a[0]), msg, def);
   if (javaThrew(e, "dialog")) r = nullptr;
   if (r) a.GetReturnValue().Set(v8str(iso, fromJ(e, r))); else a.GetReturnValue().SetNull();
   e->DeleteLocalRef(msg); e->DeleteLocalRef(def);

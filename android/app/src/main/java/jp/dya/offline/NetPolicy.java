@@ -31,7 +31,7 @@ public final class NetPolicy {
      * Content-Security-Policy for the game's HTML. 'unsafe-inline' and 'unsafe-eval' are needed
      * because the original code uses inline handlers and string timers.
      */
-    static String contentSecurityPolicy() {
+    public static String contentSecurityPolicy() {
         StringBuilder connect = new StringBuilder(ORIGIN);
         for (String host : ONLINE_HOSTS) connect.append(" https://").append(host);
         connect.append(" wss://").append(SOCKET_HOST);
@@ -49,13 +49,17 @@ public final class NetPolicy {
         return host != null && SITE_HOST.equals(host.toLowerCase(Locale.ROOT));
     }
 
-    public static boolean isOnlineHost(String host) {
+    private static boolean isOnlineHost(String host) {
         return host != null && ONLINE_HOSTS.contains(host.toLowerCase(Locale.ROOT));
     }
 
     /** https to an online host on the default port. */
     public static boolean allowsHttp(URL u) {
-        return "https".equals(u.getProtocol()) && isOnlineHost(u.getHost()) && isTlsPort(u.getPort());
+        return allowsHttp(u.getProtocol(), u.getHost(), u.getPort());
+    }
+
+    static boolean allowsHttp(String scheme, String host, int port) {
+        return "https".equals(scheme) && isOnlineHost(host) && isTlsPort(port);
     }
 
     /** The WebSocket URL if it may be opened, else null. */
