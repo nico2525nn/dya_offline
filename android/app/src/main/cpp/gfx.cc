@@ -15,6 +15,7 @@
 namespace rt {
 
 int gGLOwner = GL_OWNER_NONE;
+bool gWebglDrew = false;
 
 // EXT_multisampled_render_to_texture: on tiling GPUs the samples stay in tile memory and are
 // resolved when the tile is written out, so there is no multisampled buffer or resolve blit.

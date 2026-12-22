@@ -19,6 +19,7 @@ import android.view.SurfaceView;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * The native runtime: runs the stored game's JavaScript on V8 (libdyart) and draws its WebGL and
@@ -107,7 +108,6 @@ public final class NativeRuntime {
                 await(done, 1);
             }
         });
-        unbufferedMoves(true);
         view.setOnTouchListener((v, e) -> { onTouch(e); return true; });
     }
 
@@ -210,19 +210,25 @@ public final class NativeRuntime {
     // ------------------------------------------------------------ frames and timers (JS thread)
 
     private final Choreographer.FrameCallback frameCallback = new Choreographer.FrameCallback() {
-        @Override public void doFrame(long frameTimeNanos) { frame(frameTimeNanos, 0, 0); }
+        @Override public void doFrame(long frameTimeNanos) { frame(frameTimeNanos, 0); }
     };
     // API 33+: the frame's vsync id goes with it (SurfaceControl transactions carry it, as the
     // system's own buffer queues do, so SurfaceFlinger shows each frame on the vsync it was made for)
     private Object vsyncCallback;
 
-    private void frame(long frameTimeNanos, long vsyncId, long expectedPresentNanos) {
+    private void frame(long frameTimeNanos, long vsyncId) {
         framePosted = false;
         if (destroyed) return;
         if (paused) { framePosted = true; return; }   // re-posted on resume
+        double wait = nLateWait();
+        if (wait > 0) {
+            requestFrame();   // now: this frame may still be at work at the next vsync
+            long until = frameTimeNanos + (long) (wait * 1e6);
+            for (long left; (left = until - System.nanoTime()) > 100_000; ) LockSupport.parkNanos(left);
+        }
         long t0 = System.nanoTime();
         touches.deliverAll(touchSink);
-        nVsync(vsyncId, expectedPresentNanos);
+        nVsync(vsyncId, frameTimeNanos / 1e6);
         int r = nFrame(frameTimeNanos / 1e6);
         if (hints != null && (r & 4) == 0) hints.report(System.nanoTime() - t0);   // 4: native ADPF switch (debuggable builds)
         if ((r & 1) != 0) requestFrame();
@@ -237,7 +243,7 @@ public final class NativeRuntime {
             if (vsyncCallback == null) {
                 vsyncCallback = (Choreographer.VsyncCallback) data -> {
                     Choreographer.FrameTimeline ft = data.getPreferredFrameTimeline();
-                    frame(data.getFrameTimeNanos(), ft.getVsyncId(), ft.getExpectedPresentationTimeNanos());
+                    frame(data.getFrameTimeNanos(), ft.getVsyncId());
                 };
             }
             choreographer.postVsyncCallback((Choreographer.VsyncCallback) vsyncCallback);
@@ -260,19 +266,22 @@ public final class NativeRuntime {
 
     // ------------------------------------------------------------ input (UI thread -> JS thread)
 
-    /**
-     * Android holds moves back until the UI thread's next vsync callback; the JS thread's frame of that
-     * vsync has begun by then, so they would be shown a whole frame late. Unbuffered they come as they
-     * happen, and each frame takes the newest.
-     */
-    private void unbufferedMoves(boolean on) {
-        if (android.os.Build.VERSION.SDK_INT >= 30) view.requestUnbufferedDispatch(on ? InputDevice.SOURCE_CLASS_POINTER : InputDevice.SOURCE_CLASS_NONE);
+    /** Measurement (Android 11+): moves come batched (true) or not, also with the finger down. Null: as shipped. */
+    private Boolean batchedMoves;
+
+    private void batchMoves(boolean on) {
+        if (android.os.Build.VERSION.SDK_INT < 30) return;
+        batchedMoves = on;
+        view.requestUnbufferedDispatch(on ? InputDevice.SOURCE_CLASS_NONE : InputDevice.SOURCE_CLASS_POINTER);
     }
 
     private void onTouch(MotionEvent e) {
         if (touchLog != null) touchLog.add(e, SystemClock.uptimeMillis());
         int action = e.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN && android.os.Build.VERSION.SDK_INT < 30) view.requestUnbufferedDispatch(e);   // until it is up
+        // Android holds moves back until the UI thread's next vsync callback; the JS thread's frame of that
+        // vsync has begun by then, so they would be shown a whole frame late. Unbuffered they come as
+        // they happen, and each frame takes the newest.
+        if (action == MotionEvent.ACTION_DOWN && batchedMoves == null) view.requestUnbufferedDispatch(e);   // until the finger is up
         int type;
         switch (action) {
             case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: type = TouchQueue.START; break;
@@ -317,7 +326,7 @@ public final class NativeRuntime {
     public String evalBlocking(String code) {
         if (code.startsWith("//input ")) {
             int mode = Integer.parseInt(code.substring(8).trim());
-            ui.post(() -> unbufferedMoves(mode >= 1));
+            ui.post(() -> batchMoves(mode == 0));
             return "ok";
         }
         if (code.startsWith("//touchlog")) return touchLog("//touchlog on".equals(code));
@@ -345,7 +354,8 @@ public final class NativeRuntime {
     static native void nSurface(Surface surface);
     /** Bit 0: more frames wanted; bit 1: something was drawn (composited). */
     static native int nFrame(double frameTimeMs);
-    static native void nVsync(long vsyncId, long expectedPresentNanos);
+    static native void nVsync(long vsyncId, double frameMs);
+    static native double nLateWait();
     static native double nTimers();
     static native void nTouch(int type, int[] ids, float[] xs, float[] ys, int changed, double timeMs);
     static native void nFileDone(int id, int status, String headers, byte[] body);

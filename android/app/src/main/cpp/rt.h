@@ -103,6 +103,7 @@ Runtime* current();
 // find another owner (anything else that touches GL sets GL_OWNER_NONE via webglRestoreState).
 enum { GL_OWNER_NONE = 0, GL_OWNER_WEBGL = 1, GL_OWNER_C2D = 2 };
 extern int gGLOwner;
+extern bool gWebglDrew;   // WebGL draws the GPU may not have been given yet
 extern int gWebglRestores;
 
 // gfx.cc
@@ -161,7 +162,7 @@ bool scSetWindow(ANativeWindow* win);   // creates (or with nullptr tears down) 
 // defer: the transaction is applied by scApplyDeferred (the next vsync) instead of now.
 std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer = false);
 void scApplyDeferred();
-void scSetVsync(int64_t vsyncId);   // the frame being made (Choreographer frame timeline)
+void scSetVsync(int64_t id, double time);   // the frame's vsync: id (0: none) and time (ms)   // the frame being made (Choreographer frame timeline)
 struct ScStats { double txns = 0, buffers = 0, ms = 0, releaseWaits = 0, fenceWaits = 0; };
 ScStats scStats(bool reset);
 void scForceOldest();               // a completion that does not come: its buffers are taken back
@@ -211,6 +212,8 @@ void markDirty();       // something visible changed; composite at the end of th
 // Switches for measuring on a device (set by __host.diag() in debuggable builds; release builds
 // keep the defaults). The first group only measures; the second group are candidate changes.
 struct Diag {
+  bool earlyFlush = true;     // the GPU starts on the 3D scene while the page goes on with 2D (batchFor)
+  bool lateStart = true;      // frames wait for newer touches while there is time (latestart.cc)
   bool frameLog = false;      // when frames start, are submitted and are shown (framelog.cc)
   bool finish = false;        // glFinish after each stage of a frame and time it (CPU wall)
   bool query = false;         // GPU time of each stage with GL_TIME_ELAPSED queries
@@ -239,7 +242,7 @@ struct Diag {
   bool scFast = false;
   int scUsage = 0;   // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
   // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
-  // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's); adpf: 0 the
+  // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's), 2: only the slowest (measurement); adpf: 0 the
   // Java session (every vsync against one vsync), 1 native session, frames that draw against one
   // vsync, 2 the same against the page's frame step, 3 no session
   int jsNice = 99;
@@ -265,8 +268,19 @@ void diagQueryEnd();
 // framelog.cc (gDiag.frameLog)
 void flogBegin(double vsync, double start);
 int flogSubmit();                                        // the frame's id for what follows (0: not logging)
+void flogReady(int id, double ms);                       // the GPU was done with it
 void flogPresentFence(int id, int fd);                   // takes the fd over; waits for it
 void flogSwap(EGLDisplay dpy, EGLSurface surface, int id);   // before eglSwapBuffers
 extern DiagStats gDiagStats;
+
+// latestart.cc
+double fenceSignalMs(int fd, int timeoutMs);     // when the sync fence signalled (CLOCK_MONOTONIC), 0: not yet
+void lateReset();                                // other frames, other times
+void lateBegin(double vsync, double start);      // a frame starts
+void lateEnd(double end);                        // it drew something
+void lateSubmitted(int fenceFd, int logId);      // its GPU work; takes the fd over
+void lateLatched(double vsync, double latch);    // SurfaceFlinger picked it up
+double lateWait(double period);                  // ms the next frame can wait after its vsync
+std::string lateState();                         // measurement
 
 }  // namespace rt

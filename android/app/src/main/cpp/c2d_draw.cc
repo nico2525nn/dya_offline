@@ -177,6 +177,12 @@ static void flushBatch() {
 
 // Starts or continues a batch for this target/texture/compositing; tex 0 = no image texture.
 void batchFor(Canvas2D* c, GLuint tex) {
+  // The 3D scene is done: without this the driver keeps it until the frame's end, and on a slow CPU the
+  // GPU idles for the milliseconds in between, which can cost the frame its vsync.
+  if (gWebglDrew) {
+    if (gDiag.earlyFlush) glFlush();
+    gWebglDrew = false;
+  }
   Canvas* cv = c->canvas;
   bool same = !gBatch.empty() && gBatchTarget == cv && gBatchComp == c->s.comp &&
               (tex == 0 || gBatchTex == 0 || (gBatchTex == tex && gBatchSmooth == c->s.smoothing));

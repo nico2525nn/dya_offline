@@ -138,7 +138,7 @@ struct Bytes { const void* p = nullptr; size_t n = 0; };
 bool viewBytes(Local<Value> v, Bytes* b);
 
 // Drawing into the drawing buffer (not into a framebuffer object) changes what is shown.
-inline void drew(WebGL* g) {
+inline void drew(WebGL* g) { gWebglDrew = true;
   if (g->framebuffer) return;
   g->canvas->changed = true;
   g->canvas->presentDirty = true;

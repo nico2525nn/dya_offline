@@ -56,13 +56,14 @@ static const cpu_set_t& bigCores(int* n) {
 // Pins tid to the fast cores (the kernel keeps it within the app's cpuset; when those cores are not
 // allowed the call fails and nothing changes). Hot-unplugged cores: the scheduler moves the thread
 // elsewhere by itself (it does not stall); clocks lowered for heat simply apply.
-static void pin(int tid, bool on) {
+static void pin(int tid, bool on, bool slow = false) {
   int n = 0;
   const cpu_set_t& big = bigCores(&n);
   if (n == 0) return;
   cpu_set_t s;
   if (on) s = big;
   else { CPU_ZERO(&s); for (int c = 0; c < 64; c++) CPU_SET(c, &s); }
+  if (slow) { CPU_ZERO(&s); for (int c = 0; c < sysconf(_SC_NPROCESSORS_CONF); c++) if (!CPU_ISSET(c, &big)) CPU_SET(c, &s); }
   sched_setaffinity(tid, sizeof s, &s);   // a failure leaves the thread as it was
 }
 
@@ -73,7 +74,8 @@ static void applyLocked() {
     if (gDiag.jsNice != kNiceKeep) setpriority(PRIO_PROCESS, tid, gDiag.jsNice);
     else if (gNiceApplied != kNiceKeep && i < gNiceBefore.size()) setpriority(PRIO_PROCESS, tid, gNiceBefore[i]);
     if (gDiag.affinity == 1) pin(tid, true);
-    else if (gAffApplied == 1) pin(tid, false);
+    else if (gDiag.affinity == 2) pin(tid, true, true);
+    else if (gAffApplied != 0) pin(tid, false);
   }
   gNiceApplied = gDiag.jsNice;
   gAffApplied = gDiag.affinity;

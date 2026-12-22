@@ -27,6 +27,7 @@ void applyFrameRate() {
 // every frame); 2D canvases keep their contents (only their presentation copies change).
 static bool gFastDisplay = false;   // vsync under 9.5 ms
 void applySc() {
+  lateReset();
   bool want = gDiag.sc == 1 && (!gFastDisplay || gDiag.scFast) && scSupported() && gfxRgbxOpaque();
   scSetWindow(nullptr);
   releaseDone(compTakeDone(false));
@@ -44,6 +45,7 @@ void applySc() {
 DisplayInfo displayInfo() { return {gVsyncMs, gFastDisplay}; }
 
 void presentSetWindow(ANativeWindow* win) {
+  lateReset();
   if (scActive()) { scSetWindow(nullptr); releaseDone(compTakeDone(false)); }
   glq::finish(false);   // the GL thread is done with the old window
   compSetWindow(win);
@@ -56,6 +58,7 @@ void presentSetWindow(ANativeWindow* win) {
 }
 
 void presentReset() {
+  lateReset();
   scSetWindow(nullptr);
   if (gWindow) { ANativeWindow_release(gWindow); gWindow = nullptr; }
   gLastVsync = gVsyncMs = gLastRun = 0;
@@ -72,6 +75,7 @@ void requestComposite() {
 
 // Hands the visible canvases to the compositor thread (which draws and swaps on its own).
 void composite() {
+  gWebglDrew = false;   // goes with the frame
   if (!compHasWindow()) return;
   int sw, sh;
   compWindowSize(&sw, &sh);
@@ -187,6 +191,7 @@ int runFrame(double ts) {
   // Choreographer frame time (CLOCK_MONOTONIC ms) in performance.now() terms
   double t0 = monoMs(), c0 = cpuMs();
   flogBegin(ts, t0);
+  lateBegin(ts, t0);
   v8::Local<v8::Value> a[] = {v8::Number::New(gRt->iso, ts - gRt->t0)};
   diagQueryBegin(0);
   auto r = callRt("frame", 1, a);
@@ -207,6 +212,7 @@ int runFrame(double ts) {
   if (drew) { gDiagStats.frames++; gDiagStats.jsMs += w1 - t0; gDiagStats.compMs += monoMs() - w2; }
   else gStats.empty++;
   gLastDrew = drew;
+  if (drew) lateEnd(monoMs());
   if (drew) { gStats.renderFrames++; gStats.cpuRender += c3 - c0; }
   double wall = monoMs() - t0;
   if (wall > 8) gStats.slow8++;

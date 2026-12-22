@@ -115,6 +115,8 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
       return true;
     };
     flag("frameLog", &gDiag.frameLog);
+    flag("lateStart", &gDiag.lateStart);
+    flag("earlyFlush", &gDiag.earlyFlush);
     flag("finish", &gDiag.finish);
     flag("query", &gDiag.query);
     flag("invalidate", &gDiag.invalidate);
@@ -242,6 +244,7 @@ void installDiagFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "profStop", H_profStop);
   setFn(iso, host, "diag", H_diag);
   setFn(iso, host, "frames", H_frames);
+  setFn(iso, host, "late", [](const v8::FunctionCallbackInfo<v8::Value>& a) { a.GetReturnValue().Set(v8str(a.GetIsolate(), lateState())); });
   iso->AddGCPrologueCallback(gcStart);
   iso->AddGCEpilogueCallback(gcEnd);
 }

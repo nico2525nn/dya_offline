@@ -45,10 +45,12 @@ static struct {
   void (*releaseControls)(SC**);
   int (*prevReleaseFence)(SStats*, SC*);
   int (*presentFence)(SStats*);
+  int64_t (*latchTime)(SStats*);
   void (*setFrameTimeline)(STx*, int64_t);   // API 33
 } F;
 static int64_t gVsyncId = 0;
-void scSetVsync(int64_t id) { gVsyncId = id; }
+static double gVsyncTime = 0;
+void scSetVsync(int64_t id, double time) { gVsyncId = id; gVsyncTime = time; }
 static PFNEGLCREATESYNCKHRPROC pCreateSync = nullptr;
 static PFNEGLDESTROYSYNCKHRPROC pDestroySync = nullptr;
 static PFNEGLDUPNATIVEFENCEFDANDROIDPROC pDupFence = nullptr;
@@ -77,6 +79,7 @@ bool scSupported() {
   sym(F.setBufferTransparency, "ASurfaceTransaction_setBufferTransparency");
   sym(F.getControls, "ASurfaceTransactionStats_getASurfaceControls");
   sym(F.releaseControls, "ASurfaceTransactionStats_releaseASurfaceControls");
+  sym(F.latchTime, "ASurfaceTransactionStats_getLatchTime");
   sym(F.presentFence, "ASurfaceTransactionStats_getPresentFenceFd");
   sym(F.prevReleaseFence, "ASurfaceTransactionStats_getPreviousReleaseFenceFd");
   F.setFrameTimeline = (void (*)(STx*, int64_t))dlsym(h, "ASurfaceTransaction_setFrameTimeline");   // optional
@@ -97,7 +100,7 @@ static SC* gParent = nullptr;
 static std::vector<Kid> gKids;
 // In-flight transactions: buffers they replaced come back when SurfaceFlinger has presented them.
 struct Entry { SC* sc; CompRef ref; };
-struct Pending { std::vector<Entry> entries; bool forced = false; int logId = 0; };
+struct Pending { std::vector<Entry> entries; bool forced = false; int logId = 0; double vsync = 0; };
 static std::mutex gMu;
 static std::vector<Pending*> gInFlight;
 static ScStats gStats;
@@ -122,6 +125,8 @@ static void onComplete(void* ctx, SStats* stats) {
     }
   }
   if (list) F.releaseControls(list);
+  int64_t latch = F.latchTime(stats);
+  if (latch > 0 && p->vsync > 0) lateLatched(p->vsync, latch / 1e6);
   if (p->logId) flogPresentFence(p->logId, F.presentFence(stats));
   delete p;
 }
@@ -245,6 +250,7 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer) {
   }
   if (t) {
     p->logId = flogSubmit();
+    p->vsync = gVsyncTime;
     {
       std::lock_guard<std::mutex> lk(gMu);
       gInFlight.push_back(p);
@@ -257,7 +263,7 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer) {
         F.setBuffer(t, b.sc, b.ahb, fence >= 0 ? dup(fence) : -1);
         AHardwareBuffer_release(b.ahb);
       }
-      if (fence >= 0) close(fence);
+      if (fence >= 0) lateSubmitted(fence, p->logId);
       if (vsync > 0 && F.setFrameTimeline) F.setFrameTimeline(t, vsync);
       F.setOnComplete(t, p, onComplete);
       F.txApply(t);
