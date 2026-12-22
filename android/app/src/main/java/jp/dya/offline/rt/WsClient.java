@@ -15,9 +15,11 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -39,6 +41,7 @@ final class WsClient {
 
     private static final String TAG = "DYART";
     private static final int CONNECT_TIMEOUT_MS = 30000;
+    static int CLOSE_TIMEOUT_MS = 10000;   // the tests wait less
     private static final SecureRandom random = new SecureRandom();
 
     private final int id;
@@ -52,7 +55,8 @@ final class WsClient {
     private final ReentrantLock sending = new ReentrantLock();
     private OutputStream out;             // guarded by sending
     private boolean closeSent;            // guarded by sending
-    private boolean givenUp;              // guarded by sending: the page closed it before it was open
+    private volatile boolean givenUp;     // the page closed it before it was open (set while holding sending)
+    private final CountDownLatch ended = new CountDownLatch(1);
 
     WsClient(int id, String url, String userAgent, String acceptLanguage, Listener listener) {
         this.id = id;
@@ -63,9 +67,7 @@ final class WsClient {
     }
 
     void connect() {
-        Thread t = new Thread(this::run, "dya-ws-" + id);
-        t.setDaemon(true);
-        t.start();
+        daemon("dya-ws-" + id, this::run);
     }
 
     private void run() {
@@ -91,6 +93,7 @@ final class WsClient {
                 listener.onEvent(id, ERROR, "");
             }
         } finally {
+            ended.countDown();
             endConnection();
         }
         listener.onEvent(id, CLOSE, code + " " + reason);
@@ -142,7 +145,7 @@ final class WsClient {
     private Socket connectTcp(String host, int port) throws IOException {
         Socket raw = new Socket();
         tcp = raw;   // close() can end the wait
-        if (closed) throw new IOException("closed");
+        if (closed || givenUp) throw new IOException("closed while connecting");   // too early to have found it
         raw.setSoTimeout(CONNECT_TIMEOUT_MS);
         InetSocketAddress proxy = systemProxy(host, port);
         if (proxy == null) {
@@ -212,7 +215,18 @@ final class WsClient {
     void send(String text) { sendLater(WsFrames.TEXT, text.getBytes(StandardCharsets.UTF_8)); }
 
     /** WebSocket.close(): the close handshake, or the end of a connection that is not open yet. */
-    void closeGracefully() { sendLater(WsFrames.CLOSE, new byte[] {0x03, (byte) 0xe8}); }
+    void closeGracefully() {
+        sendLater(WsFrames.CLOSE, new byte[] {0x03, (byte) 0xe8});
+        // a server that does not answer, or a network that takes nothing, does not keep it open for ever
+        daemon("dya-ws-close-" + id, () -> {
+            try {
+                if (ended.await(CLOSE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) return;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            endConnection();
+        });
+    }
 
     /**
      * The page is gone: ends the connection without further events that matter. Returns at once: this
@@ -220,12 +234,17 @@ final class WsClient {
      */
     void close() {
         closed = true;
-        Thread t = new Thread(this::endConnection, "dya-ws-close-" + id);
+        daemon("dya-ws-close-" + id, this::endConnection);
+    }
+
+    private static void daemon(String name, Runnable r) {
+        Thread t = new Thread(r, name);
         t.setDaemon(true);
         t.start();
     }
 
     private void endConnection() {
+        Log.d(TAG, "websocket " + id + ": ending the connection");
         sender.shutdown();
         // a frame stuck in the network keeps the lock (and would keep the TLS goodbye waiting): then
         // only the connection below it is closed, which ends that write too

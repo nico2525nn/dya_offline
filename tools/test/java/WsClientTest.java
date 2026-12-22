@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package jp.dya.offline.rt;
 
+import android.util.Log;
+
 import java.io.BufferedInputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -165,6 +167,10 @@ public final class WsClientTest {
         T.eq("end", got.poll(5, TimeUnit.SECONDS), "the connection is closed");
         expect("3:1006 ");
 
+        // Android ends an app that closes a TLS socket on its UI thread
+        T.ok(Log.lines.stream().anyMatch((l) -> l.startsWith("dya-ws-close-1: ") && l.endsWith("ending the connection")), "a thread of its own closes");
+        T.ok(Log.lines.stream().noneMatch((l) -> l.startsWith(Thread.currentThread().getName() + ": ") && l.endsWith("ending the connection")), "the caller closes nothing");
+
         // ... while the network takes nothing any more
         CountDownLatch stuck = new CountDownLatch(1);
         server = (tcp, in, out) -> stuck.await();
@@ -175,6 +181,14 @@ public final class WsClientTest {
         Thread.sleep(500);
         quick("close while sending", c::close);
         expect("3:1006 ");
+        // the page closes a socket whose server does not answer, with a frame stuck before the goodbye
+        WsClient.CLOSE_TIMEOUT_MS = 500;
+        c = client();
+        expect("0:");
+        c.send(new String(big, StandardCharsets.ISO_8859_1));
+        quick("WebSocket.close while sending", c::closeGracefully);
+        expect("2:", "3:1006 ");
+        WsClient.CLOSE_TIMEOUT_MS = 10000;
         stuck.countDown();
 
         // closed by the page before it was open: it never opens, and ends
@@ -191,6 +205,13 @@ public final class WsClientTest {
             quick("page gone while connecting", c::close);
             expect("3:1006 ");
         }
+        // closed before the connecting thread had a socket
+        answerProxy = false;
+        c = new WsClient(1, URL, "test", "ja", (id, type, data) -> events.add(type + ":" + data));
+        c.closeGracefully();
+        Thread.sleep(100);
+        c.connect();
+        expect("2:", "3:1006 ");
         T.eq(null, events.poll(200, TimeUnit.MILLISECONDS), "nothing after the end");
 
         // another name in the certificate would be refused; so is an address that is not the game server's

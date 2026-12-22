@@ -48,8 +48,11 @@ final class DebugServer {
 
     void stop() {
         try {
-            Os.shutdown(server.getFileDescriptor(), OsConstants.SHUT_RDWR);   // ends the accept() that waits; close() alone does not
-            server.close();
+            try {
+                Os.shutdown(server.getFileDescriptor(), OsConstants.SHUT_RDWR);   // ends the accept() that waits; close() alone does not
+            } finally {
+                server.close();
+            }
         } catch (IOException | ErrnoException e) {
             Log.d(TAG, "debug socket: " + e.getMessage());
         }

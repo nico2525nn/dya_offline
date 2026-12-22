@@ -46,6 +46,7 @@ jstring jstr(JNIEnv* e, const std::string& s) {
     e->DeleteLocalRef(u);
   }
   jbyteArray b = e->NewByteArray((jsize)s.size());
+  if (javaThrew(e, "NewByteArray") || !b) return nullptr;
   e->SetByteArrayRegion(b, 0, (jsize)s.size(), (const jbyte*)s.data());
   jstring r = (jstring)e->NewObject(sc, ctor, b, utf8);
   e->DeleteLocalRef(b);

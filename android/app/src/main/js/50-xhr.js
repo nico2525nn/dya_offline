@@ -146,7 +146,9 @@ XMLHttpRequest.prototype.send = function (body) {
       }
     }
     if (type && !headers.some(function (h) { return h[0].toLowerCase() === 'content-type'; })) headers.push(['Content-Type', type]);
-    H.http(id, this._method, this._url, headers.map(function (h) { return h[0] + ': ' + h[1]; }).join('\n'), data, !!this.withCredentials);
+    try {
+      H.http(id, this._method, this._url, headers.map(function (h) { return h[0] + ': ' + h[1]; }).join('\n'), data, !!this.withCredentials);
+    } catch (e) { this._drop(); throw e; }   // no memory for the body
   }
   if (this.timeout > 0) {
     var to = this.timeout;
