@@ -186,7 +186,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
                 SiteSync.prepare(this, force, (done, total) -> ui.post(() -> {
                     if (alive) setup.showProgress(done, total);
                 }));
-                if (force) UpdatePrompt.fetched();
+                if (force) UpdatePrompt.fetched(prefs());
                 ui.post(() -> {
                     if (!alive) return;
                     busy = false;
@@ -242,14 +242,14 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     private void checkForUpdate() {
         if (!isOnline()) return;
         UpdatePrompt.check(this, prefs(), key -> ui.post(() -> {
-            if (!canShowDialog() || busy || !UpdatePrompt.offerOnce(prefs(), key)) return;
+            if (!canShowDialog() || busy) return;
             new AlertDialog.Builder(this)
                     .setTitle("ゲームが更新されています")
                     .setMessage("公式サイトに新しい版があります。データを取り直しますか？\n"
                             + "（約14MBの通信です。取り直せなかったときは今のデータのまま遊べます）\n\n"
                             + "あとで行う場合は、終了確認の「設定」→「データ更新」から。")
                     .setPositiveButton("更新する", (d, w) -> refreshData())
-                    .setNegativeButton("あとで", null)
+                    .setNegativeButton("あとで", (d, w) -> UpdatePrompt.decline(prefs(), key))
                     .show();
         }));
     }
@@ -418,7 +418,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
 
     private void showSettings() {
         if (!canShowDialog()) return;
-        String update = UpdatePrompt.available() ? "データ更新（公式サイトに新しい版があります）" : "データ更新";
+        String update = UpdatePrompt.available(prefs()) ? "データ更新（公式サイトに新しい版があります）" : "データ更新";
         boolean nativeOn = nativeEngine();
         String engine = "実行エンジン: " + (nativeOn ? "ネイティブ（標準）" : "WebView（予備）") + " → 切り替える";
         new AlertDialog.Builder(this)
