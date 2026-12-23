@@ -2,6 +2,7 @@
 package jp.dya.offline;
 
 import android.content.Context;
+import android.util.JsonReader;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -13,14 +14,14 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -47,15 +48,6 @@ final class SiteSync {
 
     static final String GAME_BASE = "https://dya.jp/d11/";
     private static final String MANUAL_BASE = "https://dya.jp/manual/";
-    private static final int ATTEMPTS = 3;
-    static final String USER_AGENT = "DYAOffline/1.0";
-
-    /** Errors that retrying will not fix (404, HTML where a script was expected, empty file). */
-    static final class FatalDownloadException extends IOException {
-        FatalDownloadException(String message) {
-            super(message);
-        }
-    }
 
     private SiteSync() {}
 
@@ -93,7 +85,7 @@ final class SiteSync {
     private static boolean isReady(Context c) throws IOException, JSONException {
         File site = siteDir(c);
         if (!hasCompleteCopy(site)) return false;
-        int wanted = readSpec(c).optInt("patchVersion", 0);
+        int wanted = patchVersion(c);
         JSONObject ready;
         try {
             ready = readMarker(site);
@@ -101,6 +93,18 @@ final class SiteSync {
             throw new UnreadableException(e);
         }
         return ready != null && ready.optInt("patchVersion", -1) == wanted;
+    }
+
+    /** The patches' version, without parsing the patches (this is part of every start). */
+    private static int patchVersion(Context c) throws IOException {
+        try (JsonReader r = new JsonReader(new InputStreamReader(c.getAssets().open("setup/patches.json"), StandardCharsets.UTF_8))) {
+            r.beginObject();
+            while (r.hasNext()) {
+                if ("patchVersion".equals(r.nextName())) return r.nextInt();
+                r.skipValue();
+            }
+        }
+        return 0;
     }
 
     /** Nothing to fetch, patch or repair (a swap cut short): the game can start. Read-only. */
@@ -162,36 +166,37 @@ final class SiteSync {
         File stagedGame = new File(staging, "game");
         File stagedManual = new File(staging, "manual");
 
-        int done = 0;
-        listener.onProgress(done, total);
-        JSONObject origin = new JSONObject();   // what the site served, for UpdateCheck
-        for (String rel : gameFiles) {
-            checkInterrupted();
-            String[] validators = download(GAME_BASE + rel, new File(stagedGame, rel), rel);
-            if (UpdateCheck.PAGE.equals(rel)) {
-                origin.put("pageSha256", sha256(new File(stagedGame, rel)));
-            } else if (UpdateCheck.SCRIPT.equals(rel)) {
-                origin.put("scriptEtag", validators[0]);
-                origin.put("scriptLastModified", validators[1]);
-            }
-            listener.onProgress(++done, total);
-        }
-        for (String rel : manualFiles) {
-            checkInterrupted();
-            download(MANUAL_BASE + rel, new File(stagedManual, rel), rel);
-            listener.onProgress(++done, total);
-        }
-
+        // the game's few large files first, the manual's many small ones fill the connections at the end
+        List<Downloads.Item> items = new ArrayList<>();
+        for (String rel : gameFiles) items.add(new Downloads.Item(GAME_BASE + rel, rel, new File(stagedGame, rel)));
+        for (String rel : manualFiles) items.add(new Downloads.Item(MANUAL_BASE + rel, rel, new File(stagedManual, rel)));
         JSONObject files = spec.getJSONObject("files");
-        List<String> skipped = new ArrayList<>();
-        Iterator<String> names = files.keys();
-        while (names.hasNext()) {
-            checkInterrupted();
+        List<String> skipped = Collections.synchronizedList(new ArrayList<>());
+        JSONObject origin = new JSONObject();   // what the site served, for UpdateCheck
+        int[] done = {0};
+        listener.onProgress(0, total);
+        Downloads.run(items, Downloads.CONNECTIONS, (item, etag, lastModified) -> {
+            if (item.dest.equals(new File(stagedGame, UpdateCheck.PAGE))) {
+                String sha = sha256(item.dest);
+                synchronized (origin) {
+                    origin.put("pageSha256", sha);
+                }
+            } else if (item.dest.equals(new File(stagedGame, UpdateCheck.SCRIPT))) {
+                synchronized (origin) {
+                    origin.put("scriptEtag", etag);
+                    origin.put("scriptLastModified", lastModified);
+                }
+            }
+            JSONArray patches = item.url.startsWith(GAME_BASE) ? files.optJSONArray(item.name) : null;
+            if (patches != null) writeFile(item.dest, PatchEngine.apply(readFile(item.dest), patches, item.name, skipped));
+            synchronized (done) {
+                listener.onProgress(++done[0], total);
+            }
+        });
+        checkInterrupted();
+        for (Iterator<String> names = files.keys(); names.hasNext(); ) {
             String name = names.next();
-            File target = new File(stagedGame, name);
-            String text = readFile(target);
-            text = PatchEngine.apply(text, files.getJSONArray(name), name, skipped);
-            writeFile(target, text);
+            if (!gameFiles.contains(name)) throw new IOException("a patch for " + name + ", which is not fetched");
         }
 
         JSONObject ready = new JSONObject();
@@ -215,61 +220,6 @@ final class SiteSync {
             throw new IOException("could not install the site files");
         }
         deleteRecursively(previous);
-    }
-
-    /** Returns the response's ETag and Last-Modified (either may be null). */
-    private static String[] download(String url, File dest, String rel) throws IOException {
-        IOException last = null;
-        for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
-            checkInterrupted();
-            HttpURLConnection conn = null;
-            try {
-                conn = (HttpURLConnection) new URL(url).openConnection();
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(30000);
-                conn.setRequestProperty("User-Agent", USER_AGENT);
-                int code = conn.getResponseCode();
-                if (code >= 400 && code < 500) {
-                    throw new FatalDownloadException("HTTP " + code + " for " + rel);
-                }
-                if (code != HttpURLConnection.HTTP_OK) {
-                    throw new IOException("HTTP " + code + " for " + rel);
-                }
-                boolean wantsHtml = rel.endsWith(".html") || rel.endsWith(".htm");
-                String type = conn.getContentType();
-                if (!wantsHtml && type != null && type.toLowerCase(Locale.ROOT).startsWith("text/html")) {
-                    throw new FatalDownloadException("got an HTML page instead of " + rel);
-                }
-                File parent = dest.getParentFile();
-                if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
-                    throw new IOException("cannot create " + parent);
-                }
-                long bytes = 0;
-                try (InputStream in = conn.getInputStream();
-                     OutputStream out = new FileOutputStream(dest)) {
-                    byte[] buf = new byte[32 * 1024];
-                    int n;
-                    while ((n = in.read(buf)) > 0) {
-                        checkInterrupted();
-                        out.write(buf, 0, n);
-                        bytes += n;
-                    }
-                }
-                if (bytes == 0) {
-                    throw new FatalDownloadException("empty file " + rel);
-                }
-                return new String[] {conn.getHeaderField("ETag"), conn.getHeaderField("Last-Modified")};
-            } catch (FatalDownloadException | InterruptedIOException e) {
-                throw e;
-            } catch (IOException e) {
-                last = e;
-            } finally {
-                if (conn != null) {
-                    conn.disconnect();
-                }
-            }
-        }
-        throw last != null ? last : new IOException("download failed: " + rel);
     }
 
     private static void checkInterrupted() throws InterruptedIOException {

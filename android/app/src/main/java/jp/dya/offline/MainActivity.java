@@ -226,7 +226,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
             return;
         }
         // a changed site (a patch anchor gone, a file renamed) needs a new app version; retrying will not help
-        boolean siteChanged = e instanceof PatchEngine.PatchException || e instanceof SiteSync.FatalDownloadException;
+        boolean siteChanged = e instanceof PatchEngine.PatchException || e instanceof Downloads.FatalDownloadException;
         setup().showFetchError(siteChanged, SiteSync.hasData(this), reason);
     }
 
