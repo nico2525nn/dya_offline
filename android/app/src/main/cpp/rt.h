@@ -252,7 +252,7 @@ void webglDestroy(void* g);           // a WebGL canvas' context state, when the
 void webglBeginCanvasUse(Canvas* c);  // rebind the drawing buffer if WebGL had it bound
 void webglRestoreState();             // after the runtime drew with its own GL state
 void webglReset();
-void webglLeaving();  // another user of GL takes over from WebGL (gDiag.invalidate)
+void webglLeaving();  // the 3D scene of this frame is done (gDiag.invalidate)
 
 // canvas2d.cc
 void installCanvas2D(v8::Isolate* iso, v8::Local<v8::Object> host);

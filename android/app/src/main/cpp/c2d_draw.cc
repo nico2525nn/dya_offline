@@ -104,7 +104,6 @@ static void ensurePrograms() {
 // Our GL state for drawing into fbo (only re-sent when someone else used GL in between).
 static void bindTarget(GLuint fbo, int w, int h) {
   if (gGLOwner == GL_OWNER_C2D && gBound == fbo) return;
-  if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
   ensurePrograms();
   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
   glViewport(0, 0, w, h);
@@ -384,8 +383,9 @@ static void drew(Canvas2D* c) {
   Canvas* cv = c->canvas;
   // The 3D scene is done: without this the driver keeps it until the frame's end, and on a slow CPU the
   // GPU idles for the milliseconds in between, which can cost the frame its vsync. (Not when the canvases
-  // are composed here: no gain was measured, and it costs about 0.5 ms of CPU.)
-  if (gWebglDrew) {
+  // are composed here: no gain was measured, and it costs about 0.5 ms of CPU.) A canvas that is not shown
+  // may be drawn for a texture in the middle of the scene.
+  if (gWebglDrew && cv->inLayers) {
     if (gDiag.earlyFlush && scActive()) {
       webglLeaving();
       scEarlyFlush();

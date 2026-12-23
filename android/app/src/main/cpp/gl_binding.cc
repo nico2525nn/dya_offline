@@ -209,14 +209,6 @@ static void checkFramebufferStatus(const FunctionCallbackInfo<Value>& a) {
   a.GetReturnValue().Set((uint32_t)glCheckFramebufferStatus(U(0)));
 }
 
-static inline void checkDs(WebGL* g) {
-  if (g->canvas->dsInvalid && !g->framebuffer && (g->caps[CAP_DEPTH] || g->caps[CAP_STENCIL])) {
-    if (!gDiagStats.unsafe++) LOGW("depth used after it was discarded: kept from now on");
-    gDiag.invalidate = false;
-    g->canvas->dsInvalid = false;
-  }
-}
-
 static void clear(const FunctionCallbackInfo<Value>& a) {
   CTX;
   auto g = G(a);
@@ -462,7 +454,7 @@ static void drawArrays(const FunctionCallbackInfo<Value>& a) {
   if (!g) return;
   if (!checkDrawArrays(g, I(1), I(2), 1)) return;
   lazyClear(g);
-  checkDs(g);
+  checkDs(g, *g);
   if (gCapture) captureDraw(g, U(0), I(1), I(2), 0, 0);
   glDrawArrays(U(0), I(1), I(2));
   drew(g);
@@ -475,7 +467,7 @@ static void drawElements(const FunctionCallbackInfo<Value>& a) {
   int64_t off = offsetOf(num(ctx, a[3]));
   if (!checkDrawElements(g, I(1), U(2), off, 1)) return;
   lazyClear(g);
-  checkDs(g);
+  checkDs(g, *g);
   if (gCapture) captureDraw(g, U(0), 0, I(1), U(2), (GLintptr)off);
   glDrawElements(U(0), I(1), U(2), (const void*)(intptr_t)off);
   drew(g);

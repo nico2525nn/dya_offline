@@ -568,7 +568,6 @@ GLuint canvasC2dTarget(Canvas* c, int buf, bool stencil) {
   GLuint& fbo = buf < 0 ? c->msFbo : c->show[buf].msFbo;
   bool& has = buf < 0 ? c->hasStencil : c->show[buf].hasStencil;
   if (fbo && (has || !stencil)) return fbo;
-  if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
   webglRestoreState();
   if (!fbo)
     fbo = msFramebuffer(c, buf < 0 ? c->tex : c->show[buf].tex);

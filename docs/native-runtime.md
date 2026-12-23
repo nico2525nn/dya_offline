@@ -130,7 +130,9 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   - One vsync, at most one submission to the GPU where the 2D canvas did not change: the 3D scene goes when the
     page turns to 2D, and the fence made then is the frame's.
   - The depth buffer is discarded when the 3D scene is done, so tiles of it are never written to memory; there is
-    one for all drawing buffers. (Should a page ever draw on without clearing it, it is kept from then on.)
+    one for all drawing buffers. Done means shown, or the page draws the overlay: a canvas that is not shown may be
+    drawn for a texture in the middle of the scene. (Should a page ever draw on without clearing it, it is kept
+    from then on.)
   - Either way, a WebGL buffer that becomes the drawing buffer after presentation is cleared
     lazily, at its next use; three.js's full `clear()` at the start of a frame replaces that
     clear, so there is no extra render pass.

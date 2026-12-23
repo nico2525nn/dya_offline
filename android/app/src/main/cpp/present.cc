@@ -140,7 +140,7 @@ static void releaseRefs(const std::vector<CompRef>& refs) {
 
 static void presentLayers(CompFrame& f) {
   const float d = gRt->density;
-  if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
+  webglLeaving();
   std::vector<ScLayer> sl;
   std::vector<Shown> shown;
   for (auto& l : gRt->layers) {
