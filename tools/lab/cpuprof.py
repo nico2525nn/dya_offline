@@ -60,7 +60,7 @@ def rep(label, so):
     tot = sum(p for p, _ in samples)
     meta = json.load(open(f'{OUT}/{label}.json')); NF, T, dur = meta['frames'], meta['sec'], tot / 1e9
     ms = lambda p: p / 1e6 / NF
-    cat = collections.Counter(); leaf = collections.Counter(); incl = collections.Counter(); bind = collections.Counter(); bindv8 = collections.Counter()
+    cat = collections.Counter(); leaf = collections.Counter(); incl = collections.Counter(); bind = collections.Counter(); own = collections.Counter(); vb = collections.Counter()
     for p, ch in samples:
         ns = [name(f) for f in ch]
         k, n = ns[0]
@@ -68,13 +68,17 @@ def rep(label, so):
         cat[('v8' if isv8((k, n)) else 'builtin' if k == 'dy' and not n.startswith('rt::') else 'rt' if k == 'dy' else k)] += p
         leaf[(k, n)] += p
         for q in set(ns): incl[q] += p
+        f = next((q for q in ns if q[0] == 'js' or q[0] == 'dy' and q[1].startswith('rt::')), None)   # who asked for it
+        if f and f[0] == 'js':
+            own[re.sub(r'^JS:.', '', f[1])] += p
+            if ns[0] != f: vb[(re.sub(r'^JS:.', '', f[1])[:60], ns[0][1][:70])] += p
         for q in ns:
             if q[0] == 'dy' and q[1].startswith('rt::'): bind[q[1]] += p; break
             if q[0] == 'js': bind['JS'] += p; break
-        else: bind['(other)'] += p
+        else: bind['(none: ' + ns[0][0] + ')'] += p   # a library's frames without frame pointers end the chain
     print(f'total {ms(tot):.3f} ms/frame, {dur / T * 1000:.0f} ms/s, {len(samples)} samples')
     P = lambda t, c, n: print('\n== ' + t + '\n' + '\n'.join(f'{ms(v):7.3f}  {k if isinstance(k, str) else k[0] + "  " + k[1][:150]}' for k, v in c.most_common(n)))
-    P('category of the leaf', cat, 20); P('innermost own function (with what it calls)', bind, 45); P('leaf', leaf, 60); P('inclusive', incl, 130)
+    P('category of the leaf', cat, 20); P('innermost own function (with what it calls)', bind, 45); P('JS functions with the V8 builtins and driver code they call directly', own, 45); P('of it: what they call', vb, 45); P('leaf', leaf, 60); P('inclusive', incl, 130)
 if __name__ == '__main__':
     if sys.argv[1] == 'rec': rec(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 12)
     else: rep(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else os.path.join(HERE, '..', '..', 'build/native/source/arm64-v8a/libdyart.so'))
