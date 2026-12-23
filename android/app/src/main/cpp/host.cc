@@ -69,7 +69,6 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
 // Frees everything nCreate made (also after it failed half way).
 static void destroyRuntime(JNIEnv* e) {
   if (gDiag.glThread) {
-    c2dFlush();
     glq::stop();
     gDiag.glThread = false;
   }

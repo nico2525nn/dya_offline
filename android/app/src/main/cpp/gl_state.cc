@@ -142,7 +142,9 @@ int gWebglRestores = 0;
 
 void webglRestoreState() { gGLOwner = GL_OWNER_NONE; }
 
-void webglBeginCanvasUse(Canvas* c) { gGLOwner = GL_OWNER_NONE; }
+void webglBeginCanvasUse(Canvas* c) {
+  if (gGLOwner == GL_OWNER_WEBGL && gCurGL && gCurGL->canvas == c) applyFramebuffer(gCurGL);
+}
 
 void webglReset() {
   textureReset();

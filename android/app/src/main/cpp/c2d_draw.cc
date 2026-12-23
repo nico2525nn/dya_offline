@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Canvas2D drawing with GLES: the quad batch, solid geometry and stencil-then-cover path filling.
+// Canvas2D drawing: steps are recorded (c2d_list.h) and reach GL when the canvas is shown or read, as far
+// as the buffer they go to does not hold them already. A page that draws the same overlay again costs
+// nothing; one that moves something costs the rectangles around it.
 //
-// Images, text and rectangles are textured/coloured quads collected into one vertex batch and drawn
-// with a single call when the state changes (target, image texture, compositing, filtering) or
-// when something reads the canvas. Text comes from an atlas of strings rasterized by the platform.
-// Paths are filled with stencil-then-cover outside the batch.
+// Images, text and rectangles are textured/coloured quads, drawn with one call as long as the state
+// stays the same. Text comes from an atlas of strings rasterized by the platform. Paths are filled with
+// stencil-then-cover.
 #include <algorithm>
 #include <cstddef>
 
@@ -19,15 +20,14 @@ struct Vtx {
   float x, y, u, v, r, g, b, a, c0, c1, c2, c3, mode, aux;
 };
 
-static std::vector<Vtx> gBatch;
-static Canvas* gBatchTarget = nullptr;
-static GLuint gBatchTex = 0;
-static std::string gBatchComp;
-static bool gBatchSmooth = true;
-static Canvas* gBound = nullptr;  // target whose framebuffer/viewport our GL state is set for
+static GLuint gBound = 0;  // the framebuffer our GL state is set for
 static GLuint gQuadProg = 0, gQuadVao = 0, gQuadVbo = 0;
 static GLint uQuadSize = -1;
 static GLuint gAtlas = 0;
+static std::vector<Canvas2D*> gAll;                  // every 2D canvas
+static uint64_t gIds = 1;                            // for Canvas2D::gen and base
+static uint32_t gAtlasVersion = 1, gTextures = 1;    // Op::ver
+constexpr size_t kMaxOps = 4000, kMaxTris = 200000;  // a canvas that is never cleared: drawn when it has that many
 
 static void ensurePrograms() {
   if (gSolidProg) return;
@@ -101,13 +101,13 @@ static void ensurePrograms() {
   glActiveTexture(GL_TEXTURE0);
 }
 
-// Our GL state for drawing into cv (only re-sent when someone else used GL in between).
-void bindTarget(Canvas* cv) {
-  if (gGLOwner == GL_OWNER_C2D && gBound == cv) return;
+// Our GL state for drawing into fbo (only re-sent when someone else used GL in between).
+static void bindTarget(GLuint fbo, int w, int h) {
+  if (gGLOwner == GL_OWNER_C2D && gBound == fbo) return;
   if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
   ensurePrograms();
-  glBindFramebuffer(GL_FRAMEBUFFER, cv->msFbo);
-  glViewport(0, 0, cv->w, cv->h);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glViewport(0, 0, w, h);
   if (gGLOwner != GL_OWNER_C2D) {
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
@@ -116,6 +116,8 @@ void bindTarget(Canvas* cv) {
     glDisable(GL_POLYGON_OFFSET_FILL);
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     glDisable(GL_STENCIL_TEST);
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, gAtlas);
@@ -123,122 +125,320 @@ void bindTarget(Canvas* cv) {
     glBindVertexArray(0);
   }
   gGLOwner = GL_OWNER_C2D;
-  gBound = cv;
+  gBound = fbo;
 }
 
-void markDrawn(Canvas* cv) {
-  cv->msDirty = true;
-  cv->changed = true;
-  cv->presentDirty = true;
-  if (cv->inLayers) markDirty();
+static void blendFor(uint8_t comp) {
+  static const GLenum f[][2] = {
+      {GL_ONE, GL_ONE_MINUS_SRC_ALPHA},                  // source-over (premultiplied)
+      {GL_ONE, GL_ONE},                                  // lighter
+      {GL_ONE, GL_ZERO},                                 // copy
+      {GL_ZERO, GL_ONE_MINUS_SRC_ALPHA},                 // destination-out
+      {GL_ZERO, GL_SRC_ALPHA},                           // destination-in
+      {GL_DST_ALPHA, GL_ONE_MINUS_SRC_ALPHA},            // source-atop
+      {GL_ONE_MINUS_DST_ALPHA, GL_ONE},                  // destination-over
+      {GL_ONE_MINUS_DST_ALPHA, GL_ONE_MINUS_SRC_ALPHA},  // xor
+  };
+  glBlendFunc(f[comp][0], f[comp][1]);
 }
 
-static void setBlend(const std::string& op) {
-  glEnable(GL_BLEND);
-  glBlendEquation(GL_FUNC_ADD);
-  if (op == "lighter")
-    glBlendFunc(GL_ONE, GL_ONE);
-  else if (op == "copy")
-    glBlendFunc(GL_ONE, GL_ZERO);
-  else if (op == "destination-out")
-    glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
-  else if (op == "destination-in")
-    glBlendFunc(GL_ZERO, GL_SRC_ALPHA);
-  else if (op == "source-atop")
-    glBlendFunc(GL_DST_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  else if (op == "destination-over")
-    glBlendFunc(GL_ONE_MINUS_DST_ALPHA, GL_ONE);
-  else if (op == "xor")
-    glBlendFunc(GL_ONE_MINUS_DST_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  else
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);  // source-over (premultiplied)
-}
+// ---------------------------------------------------------------- drawing a list
 
-// Vertex uploads: glBufferData per draw, or (gDiag.ring) sub-uploads into one buffer store that is
-// replaced (orphaned) only when full. Returns the byte offset of the data.
-struct Ring {
-  GLsizeiptr cap = 0, pos = 0;
+// One draw call (OP_FILL: two), with its vertices in the arrays uploaded before.
+struct Draw {
+  const Op* op;      // the state: compositing, the path
+  uint32_t tex = 0;  // image texture of the quads, 0: none
+  bool smooth = true;
+  GLint first = 0;
+  GLsizei count = 0;
 };
 
-static Ring gQuadRing, gSolidRing;
+static std::vector<Vtx> gQuads;
+static std::vector<float> gSolid;
+static std::vector<Draw> gDraws;
 
-static GLsizeiptr upload(Ring& r, const void* p, GLsizeiptr n, GLsizeiptr align) {
-  if (!gDiag.ring) {
-    glBufferData(GL_ARRAY_BUFFER, n, p, GL_STREAM_DRAW);
-    r.cap = 0;
-    return 0;
-  }
-  GLsizeiptr off = (r.pos + align - 1) / align * align;
-  if (r.cap < n || off + n > r.cap) {
-    r.cap = std::max<GLsizeiptr>(n, (GLsizeiptr)1 << 20);
-    glBufferData(GL_ARRAY_BUFFER, r.cap, nullptr, GL_STREAM_DRAW);  // draws in flight keep the old store
-    off = 0;
-  }
-  glBufferSubData(GL_ARRAY_BUFFER, off, n, p);
-  r.pos = off + n;
-  return off;
+static void addQuadVertices(const Op& o) {
+  const float uv[4][2] = {{o.uv[0], o.uv[1]}, {o.uv[2], o.uv[1]}, {o.uv[0], o.uv[3]}, {o.uv[2], o.uv[3]}};
+  for (int i : {0, 1, 2, 2, 1, 3})
+    gQuads.push_back({o.p[2 * i], o.p[2 * i + 1], uv[i][0], uv[i][1], o.col[0], o.col[1], o.col[2], o.col[3],
+        o.clamp[0], o.clamp[1], o.clamp[2], o.clamp[3], (float)o.kind, o.aux});
 }
 
-static void flushBatch() {
-  if (gBatch.empty()) return;
-  Canvas* cv = gBatchTarget;
-  bindTarget(cv);
-  setBlend(gBatchComp);
+// The steps from `first` on that touch `area`, appended to gDraws and the vertex arrays.
+static void collect(const List& l, size_t first, const Rect& area) {
+  const size_t before = gDraws.size();
+  for (size_t i = first; i < l.ops.size(); i++) {
+    const Op& o = l.ops[i];
+    if (!o.box.touches(area)) continue;
+    if (o.kind == OP_FILL) {
+      gDraws.push_back({&o, 0, true, (GLint)(gSolid.size() / 2), (GLsizei)(o.count / 2)});
+      gSolid.insert(gSolid.end(), l.tris.begin() + o.first, l.tris.begin() + o.first + o.count);
+      const float x0 = o.box.x0, y0 = o.box.y0, x1 = o.box.x1, y1 = o.box.y1;
+      gSolid.insert(gSolid.end(), {x0, y0, x1, y0, x0, y1, x1, y1});  // covers what the stencil got
+      continue;
+    }
+    const uint32_t tex = o.kind == OP_IMAGE ? o.tex : 0;
+    Draw* d = gDraws.size() > before ? &gDraws.back() : nullptr;
+    if (!d || d->op->kind == OP_FILL || d->op->comp != o.comp ||
+        (tex && d->tex && (d->tex != tex || d->smooth != (bool)o.smooth))) {
+      gDraws.push_back({&o, 0, true, (GLint)gQuads.size(), 0});
+      d = &gDraws.back();
+    }
+    if (tex) {
+      d->tex = tex;
+      d->smooth = o.smooth;
+    }
+    addQuadVertices(o);
+    d->count += 6;
+  }
+}
+
+static void drawQuads(const Draw& d) {
+  blendFor(d.op->comp);
   glUseProgram(gQuadProg);
-  glUniform2f(uQuadSize, (float)cv->w, (float)cv->h);
   glBindVertexArray(gQuadVao);
-  glBindBuffer(GL_ARRAY_BUFFER, gQuadVbo);
-  GLsizeiptr off = upload(gQuadRing, gBatch.data(), (GLsizeiptr)(gBatch.size() * sizeof(Vtx)), sizeof(Vtx));
-  if (gBatchTex) {
-    glBindTexture(GL_TEXTURE_2D, gBatchTex);
-    GLint f = gBatchSmooth ? GL_LINEAR : GL_NEAREST;
+  if (d.tex) {
+    glBindTexture(GL_TEXTURE_2D, d.tex);
+    GLint f = d.smooth ? GL_LINEAR : GL_NEAREST;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
   }
-  glDrawArrays(GL_TRIANGLES, (GLint)(off / sizeof(Vtx)), (GLsizei)gBatch.size());
-  if (gBatchTex && !gBatchSmooth) {
+  glDrawArrays(GL_TRIANGLES, d.first, d.count);
+  if (d.tex && !d.smooth) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   }
-  glBindVertexArray(0);
-  gBatch.clear();
 }
 
-// Starts or continues a batch for this target/texture/compositing; tex 0 = no image texture.
-void batchFor(Canvas2D* c, GLuint tex) {
+// Stencil-then-cover: fan triangles into the stencil (non-zero winding), then a covering quad.
+static void drawPath(const Draw& d) {
+  glUseProgram(gSolidProg);
+  glBindVertexArray(gSolidVao);
+  glEnable(GL_STENCIL_TEST);
+  glStencilMask(0xff);
+  // multisampled stencil may not survive a render pass break: start from a cleared one
+  glClearStencil(0);
+  glClear(GL_STENCIL_BUFFER_BIT);
+  glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+  glDisable(GL_BLEND);
+  glStencilFunc(GL_ALWAYS, 0, 0xff);
+  if (d.op->evenOdd)
+    glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
+  else {
+    glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
+    glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
+  }
+  glDrawArrays(GL_TRIANGLES, d.first, d.count);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glStencilFunc(GL_NOTEQUAL, 0, 0xff);
+  glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);  // leaves the stencil clear for the next path
+  glEnable(GL_BLEND);
+  blendFor(d.op->comp);
+  glUniform4fv(uSolidColor, 1, d.op->col);
+  glDrawArrays(GL_TRIANGLE_STRIP, d.first + d.count, 4);
+  glDisable(GL_STENCIL_TEST);
+}
+
+// Draws the steps from `first` on into the bound target: inside the areas, or all of them.
+// alone: nothing else of the target is wanted.
+static void drawList(
+    Canvas* cv, const List& l, size_t first, const std::vector<Rect>& areas, bool clear, bool alone = false) {
+  const Rect all = {0, 0, cv->w, cv->h};
+  const bool whole = areas.size() == 1 && !memcmp(&areas[0], &all, sizeof all);
+  gQuads.clear();
+  gSolid.clear();
+  gDraws.clear();
+  size_t end[kMaxDamage];
+  for (size_t i = 0; i < areas.size(); i++) {
+    collect(l, first, areas[i]);
+    end[i] = gDraws.size();
+  }
+  if (!gQuads.empty()) {
+    glUseProgram(gQuadProg);
+    glUniform2f(uQuadSize, (float)cv->w, (float)cv->h);
+    glBindBuffer(GL_ARRAY_BUFFER, gQuadVbo);
+    glBufferData(GL_ARRAY_BUFFER, gQuads.size() * sizeof(Vtx), gQuads.data(), GL_STREAM_DRAW);
+  }
+  if (!gSolid.empty()) {
+    glUseProgram(gSolidProg);
+    glUniform2f(uSolidSize, (float)cv->w, (float)cv->h);
+    glBindBuffer(GL_ARRAY_BUFFER, gSolidVbo);
+    glBufferData(GL_ARRAY_BUFFER, gSolid.size() * sizeof(float), gSolid.data(), GL_STREAM_DRAW);
+  }
+  if (alone) {  // all of it: a tiler then has nothing to read back
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    clear = false;
+  }
+  if (!whole) glEnable(GL_SCISSOR_TEST);
+  size_t d = 0;
+  for (size_t i = 0; i < areas.size(); i++) {
+    const Rect& r = areas[i];
+    if (!whole) glScissor(r.x0, cv->h - r.y1, r.x1 - r.x0, r.y1 - r.y0);
+    if (clear) {
+      glClearColor(0, 0, 0, 0);
+      glClear(GL_COLOR_BUFFER_BIT);
+    }
+    for (; d < end[i]; d++) {
+      if (gDraws[d].op->kind == OP_FILL)
+        drawPath(gDraws[d]);
+      else
+        drawQuads(gDraws[d]);
+    }
+  }
+  if (!whole) glDisable(GL_SCISSOR_TEST);
+  glBindVertexArray(0);
+  if (!gSolid.empty()) {
+    const GLenum att = GL_STENCIL_ATTACHMENT;  // cleared before every path
+    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
+  }
+}
+
+static bool hasPaths(const List& l) {
+  return std::any_of(l.ops.begin(), l.ops.end(), [](const Op& o) { return o.kind == OP_FILL; });
+}
+
+// gDiag.c2dVerify: the pixels of a buffer of which parts were drawn again, against those of all of it drawn again.
+static void verify(Canvas2D* c, int buf, const std::vector<Rect>& areas) {
+  Canvas* cv = c->canvas;
+  const Rect all = {0, 0, cv->w, cv->h};
+  auto read = [&] {
+    std::vector<uint32_t> px((size_t)cv->w * cv->h);
+    webglRestoreState();
+    glBindFramebuffer(GL_FRAMEBUFFER, buf < 0 ? cv->fbo : cv->show[buf].fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, cv->w, cv->h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    return px;
+  };
+  const auto parts = read();
+  bindTarget(canvasC2dTarget(cv, buf, hasPaths(c->list)), cv->w, cv->h);
+  drawList(cv, c->list, 0, {all}, true);
+  canvasC2dDrawn(cv, buf);
+  const auto whole = read();
+  size_t wrong = 0, first = 0;
+  for (size_t i = 0; i < whole.size(); i++)
+    if (parts[i] != whole[i] && !wrong++) first = i;
+  gDiagStats.c2dWrong += wrong;
+  if (wrong)
+    LOGW("2D: %zu pixels differ, first at %zu,%zu: %08x, %08x; %zu areas", wrong, first % cv->w,
+        cv->h - 1 - first / cv->w, parts[first], whole[first], areas.size());
+}
+
+// Brings a buffer from what it holds to what the canvas shows. True if its pixels changed.
+static bool bringUpToDate(Canvas2D* c, Contents& have, unsigned serial, int buf) {
+  Canvas* cv = c->canvas;
+  const bool known = have.serial == serial;
+  if (known && have.gen == c->gen && have.base == c->base && have.list.ops.size() == c->list.ops.size()) return false;
+  std::vector<Rect> areas = {{0, 0, cv->w, cv->h}};
+  size_t first = 0;
+  bool clear = true, patched = false;
+  if (known && have.gen == c->gen && have.base == c->base) {
+    first = have.list.ops.size();  // the same picture, drawn on
+    clear = false;
+  } else if (known && !have.base && !c->base) {
+    areas = Damage(have.list, c->list, cv->w, cv->h).rects;
+  }
+  if (!areas.empty()) {
+    diagQueryBegin(1);
+    int64_t sum = 0;
+    for (auto& r : areas) sum += r.area();
+    if (known && !first && sum * 4 < (int64_t)cv->w * cv->h) {
+      if (const GLuint fbo = patchTarget(cv, hasPaths(c->list))) {
+        bindTarget(fbo, cv->w, cv->h);
+        drawList(cv, c->list, 0, areas, true, true);
+        patchCopy(cv, buf, (const int (*)[4])areas.data(), areas.size());
+        patched = true;
+      }
+    }
+    if (!patched) {
+      bindTarget(canvasC2dTarget(cv, buf, hasPaths(c->list)), cv->w, cv->h);
+      drawList(cv, c->list, first, areas, clear);
+      canvasC2dDrawn(cv, buf);
+    }
+    diagQueryEnd();
+    if (gDiag.c2dVerify && !c->base && clear) verify(c, buf, areas);
+    gDiagStats.c2dDraws++;
+    for (auto& r : areas) gDiagStats.c2dPixels += (double)r.area();
+  }
+  have.serial = serial;
+  have.gen = c->gen;
+  have.base = c->base;
+  have.list = c->list;
+  return !areas.empty();
+}
+
+// The recorded steps cannot be drawn again later (something they use goes away, or there are too many): the
+// canvas' texture gets them now, and the list goes on from its pixels.
+static void settle(Canvas2D* c) {
+  if (c->list.ops.empty()) return;
+  canvasResolve(c->canvas);
+  c->list.clear();
+  c->base = gIds++;
+  c->tex.base = c->base;
+  c->tex.list.clear();
+}
+
+// ---------------------------------------------------------------- recording
+
+static void drew(Canvas2D* c) {
+  Canvas* cv = c->canvas;
   // The 3D scene is done: without this the driver keeps it until the frame's end, and on a slow CPU the
   // GPU idles for the milliseconds in between, which can cost the frame its vsync. (Not when the canvases
   // are composed here: no gain was measured, and it costs about 0.5 ms of CPU.)
   if (gWebglDrew) {
-    if (gDiag.earlyFlush && scActive()) glFlush();
+    if (gDiag.earlyFlush && scActive()) {
+      webglLeaving();
+      glFlush();
+    }
     gWebglDrew = false;
   }
-  Canvas* cv = c->canvas;
-  bool same = !gBatch.empty() && gBatchTarget == cv && gBatchComp == c->s.comp &&
-              (tex == 0 || gBatchTex == 0 || (gBatchTex == tex && gBatchSmooth == c->s.smoothing));
-  if (!same) {
-    flushBatch();
-    gBatchTarget = cv;
-    gBatchComp = c->s.comp;
-    gBatchTex = tex;
-    gBatchSmooth = c->s.smoothing;
-  } else if (tex) {
-    gBatchTex = tex;
-    gBatchSmooth = c->s.smoothing;
-  }
-  markDrawn(cv);
+  cv->changed = true;
+  if (cv->inLayers) markDirty();
 }
 
-// A quad with corners p[0..3] (TL, TR, BL, BR) and texture coordinates.
-void pushQuad(const float p[4][2], float u0, float v0, float u1, float v1, const float col[4], const float clampR[4],
-    QuadMode mode, float aux) {
-  float uv[4][2] = {{u0, v0}, {u1, v0}, {u0, v1}, {u1, v1}};
-  static const int idx[6] = {0, 1, 2, 2, 1, 3};
-  for (int k = 0; k < 6; k++) {
-    int i = idx[k];
-    gBatch.push_back({p[i][0], p[i][1], uv[i][0], uv[i][1], col[0], col[1], col[2], col[3], clampR[0], clampR[1],
-        clampR[2], clampR[3], (float)mode, aux});
+static void restart(Canvas2D* c) {
+  c->list.clear();
+  c->gen = gIds++;
+  c->base = 0;
+}
+
+static void add(Canvas2D* c, Op& o) {
+  if (!o.box.empty()) c->list.ops.push_back(o);
+  drew(c);
+  if (c->list.ops.size() >= kMaxOps || c->list.tris.size() >= kMaxTris) settle(c);
+}
+
+static bool upright(const Pt (&p)[4]) {
+  return p[0].x == p[2].x && p[1].x == p[3].x && p[0].y == p[1].y && p[2].y == p[3].y;
+}
+
+static bool covers(const Canvas* cv, const Pt (&p)[4]) {
+  return upright(p) && std::min(p[0].x, p[1].x) <= 0 && std::max(p[0].x, p[1].x) >= cv->w &&
+         std::min(p[0].y, p[2].y) <= 0 && std::max(p[0].y, p[2].y) >= cv->h;
+}
+
+void addQuad(Canvas2D* c, Op& o, const Pt (&p)[4]) {
+  float sum = 0;
+  for (int i = 0; i < 4; i++) {
+    o.p[2 * i] = p[i].x;
+    o.p[2 * i + 1] = p[i].y;
+    sum += p[i].x + p[i].y;
   }
+  if (!std::isfinite(sum)) return;  // like a browser
+  o.comp = c->s.comp;
+  o.box = pixelsOf(o.p, 4, c->canvas->w, c->canvas->h);
+  if (o.kind == OP_TEXT) o.ver = gAtlasVersion;
+  // what an opaque rectangle covers needs no drawing: the menus never clear the canvas
+  if (o.kind == OP_COLOR && o.comp == COMP_SOURCE_OVER && o.col[3] == 1 && covers(c->canvas, p)) restart(c);
+  add(c, o);
+}
+
+void addImage(Canvas2D* c, Op& o, const Pt (&p)[4], bool ofCanvas) {
+  o.kind = OP_IMAGE;
+  o.ver = gTextures;
+  o.smooth = c->s.smoothing;
+  addQuad(c, o, p);
+  if (ofCanvas) settle(c);  // the other canvas may change at any time
 }
 
 void premulColor(const Color& col, float alpha, float out[4]) {
@@ -249,99 +449,36 @@ void premulColor(const Color& col, float alpha, float out[4]) {
   out[3] = a;
 }
 
-static void drawSolid(Canvas2D* c, std::vector<float>& v, GLenum mode, const float color[4]) {
-  glUseProgram(gSolidProg);
-  glUniform2f(uSolidSize, (float)c->canvas->w, (float)c->canvas->h);
-  glUniform4fv(uSolidColor, 1, color);
-  glBindVertexArray(gSolidVao);
-  glBindBuffer(GL_ARRAY_BUFFER, gSolidVbo);
-  GLsizeiptr off = upload(gSolidRing, v.data(), (GLsizeiptr)(v.size() * sizeof(float)), 2 * sizeof(float));
-  glDrawArrays(mode, (GLint)(off / (2 * sizeof(float))), (GLsizei)(v.size() / 2));
-  glBindVertexArray(0);
+void addPolygons(Canvas2D* c, const Polygons& polys, const Color& col, bool evenOdd) {
+  std::vector<float>& t = c->list.tris;
+  const size_t first = t.size();
+  for (auto& p : polys)
+    for (size_t i = 1; i + 1 < p.size(); i++)
+      t.insert(t.end(), {p[0].x, p[0].y, p[i].x, p[i].y, p[i + 1].x, p[i + 1].y});
+  if (t.size() == first) return;
+  Op o;
+  o.kind = OP_FILL;
+  o.comp = c->s.comp;
+  o.evenOdd = evenOdd;
+  o.first = (uint32_t)first;
+  o.count = (uint32_t)(t.size() - first);
+  premulColor(col, c->s.alpha, o.col);
+  o.box = pixelsOf(&t[first], o.count / 2, c->canvas->w, c->canvas->h);
+  add(c, o);
 }
 
-// Stencil-then-cover: fan triangles into the stencil (non-zero winding), then a covering quad.
-void fillPolygons(Canvas2D* c, const Polygons& polys, const Color& col, bool evenOdd) {
-  float minx = 1e30f, miny = 1e30f, maxx = -1e30f, maxy = -1e30f;
-  std::vector<float> v;
-  for (auto& p : polys) {
-    if (p.size() < 3) continue;
-    for (size_t i = 1; i + 1 < p.size(); i++) {
-      v.insert(v.end(), {p[0].x, p[0].y, p[i].x, p[i].y, p[i + 1].x, p[i + 1].y});
-    }
-    for (auto& q : p) {
-      minx = std::min(minx, q.x);
-      miny = std::min(miny, q.y);
-      maxx = std::max(maxx, q.x);
-      maxy = std::max(maxy, q.y);
-    }
+void addClear(Canvas2D* c, float x, float y, float w, float h) {
+  const Pt p[4] = {xf(c->s, x, y), xf(c->s, x + w, y), xf(c->s, x, y + h), xf(c->s, x + w, y + h)};
+  if (covers(c->canvas, p)) {
+    restart(c);
+    drew(c);
+    return;
   }
-  if (v.empty()) return;
-  flushBatch();
-  bindTarget(c->canvas);
-  markDrawn(c->canvas);
-  glEnable(GL_STENCIL_TEST);
-  glStencilMask(0xff);
-  // multisampled stencil may not survive a render pass break: start from a cleared one
-  glClearStencil(0);
-  glClear(GL_STENCIL_BUFFER_BIT);
-  glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-  glDisable(GL_BLEND);
-  glStencilFunc(GL_ALWAYS, 0, 0xff);
-  if (evenOdd)
-    glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
-  else {
-    glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
-    glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
-  }
-  float zero[4] = {0, 0, 0, 0};
-  drawSolid(c, v, GL_TRIANGLES, zero);
-  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-  glStencilFunc(GL_NOTEQUAL, 0, 0xff);
-  glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);  // leaves the stencil clear for the next path
-  setBlend(c->s.comp);
-  float pc[4];
-  premulColor(col, c->s.alpha, pc);
-  minx -= 1;
-  miny -= 1;
-  maxx += 1;
-  maxy += 1;
-  std::vector<float> q = {minx, miny, maxx, miny, minx, maxy, maxx, maxy};
-  drawSolid(c, q, GL_TRIANGLE_STRIP, pc);
-  glDisable(GL_STENCIL_TEST);
-  if (gDiag.invalidate) {  // the stencil is cleared before every path: its contents are not needed
-    GLenum att = GL_DEPTH_STENCIL_ATTACHMENT;
-    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
-  }
-}
-
-void clearRectGL(Canvas2D* c, float x, float y, float w, float h) {
-  Canvas* cv = c->canvas;
-  flushBatch();
-  bindTarget(cv);
-  markDrawn(cv);
-  const float* m = c->s.m;
-  if (m[1] == 0 && m[2] == 0) {
-    float x0 = m[0] * x + m[4], x1 = m[0] * (x + w) + m[4], y0 = m[3] * y + m[5], y1 = m[3] * (y + h) + m[5];
-    if (x0 > x1) std::swap(x0, x1);
-    if (y0 > y1) std::swap(y0, y1);
-    if (x0 <= 0 && y0 <= 0 && x1 >= cv->w && y1 >= cv->h) {
-      glClearColor(0, 0, 0, 0);
-      glClearStencil(0);
-      glStencilMask(0xff);
-      glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-      return;
-    }
-  }
-  glDisable(GL_BLEND);
-  std::vector<float> v;
-  Pt p[4] = {xf(c->s, x, y), xf(c->s, x + w, y), xf(c->s, x, y + h), xf(c->s, x + w, y + h)};
-  for (auto& q : p) {
-    v.push_back(q.x);
-    v.push_back(q.y);
-  }
-  float zero[4] = {0, 0, 0, 0};
-  drawSolid(c, v, GL_TRIANGLE_STRIP, zero);
+  Op o;  // transparent black instead of what is there
+  const Comp comp = c->s.comp;
+  c->s.comp = COMP_COPY;
+  addQuad(c, o, p);
+  c->s.comp = comp;
 }
 
 void atlasUpload(int x, int y, int w, int h, int strideBytes, const void* coverage) {
@@ -356,26 +493,60 @@ void atlasUpload(int x, int y, int w, int h, int strideBytes, const void* covera
   glActiveTexture(GL_TEXTURE0);
 }
 
-void drawForget(Canvas2D* c) {
-  if (gBatchTarget == c->canvas) flushBatch();
-  if (gBound == c->canvas) {
-    gBound = nullptr;
-    gGLOwner = GL_OWNER_NONE;
-  }
+void atlasRestarts() {
+  for (Canvas2D* c : gAll)
+    if (std::any_of(c->list.ops.begin(), c->list.ops.end(), [](const Op& o) { return o.kind == OP_TEXT; })) settle(c);
+  gAtlasVersion++;
 }
+
+void drawAdd(Canvas2D* c) { gAll.push_back(c); }
+
+void drawForget(Canvas2D* c) { gAll.erase(std::remove(gAll.begin(), gAll.end(), c), gAll.end()); }
 
 void drawReset() {
   gSolidProg = gSolidVao = gSolidVbo = 0;
-  gQuadRing = Ring();
-  gSolidRing = Ring();
   gQuadProg = gQuadVao = gQuadVbo = 0;
   gAtlas = 0;
-  gBatch.clear();
-  gBatchTarget = gBound = nullptr;
+  gBound = 0;
 }
 
 }  // namespace rt::c2d
 
 namespace rt {
-void c2dFlush() { c2d::flushBatch(); }
+
+using namespace c2d;
+
+bool c2dDraw(Canvas* cv, int buf) {
+  auto c = (Canvas2D*)cv->ctx;
+  if (!c) return false;
+  if (buf >= 0) return bringUpToDate(c, c->show[buf], cv->show[buf].serial, buf);
+  return bringUpToDate(c, c->tex, cv->texSerial, -1);
+}
+
+bool c2dRedrawable(Canvas* cv) {
+  auto c = (Canvas2D*)cv->ctx;
+  return c && !c->base;
+}
+
+void c2dCleared(Canvas* cv) {
+  if (cv->ctx) restart((Canvas2D*)cv->ctx);
+}
+
+void c2dTextureGoes(GLuint tex) {
+  for (Canvas2D* c : gAll)
+    if (std::any_of(
+            c->list.ops.begin(), c->list.ops.end(), [&](const Op& o) { return o.kind == OP_IMAGE && o.tex == tex; }))
+      settle(c);
+  gTextures++;  // the name may come back for something else
+}
+
+bool c2dDiffers(Canvas* cv, int buf) {
+  auto c = (Canvas2D*)cv->ctx;
+  const Contents& have = c->show[buf];
+  if (have.serial != cv->show[buf].serial || have.base || c->base) return true;
+  return !(have.gen == c->gen && have.list.ops.size() == c->list.ops.size()) && !(have.list == c->list);
+}
+
+void c2dOverwritten(Canvas* cv, int buf) { ((Canvas2D*)cv->ctx)->show[buf].serial = 0; }
+
 }  // namespace rt

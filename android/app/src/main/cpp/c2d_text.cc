@@ -4,65 +4,98 @@
 #include <android/bitmap.h>
 
 #include <algorithm>
+#include <cstring>
 #include <unordered_map>
 
 #include "c2d.h"
 
 namespace rt::c2d {
 
-static std::unordered_map<std::string, TextEntry> gText;
+// ---- the page's strings
+
+struct Known {
+  v8::Global<v8::String> s;
+  uint32_t id;
+};
+
+static std::unordered_multimap<int, Known> gStrings;  // by V8's hash of the characters
+static uint32_t gNextId = 1;
+
+uint32_t textId(v8::Isolate* iso, v8::Local<v8::String> s) {
+  const int h = s->GetIdentityHash();
+  auto r = gStrings.equal_range(h);
+  for (auto it = r.first; it != r.second; ++it)
+    if (it->second.s.Get(iso)->StringEquals(s)) return it->second.id;
+  if (gStrings.size() > 8192) gStrings.clear();  // the numbers go on: nothing is mistaken for something else
+  const uint32_t id = gNextId++;
+  gStrings.emplace(h, Known{v8::Global<v8::String>(iso, s), id});
+  return id;
+}
+
+// ---- what is known about them
+
+struct Key {
+  uint32_t text;
+  float px, letter, fx;
+  bool bold;
+
+  bool operator==(const Key& o) const {
+    return text == o.text && px == o.px && letter == o.letter && fx == o.fx && bold == o.bold;
+  }
+};
+
+struct KeyHash {
+  size_t operator()(const Key& k) const {
+    uint32_t f[3];
+    memcpy(f, &k.px, sizeof f);
+    uint64_t h = k.text;
+    for (uint32_t v : f) h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+    return (size_t)(h ^ (h >> 29)) + k.bold;
+  }
+};
+
+static std::unordered_map<Key, TextEntry, KeyHash> gText;
+static std::unordered_map<Key, Measured, KeyHash> gMeasure;
 static int gShelfX = 0, gShelfY = 0, gShelfH = 0;
-static std::unordered_map<std::string, float> gMeasure;
 static jmethodID gMeasureId = nullptr, gRasterId = nullptr;
 
 void textReset() {
+  gStrings.clear();
   gText.clear();
   gMeasure.clear();
   gShelfX = gShelfY = gShelfH = 0;
   gMeasureId = gRasterId = nullptr;
 }
 
-static void appendF(std::string& k, float f) { k.append((const char*)&f, sizeof f); }
-
-float measure(const std::string& text, float px, bool bold, float letter) {
-  std::string k = text;
-  k.push_back('\0');
-  appendF(k, px);
-  appendF(k, letter);
-  k.push_back(bold ? 'b' : 'n');
+Measured* measure(v8::Isolate* iso, v8::Local<v8::String> s, uint32_t id, const State& st) {
+  const Key k = {id, st.font->px, st.spacing->px, 0, st.font->bold};
   auto it = gMeasure.find(k);
-  if (it != gMeasure.end()) return it->second;
+  if (it != gMeasure.end()) return &it->second;
   JNIEnv* e = env();
   if (!gMeasureId)
     gMeasureId = e->GetMethodID(e->GetObjectClass(hostObject()), "measureText", "(Ljava/lang/String;FZF)F");
-  jstring s = jstr(e, text);
-  float w = e->CallFloatMethod(hostObject(), gMeasureId, s, px, (jboolean)bold, letter);
-  e->DeleteLocalRef(s);
-  if (javaThrew(e, "measureText")) return 0;  // not cached: it may work next time
+  jstring js = jstr(e, str(iso, s));
+  float w = e->CallFloatMethod(hostObject(), gMeasureId, js, k.px, (jboolean)k.bold, k.letter);
+  e->DeleteLocalRef(js);
+  if (javaThrew(e, "measureText")) return nullptr;  // it may work next time
   if (gMeasure.size() > 8192) gMeasure.clear();
-  gMeasure.emplace(std::move(k), w);
-  return w;
+  Measured& m = gMeasure[k];
+  m.width = w;
+  return &m;
 }
 
-// The text's bitmap in the atlas, rasterized at size px with a quarter-pixel pen offset (fx, fy).
-TextEntry textEntry(const std::string& text, float px, bool bold, float letter, float fx, float fy) {
-  std::string k = text;
-  k.push_back('\0');
-  appendF(k, px);
-  appendF(k, letter);
-  appendF(k, fx);
-  appendF(k, fy);
-  k.push_back(bold ? 'b' : 'n');
+TextEntry textEntry(v8::Isolate* iso, v8::Local<v8::String> s, uint32_t id, const State& st, float scale, float fx) {
+  const Key k = {id, st.font->px * scale, st.spacing->px * scale, fx, st.font->bold};
   auto it = gText.find(k);
   if (it != gText.end()) return it->second;
   JNIEnv* e = env();
   if (!gRasterId)
     gRasterId = e->GetMethodID(
         e->GetObjectClass(hostObject()), "rasterText", "(Ljava/lang/String;FZFFF[F)Landroid/graphics/Bitmap;");
-  jstring s = jstr(e, text);
+  jstring js = jstr(e, str(iso, s));
   jfloatArray meta = e->NewFloatArray(2);
-  jobject bmp = e->CallObjectMethod(hostObject(), gRasterId, s, px, (jboolean)bold, letter, fx, fy, meta);
-  e->DeleteLocalRef(s);
+  jobject bmp = e->CallObjectMethod(hostObject(), gRasterId, js, k.px, (jboolean)k.bold, k.letter, fx, 0.f, meta);
+  e->DeleteLocalRef(js);
   TextEntry t;
   if (javaThrew(e, "rasterText")) {
     e->DeleteLocalRef(meta);
@@ -79,14 +112,14 @@ TextEntry textEntry(const std::string& text, float px, bool bold, float letter, 
         AndroidBitmap_lockPixels(e, bmp, &p) == 0) {
       t.w = info.width;
       t.h = info.height;
-      // shelf packing with a 1-texel gap; when full, start over (pending text is drawn first)
+      // shelf packing with a 1-texel gap; when full, start over
       if (gShelfX + t.w + 1 > kAtlas) {
         gShelfX = 0;
         gShelfY += gShelfH + 1;
         gShelfH = 0;
       }
       if (gShelfY + t.h + 1 > kAtlas) {
-        c2dFlush();
+        atlasRestarts();
         gText.clear();
         gShelfX = gShelfY = gShelfH = 0;
       }
@@ -101,7 +134,7 @@ TextEntry textEntry(const std::string& text, float px, bool bold, float letter, 
     e->DeleteLocalRef(bmp);
   }
   e->DeleteLocalRef(meta);
-  gText.emplace(std::move(k), t);
+  gText.emplace(k, t);
   return t;
 }
 

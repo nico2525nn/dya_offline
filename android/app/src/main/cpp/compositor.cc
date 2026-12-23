@@ -275,7 +275,7 @@ void compDrawInline(const CompFrame& f) {
   double t0 = nowMs();
   if (!gProg) setupGL();
   double tq = nowMs();
-  diagQueryBegin(1);
+  diagQueryBegin(2);
   draw(f);
   glBindVertexArray(0);
   diagQueryEnd();
