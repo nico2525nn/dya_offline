@@ -37,13 +37,14 @@ static std::atomic<intptr_t> gGeneration{0};
 // frames), and the frames' interval.
 static std::atomic<double> gNextLook{0}, gInterval{0};
 static double gLastVsync = 0, gWait = 0;  // of the last frame the page ran
-static constexpr double kSlowest = 40;    // ms: frames further apart are not a steady animation
+// ms: frames further apart than kSlowest are not a steady animation, and none are closer than kFastest
+static constexpr double kFastest = 2, kSlowest = 40;
 
 // A frame runs the page: the touches so far are for it. (Not on a vsync that is left out, see gDiag.pacing.)
 void loopLook(double vsync) {
   double interval = vsync - gLastVsync;
   gLastVsync = vsync;
-  bool steady = interval > 0 && interval < kSlowest;
+  bool steady = interval > kFastest && interval < kSlowest;
   gInterval = steady ? interval : 0;
   gNextLook = steady ? vsync + gWait + interval : 0;
   if (gTouches.exchange(false)) callHost("deliverTouches", "()V");

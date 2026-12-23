@@ -201,6 +201,7 @@ public final class Host {
                 ok = true;
             } catch (IOException | RuntimeException | OutOfMemoryError e) {   // a sound less, not the end of the app
                 Log.w(TAG, "audio not decoded", e);
+                NativeRuntime.nAudioFailed(id, gen);
             }
             final String result = id + "," + (ok ? "1" : "0");
             rt.post(() -> NativeRuntime.nEvent("audio", result));

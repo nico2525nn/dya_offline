@@ -3,6 +3,8 @@
 // 70 to 100 ms, and the runtime's own a start by 20 to 50. Android's own cache of compiled shaders goes with every
 // update of the app, and asking it still takes some ms. So a page's shader is not compiled before a program is linked
 // with it, and not at all when the driver takes the binary that was kept of that program.
+#include <fcntl.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -49,12 +51,31 @@ constexpr char kMagic[] = "DYAPROG1";
 constexpr size_t kMost = 4 << 20;  // bytes in the file
 
 static std::string gFile;
+
+// There while programs from the file are new to this process: if the driver takes one and crashes with it, the next
+// start finds this and does without the file.
+static std::string trying() { return gFile + "-trying"; }
+
+static bool gTrying = false;
 static std::thread::id gThread;  // the JS thread: on another one the names are another context's
 static bool gRead = false, gNew = false;
 static uint64_t gDriver = 0;  // 0: it gives no binaries
 static std::map<GLuint, std::shared_ptr<Shader>> gShaders;
 static std::map<GLuint, Program> gProgs;
 static std::map<uint64_t, Binary> gKept;
+
+// The driver may change with Android itself, under the same version of its own.
+static uint64_t systemBuild(uint64_t seed) {
+  const prop_info* p = __system_property_find("ro.build.fingerprint");
+  if (!p) return seed;
+  __system_property_read_callback(  // (longer than PROP_VALUE_MAX on some devices)
+      p,
+      [](void* h, const char*, const char* value, uint32_t) {
+        *(uint64_t*)h = hashBytes(value, strlen(value), *(uint64_t*)h);
+      },
+      &seed);
+  return seed;
+}
 
 static void readKept() {
   if (gRead) return;
@@ -67,6 +88,7 @@ static void readKept() {
     const char* t = (const char*)glGetString(s);
     if (t) gDriver = hashBytes(t, strlen(t), gDriver);
   }
+  gDriver = systemBuild(gDriver);
   Mapped m(gFile);
   Head h;
   if (m.size() < sizeof h) return;
@@ -156,6 +178,11 @@ static bool take(GLuint n, uint64_t key) {
   auto k = gKept.find(key);
   if (k == gKept.end()) return false;
   GLint ok = 0;
+  if (!gTrying) {
+    int fd = open(trying().c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+    gTrying = fd >= 0;
+    if (gTrying) close(fd);
+  }
   glProgramBinary(n, k->second.format, k->second.data.data(), (GLsizei)k->second.data.size());
   glGetProgramiv(n, GL_LINK_STATUS, &ok);
   if (ok) return k->second.used = true;
@@ -223,10 +250,20 @@ bool programTake(GLuint n, uint64_t key) {
 void programsBegin(const std::string& dir, bool use) {
   gThread = std::this_thread::get_id();
   gFile = dir.empty() ? "" : dir + "/programs";
-  if (!use) unlink(gFile.c_str());
+  gTrying = false;
+  if (gFile.empty()) return;
+  bool crashed = unlink(trying().c_str()) == 0;
+  if (crashed) LOGW("the kept programs were in use when the app ended: they are made again");
+  if (crashed || !use) unlink(gFile.c_str());
+}
+
+void programsWell() {
+  if (gTrying) unlink(trying().c_str());
+  gTrying = false;
 }
 
 void programsReset() {
+  programsWell();
   gShaders.clear();
   gProgs.clear();
   gKept.clear();

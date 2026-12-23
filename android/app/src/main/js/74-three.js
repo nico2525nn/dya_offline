@@ -385,6 +385,10 @@ function fastRenderer(THREE, renderer) {
     return true;
   }
 
+  function notUploaded() {                   // so three.js does it
+    bonesOf.forEach(function (b) { if (uploads.indexOf(b.source) >= 0) props.get(b.g.tex).__version = -1; });
+  }
+
   // ---- a frame
   var cap = 0, ids = null, floats = null, slots = [], clearId = -1;
   function room(n) {
@@ -416,7 +420,7 @@ function fastRenderer(THREE, renderer) {
     var i, a = opaque.length, n = a + transparent.length;
     for (i = 0; i < n; i++) if (!keptIsGood(i < a ? opaque[i] : transparent[i - a])) return 'draw';
     scene.onBeforeRender(renderer, scene, camera, null);   // counts frames for Skeleton.update
-    if (!updateBones()) return 'bones';
+    if (!updateBones()) { notUploaded(); return 'bones'; }
     room(n + 1);
     ids[0] = clearId; slots[0] = null;
     for (i = 0; i < n; i++) {
@@ -426,7 +430,7 @@ function fastRenderer(THREE, renderer) {
     }
     var ok = uploads.length === 0 ? H.glReplay(gl, n + 1) : H.glReplay.apply(H, [gl, n + 1].concat(uploads));
     if (ok) return null;
-    for (i = 0; i < uploads.length; i++) bonesOf.forEach(function (b) { if (b.source === uploads[i]) props.get(b.g.tex).__version = -1; });
+    notUploaded();
     return 'gone';
   }
   var broken = false, checked = 0, misses = 0;

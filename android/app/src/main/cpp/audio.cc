@@ -248,6 +248,11 @@ AUDIOFN(Add)(JNIEnv* e, jclass, jint id, jint gen, jobject buffer, jint offset, 
   memcpy(&d[n], p + offset, size / 2 * 2);
 }
 
+AUDIOFN(Failed)(JNIEnv*, jclass, jint id, jint gen) {
+  std::lock_guard<std::mutex> lk(rt::gMu);
+  if (gen == rt::gAudioGen) rt::gDecoding.erase(id);
+}
+
 AUDIOFN(Pcm)(JNIEnv*, jclass, jint id, jint gen, jint first, jint count, jint rate, jint channels) {
   std::vector<int16_t> all;
   {

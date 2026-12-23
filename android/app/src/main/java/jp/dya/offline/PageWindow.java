@@ -8,6 +8,7 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.window.OnBackInvokedDispatcher;
 
@@ -45,6 +46,7 @@ final class PageWindow {
             @Override public void onWindowFocusChanged(boolean hasFocus) { if (hasFocus) immersive(getWindow()); }
         };
         dialog.setCancelable(false);
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);   // the Activity's does not count under this one
         dialog.setContentView(root);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, onBack::run);

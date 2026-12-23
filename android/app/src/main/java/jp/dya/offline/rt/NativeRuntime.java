@@ -440,6 +440,7 @@ public final class NativeRuntime {
     /** Decoded audio: about how much comes, the parts (16-bit samples in a direct buffer), and what of it counts. */
     static native void nAudioExpect(int id, int gen, int samples);
     static native void nAudioAdd(int id, int gen, java.nio.ByteBuffer samples, int offset, int size);
+    static native void nAudioFailed(int id, int gen);
     static native void nAudioPcm(int id, int gen, int first, int count, int rate, int channels);
     static native void nPause(boolean paused);
     static native int nCompositorTid();

@@ -63,6 +63,7 @@ void picturesReset();                                    // the page ends
 // programs.cc: compiled shader programs, in a directory that stays when the app is updated
 void programsBegin(const std::string& dir, bool use);  // use: what is kept there
 void programsKeep();                                   // JS thread: writes what is new; takes some ms
+void programsWell();                                   // JS thread: those taken so far have drawn frames
 void programsReset();
 // Loads what is kept of a program of the runtime itself; false: it is to be compiled, and kept.
 bool programTake(GLuint program, uint64_t key);
