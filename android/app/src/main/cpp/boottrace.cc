@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A timeline of the start in logcat, off unless asked for (BootTrace.java writes the Java side of it):
 //   adb shell setprop log.tag.DYATIME VERBOSE
+#include <sched.h>
 #include <sys/system_properties.h>
 #include <time.h>
 #include <unistd.h>
@@ -26,8 +27,8 @@ void bootMark(const char* what, const char* arg) {
   timespec t, c;
   clock_gettime(CLOCK_MONOTONIC, &t);
   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c);
-  __android_log_print(ANDROID_LOG_VERBOSE, "DYATIME", "%.2f cpu=%.2f %s%s%s", t.tv_sec * 1e3 + t.tv_nsec / 1e6,
-      c.tv_sec * 1e3 + c.tv_nsec / 1e6, what, *arg ? " " : "", arg);
+  __android_log_print(ANDROID_LOG_VERBOSE, "DYATIME", "%.2f cpu=%.2f on=%d %s%s%s", t.tv_sec * 1e3 + t.tv_nsec / 1e6,
+      c.tv_sec * 1e3 + c.tv_nsec / 1e6, sched_getcpu(), what, *arg ? " " : "", arg);
 }
 
 }  // namespace rt

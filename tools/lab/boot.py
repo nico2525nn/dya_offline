@@ -20,10 +20,10 @@ def once():
         if tag != 'DYATIME':
             if 'START u0' in msg and P in msg: t0 = float(at) * 1000
             continue
-        m = re.match(r'(\d+\.\d+)(?: cpu=(\d+\.\d+))? (.*)', msg)
+        m = re.match(r'(\d+\.\d+)(?: cpu=(\d+\.\d+))?(?: on=(\d+))? (.*)', msg)
         if not m or t0 is None: continue
-        ms, cpu, what = m.groups(); seen[what] += 1
-        r[what if seen[what] == 1 else f'{what} #{seen[what]}'] = (float(ms) - t0, float(cpu) if cpu else None, tid)
+        ms, cpu, on, what = m.groups(); seen[what] += 1
+        r[what if seen[what] == 1 else f'{what} #{seen[what]}'] = (float(ms) - t0, float(cpu) if cpu else None, tid, on)
     return r
 if __name__ == '__main__':
     label, apk, n = sys.argv[1], (sys.argv[2:] or ['-'])[0], int((sys.argv[3:] or [5])[0])
@@ -41,4 +41,4 @@ if __name__ == '__main__':
         if os.environ.get('OUTLINE') and not MAIN.match(k): continue
         tid = tids.setdefault(runs[0][k][2], chr(65 + len(tids))); p = last[tid]
         c = '' if cpu[k] is None else f'{cpu[k] - p[1]:8.1f}'
-        print(f'{med[k]:8.1f} {med[k] - p[0]:8.1f} {c:>8}  {tid} {k}'); last[tid] = (med[k], cpu[k] if cpu[k] is not None else p[1])
+        print(f'{med[k]:8.1f} {med[k] - p[0]:8.1f} {c:>8}  {"".join(r[k][3] or "-" for r in runs if k in r):{n}}  {tid} {k}'); last[tid] = (med[k], cpu[k] if cpu[k] is not None else p[1])
