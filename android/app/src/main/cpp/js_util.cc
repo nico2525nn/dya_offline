@@ -109,7 +109,6 @@ static void reportException(v8::Isolate* iso, v8::TryCatch& tc) {
     LOGE("the error handler threw: %s", str(iso, inner.Exception()).c_str());
 }
 
-// Calls __rt[name](args...) and returns the result (empty on exception).
 // __rt[name], looked up once: name is a literal, and the prelude does not change its functions.
 static v8::Local<v8::Function> rtFn(v8::Local<v8::Context> ctx, v8::Local<v8::Object> rt, const char* name) {
   auto iso = gRt->iso;
@@ -121,6 +120,7 @@ static v8::Local<v8::Function> rtFn(v8::Local<v8::Context> ctx, v8::Local<v8::Ob
   return fn.As<v8::Function>();
 }
 
+// Calls __rt[name](args...) and returns the result (empty on exception).
 v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* argv) {
   auto iso = gRt->iso;
   v8::EscapableHandleScope hs(iso);
