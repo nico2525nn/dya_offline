@@ -107,6 +107,7 @@ XMLHttpRequest.prototype.send = function (body) {
     return;
   }
   var id = this._id = xhrSeq++;
+  H.mark('xhr asked ' + id + ' ' + this._url.slice(-20));
   xhrs[id] = this;
   var data = null, type = null, headers = this._headers.slice();
   if (body !== undefined && body !== null && this._method !== 'GET' && this._method !== 'HEAD') {
@@ -176,7 +177,9 @@ function onHttp(id, status, headers, body) {
   if (!x) return;
   delete xhrs[id];
   x._id = 0;
+  H.mark('xhr in ' + id);
   if (status <= 0) x._end('error'); else x._done(status, headers, body);
+  H.mark('xhr done ' + id);
 }
 G.XMLHttpRequest = XMLHttpRequest;
 // The game aborts its database requests with an AbortController timeout; without these the

@@ -113,6 +113,11 @@ static void H_log(const v8::FunctionCallbackInfo<v8::Value>& a) {
       "DYAJS", "%s", m.c_str());
 }
 
+// mark(what): a point in the timeline of the start
+static void H_mark(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  if (bootTraceOn()) bootMark("js", str(a.GetIsolate(), a[0]).c_str());
+}
+
 static void H_now(const v8::FunctionCallbackInfo<v8::Value>& a) { a.GetReturnValue().Set(monoMs() - gRt->t0); }
 
 static void H_wallNow(const v8::FunctionCallbackInfo<v8::Value>& a) {
@@ -449,6 +454,7 @@ static void H_utf8Encode(const v8::FunctionCallbackInfo<v8::Value>& a) {
 
 void installHostFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "log", H_log);
+  setFn(iso, host, "mark", H_mark);
   setFn(iso, host, "now", H_now);
   setFn(iso, host, "wallNow", H_wallNow);
   setFn(iso, host, "readText", H_readText);

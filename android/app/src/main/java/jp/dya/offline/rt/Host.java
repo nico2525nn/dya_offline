@@ -138,7 +138,9 @@ public final class Host {
     /** Decodes with the platform's Skia decoders, unpremultiplied RGBA in sRGB (like the browser). */
     void decodeImage(int id, byte[] data) {
         run(decode, () -> {
+            BootTrace.mark("decode image " + id);
             Bitmap b = data != null ? decodeRgba(data) : null;
+            BootTrace.mark("decoded image " + id);
             rt.post(() -> {
                 NativeRuntime.nImageDone(id, b);   // null: the image is broken
                 if (b != null) b.recycle();
@@ -181,7 +183,9 @@ public final class Host {
         run(decode, () -> {
             boolean ok = false;
             try {
+                BootTrace.mark("decode audio");
                 AudioDecoder.Pcm pcm = AudioDecoder.decode(data);
+                BootTrace.mark("decoded audio");
                 NativeRuntime.nAudioPcm(id, gen, pcm.samples, pcm.rate, pcm.channels);
                 ok = true;
             } catch (IOException | RuntimeException | OutOfMemoryError e) {   // a sound less, not the end of the app

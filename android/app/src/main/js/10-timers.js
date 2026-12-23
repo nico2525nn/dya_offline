@@ -57,7 +57,10 @@ G.cancelAnimationFrame = G.webkitCancelAnimationFrame = function (id) {
   for (var i = 0; i < rafList.length; i++) if (rafList[i].id === id) { rafList[i].fn = null; }
 };
 var lastFrameTs = 0;
+var frameNo = 0, loadedMark = false;
 function runFrame(ts) {
+  if (++frameNo <= 3) H.mark("frame " + frameNo);
+  if (!loadedMark && G.gldt_mx > 0 && G.gldt >= G.gldt_mx) { loadedMark = true; H.mark("frame loaded " + frameNo); G.setTimeout(function () { H.mark("frame loaded, after"); }, 0); }
   rafPending = false;
   lastFrameTs = ts;
   var list = rafList;

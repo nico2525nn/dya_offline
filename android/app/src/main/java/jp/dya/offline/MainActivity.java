@@ -29,6 +29,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import jp.dya.offline.rt.Boot;
+import jp.dya.offline.rt.BootTrace;
 import jp.dya.offline.rt.NativeRuntime;
 
 /**
@@ -74,6 +75,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        BootTrace.mark("onCreate");
         super.onCreate(savedInstanceState);
         debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -83,7 +85,9 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
         // No background on the root: the window background (black) is the only layer under the
         // WebView, and hideSetup() drops that too (see there).
         root = new FrameLayout(this);
+        BootTrace.mark("window set up");
         web = new GameWebView(this, debuggable, this);
+        BootTrace.mark("WebView made");
         setup = new SetupPanel(this, () -> startSync(false), this::keepData, () -> startSync(true));
         root.addView(web.view, matchParent());
         root.addView(setup.view, matchParent());
@@ -99,6 +103,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
         // Shows the panel only while something is actually being fetched or patched.
         startSync(false);
         watchNetwork();
+        BootTrace.mark("onCreate done");
         if (debuggable) {
             debugServer = DebugServer.start(code -> {
                 NativeRuntime rt = runtime;
@@ -191,9 +196,12 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
                 ui.post(() -> {
                     if (!alive) return;
                     busy = false;
+                    BootTrace.mark("files ready");
                     hideSetup();
                     startGame();
+                    BootTrace.mark("startGame done");
                     checkForUpdate();
+                    BootTrace.mark("update check begun");
                 });
             } catch (Exception e) {
                 Log.w(TAG, "site sync failed", e);
@@ -299,6 +307,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
             public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                 if (r - l <= 0 || b - t <= 0) return;
                 v.removeOnLayoutChangeListener(this);
+                BootTrace.mark("laid out");
                 if (runtime == rt) rt.start(new Boot(MainActivity.this, r - l, b - t, isOnline(), debuggable, url, runtimeDiag), debuggable);
             }
         });

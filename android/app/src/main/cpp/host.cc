@@ -61,6 +61,7 @@ extern "C" {
 
 JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
   gVm = vm;
+  bootMark("JNI_OnLoad");
   return JNI_VERSION_1_6;
 }
 
@@ -161,11 +162,14 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobj
     return JNI_FALSE;
   }
   AAssetManager* am = AAssetManager_fromJava(e, assets);
+  bootMark("nCreate");
   if (!startV8(am, v8Workers)) return JNI_FALSE;
+  bootMark("V8 ready");
   if (!gfxInitContext()) {
     gfxDestroy();
     return JNI_FALSE;
   }
+  bootMark("GL ready");
   gRt = new Runtime();
   gRt->vm = gVm;
   gRt->host = e->NewGlobalRef(host);
@@ -181,6 +185,7 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobj
   auto ctx = v8::Context::New(gRt->iso);
   gRt->ctx.Reset(gRt->iso, ctx);
   ctx->Enter();
+  bootMark("isolate, context");
   auto iso = gRt->iso;
   std::string bootJson = fromJ(e, boot);
   auto api = v8::Object::New(iso);
@@ -192,6 +197,7 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobj
   ctx->Global()->Set(ctx, v8str(iso, "__host"), api).Check();
   // boot parameters (JSON) for the prelude
   ctx->Global()->Set(ctx, v8str(iso, "__boot"), v8str(iso, bootJson)).Check();
+  bootMark("bindings");
   std::string prelude = readAsset(am, "runtime/prelude.js");
   v8::Local<v8::Value> rtv;
   if (prelude.empty() || !runScript(prelude, "dya-runtime/prelude.js") ||
@@ -201,6 +207,7 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobj
     return JNI_FALSE;
   }
   gRt->rtObj.Reset(iso, rtv.As<v8::Object>());
+  bootMark("prelude done");
   thrSet(0, gettid());
   // SurfaceControl presentation (default): hardware-buffer canvases where the device can show them
   gfxSetScBuffers(gDiag.sc == 1 && scSupported() && gfxRgbxOpaque());
@@ -228,6 +235,7 @@ JNIEXPORT void JNICALL RTFN(nStart)(JNIEnv* e, jclass) {
 JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
   if (!gRt) return;
   v8::HandleScope hs(gRt->iso);
+  bootMark("surface");
   presentSetWindow(surface ? ANativeWindow_fromSurface(e, surface) : nullptr);
 }
 

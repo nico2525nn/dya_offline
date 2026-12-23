@@ -139,11 +139,13 @@ bool runScript(const std::string& src, const std::string& name) {
     reportException(iso, tc);
     return false;
   }
+  bootMark("compiled", name.c_str());
   v8::Local<v8::Value> r;
   if (!script->Run(ctx).ToLocal(&r)) {
     reportException(iso, tc);
     return false;
   }
+  bootMark("ran", name.c_str());
   return true;
 }
 

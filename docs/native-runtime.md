@@ -220,6 +220,9 @@ be checked for identical output. `perf.py` measures the same session: JS thread 
 CPU per thread, V8 profile self time by script and function, heap and GC, and WebGL/Canvas2D calls
 per frame. Nothing of it goes into the APK; outputs go to `build/lab`.
 
+`boot.py` prints where the time of a start goes, also of a release build: the runtime writes its timeline
+to logcat when `log.tag.DYATIME` asks for it (`BootTrace.java`, `boottrace.cc`).
+
 `latency.py` measures how far the bat lags behind the finger: a virtual touch panel (the device's
 `hid` command, so touches take the real way through the kernel) moves up and down, the runtime logs
 each touch with its hardware time and each frame with the time the display showed it, and the lag is

@@ -2,12 +2,14 @@
 // ------------------------------------------------------------------ lifecycle and entry points
 function fire(target, type) { target.dispatchEvent(new Event(type)); }
 function start() {
+  H.mark('start');
   var html = H.readText('m.html');
   if (html === null) { H.log(2, 'm.html missing'); return; }
   parseHTML(html, document, true);
   if (!document._body) { document._body = document.createElement('body'); (document._html || document).appendChild(document._body); }
   document.readyState = 'interactive';
   fire(document, 'readystatechange');
+  H.mark('scripts done');
   var dcl = new Event('DOMContentLoaded', { bubbles: true });
   document.dispatchEvent(dcl);
   flush();

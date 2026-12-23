@@ -339,6 +339,10 @@ void fingerShown(double afterVsync);  // a frame was on the display that long af
 void fingerReset();
 void H_fingerAhead(const v8::FunctionCallbackInfo<v8::Value>& a);
 
+// boottrace.cc: the timeline of the start (off unless asked for)
+bool bootTraceOn();
+void bootMark(const char* what, const char* arg = "");
+
 // latestart.cc
 double fenceSignalMs(int fd, int timeoutMs);  // when the sync fence signalled (CLOCK_MONOTONIC), 0: not yet
 void lateReset();                             // other frames, other times
