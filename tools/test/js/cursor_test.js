@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// js/72-cursor.js by itself: the cursor's drawing goes to its own canvas, and the page's is as it was afterwards.
+// cursor_test.js [DYA.JS]: also that the edits still fit the game's script.
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const source = fs.readFileSync(path.join(__dirname, '../../../android/app/src/main/js/72-cursor.js'), 'utf8');
+
+function context(name) {
+  const c = { name, log: [], globalAlpha: 1, lineWidth: 1, strokeStyle: '#000', fillStyle: '#000', canvas: { width: 640, height: 1200, __canvasId: name === 'own' ? 7 : 1 } };
+  for (const f of ['setTransform', 'clearRect', 'arc', 'drawImage']) c[f] = (...a) => c.log.push([f, ...a]);
+  return c;
+}
+function game(more) {
+  const H = { can: true, logs: [], sent: [], log: (l, m) => H.logs.push(m), cursor: (...a) => a.length ? void H.sent.push(a) : H.can };
+  const G = Object.assign({ ctx: context('page'), run_mode: 10, opr_mode: 1, cmr_st: 0, dmd: 1, str_s: 1, ltl: 1, lt: .5, qwx: 0, bat_x: 300, bat_y: 700,
+    bat_stx: 200, bat_sty: 400, str_x1: 250, str_x2: 400, str_y1: 600, str_y2: 800, pitch_opr_flg: 0 }, more);
+  G.ctx.canvas._box = { x: 0, y: 0, w: 320 };
+  const own = context('own'), document = { createElement: () => Object.assign(own.canvas, { getContext: () => own }) };
+  const js = new Function('G', 'H', 'document', 'scrollY', source + ';return {cursorScript, frameEnd: cursorFrameEnd, touch(t, at) { fingerTouch = t; fingerDown = at; }}')(G, H, document, 0);
+  return { G, H, own, page: G.ctx, ...js };
+}
+const tests = {
+  'the drawing goes to a canvas of its own'() {
+    const t = game();
+    t.touch({ pageX: 100, pageY: 200, identifier: 3 }, 55);
+    t.G.__cursor(0); t.G.__cursor(1);
+    assert.strictEqual(t.G.ctx, t.own);
+    t.G.ctx.globalAlpha = .35; t.G.ctx.arc(300, 700, 10);
+    t.G.__cursor(2); t.frameEnd();
+    assert.strictEqual(t.G.ctx, t.page);
+    assert.strictEqual(t.page.globalAlpha, .35);   // as if it had been drawn there
+    assert.strictEqual(t.page.log.length, 0);
+    const [canvas, x, y, size, k, fx, fy, x0, y0, x1, y1, down, id] = t.H.sent[0];
+    assert.deepStrictEqual([canvas, x, y, k, fx, fy, down, id], [7, 150, 350, .5, 100, 200, 55, 3]);
+    assert.deepStrictEqual([x0, y0, x1, y1], [125, 300, 200, 400]);   // the zone, CSS px
+    assert.ok(size * 2 >= 120);
+  },
+  'it goes with the finger only while the game does'() {
+    for (const [more, touch] of [[{ dmd: 3 }, { pageX: 100, pageY: 200, identifier: 0 }], [{}, { pageX: 101, pageY: 200, identifier: 0 }], [{}, null]]) {
+      const t = game(more);
+      t.touch(touch, 1); t.G.__cursor(0); t.G.__cursor(1); t.G.__cursor(2);
+      assert.strictEqual(t.H.sent[0][4], 0);
+    }
+  },
+  'an error in the middle'() {
+    const t = game();
+    t.G.__cursor(0); t.G.__cursor(1); t.frameEnd();
+    assert.strictEqual(t.G.ctx, t.page);
+  },
+  'gone when the game does not draw it'() {
+    const t = game();
+    t.G.__cursor(0); t.G.__cursor(1); t.G.__cursor(2); t.frameEnd();
+    t.G.__cursor(0); t.frameEnd(); t.G.__cursor(0); t.frameEnd();
+    assert.deepStrictEqual(t.H.sent.map((a) => a[0]), [7, -1]);
+    t.G.__cursor(1); t.G.__cursor(2); t.G.run_mode = 3; t.frameEnd();   // the pause menu: no more such frames
+    assert.deepStrictEqual(t.H.sent.map((a) => a[0]), [7, -1, 7, -1]);
+  },
+  'a display that cannot: as the game has it'() {
+    const t = game(); t.H.can = false;
+    t.G.__cursor(0); t.G.__cursor(1);
+    assert.strictEqual(t.G.ctx, t.page);
+    t.G.__cursor(2); t.frameEnd();
+    assert.strictEqual(t.H.sent.length, 0);
+  },
+  'another version of the game keeps its script'() {
+    const t = game();
+    assert.strictEqual(t.cursorScript('var a=1'), 'var a=1');
+    assert.strictEqual(t.H.logs.length, 1);
+  }
+};
+for (const [name, f] of Object.entries(tests)) { f(); console.log('ok   ' + name); }
+if (process.argv[2]) {
+  const t = game(), code = fs.readFileSync(process.argv[2], 'utf8'), out = t.cursorScript(code);
+  assert.deepStrictEqual(t.H.logs, []);
+  assert.strictEqual(out.split('__cursor(').length - 1, 5);
+  new Function(out);   // it can still be parsed
+  console.log('ok   the edits fit ' + process.argv[2]);
+}

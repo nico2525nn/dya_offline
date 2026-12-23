@@ -7,6 +7,7 @@
 #include <android/log.h>
 #include "glq.h"
 #include <android/native_window.h>
+#include <android/rect.h>
 #include <jni.h>
 #include <v8.h>
 #include <v8-version.h>
@@ -46,6 +47,7 @@ inline uint8_t* viewData(v8::Local<v8::ArrayBufferView> v) {
 #endif
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -129,6 +131,7 @@ struct Canvas {
   GLuint depthStencil = 0;
   bool changed = false;   // drawn since the last composite
   bool opaque = false;    // WebGL with alpha:false
+  bool cpuReads = false;  // its presentation buffers are read by the CPU too
   bool inLayers = false;  // shown by the compositor (drawing into it needs a new composite)
   // Presentation. WebGL: drawing buffers (tex/fbo above are show[back]); the
   // presented one is handed to the compositor and a free one becomes the new, cleared, back
@@ -262,7 +265,12 @@ bool scActive();  // a SurfaceControl tree exists for the window
 bool scSetWindow(ANativeWindow* win, int stretched = 1);
 bool scCanScale();
 // Shows the layers (refs are taken over); returns refs that can be released now (already shown).
-std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers);
+// then: gets a fence of the frame's GL work of its own (-1: it is done), on the thread that hands the frame over.
+std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, std::function<void(int fence)> then = nullptr);
+// A layer above all others whose buffer stays, and is written while it is shown (cursor.cc). At: window px.
+void scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform);
+void scFrontHide();
+void scFrontAgain(void* ahb);  // it once more: panels with a memory of their own are only sent what is presented
 void scSetVsync(int64_t id, double time);  // the frame's vsync: id (0: none) and time (ms)
 
 void scEarlyFlush();    // the GPU starts on what was drawn so far, which may be all of the frame
@@ -355,6 +363,8 @@ struct Diag {
   int scTurn = -1;  // 2D layers turned to the panel's own orientation: -1 as the display says, 0 no, 3, 4, 7 this one
   bool scFail = false;     // pretend SurfaceControl cannot be made (tests the fallback)
   bool scTimeline = true;  // transactions carry the frame's vsync id (API 33+)
+  int cursorFront = 1;     // the cursor goes to the screen by itself (cursor.cc), 0: with the frame, as the game has it
+  int cursorKick = -1;     // moves of the cursor also ask for a refresh of the panel: 0 no, 1 yes, -1 where it helps
   int scUsage = 0;         // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
   // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
   // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's), 2: only the slowest (measurement);
@@ -400,6 +410,19 @@ void flogPresentFence(int id, int fd);                      // takes the fd over
 void flogReset();                                           // another window
 void flogSwap(EGLDisplay dpy, EGLSurface surface, int id);  // before eglSwapBuffers
 extern DiagStats gDiagStats;
+
+// cursor.cc: the bat cursor, which follows the finger between the frames
+struct Layer;
+bool cursorLayer(Layer* l);  // what the page draws it on, CSS px; false: none now
+std::function<void(int fence)> cursorPicture(
+    const CompRef& ref, void* ahb, int side, int transform, int windowW, int windowH);
+bool cursorFollows();  // it is on the screen and moves with a finger
+void cursorReset();
+void cursorSurfaceGone();
+void cursorCannot(const char* why);
+void cursorRefreshed(int presentFence);  // gDiag.frameLog, any thread
+void H_cursor(const v8::FunctionCallbackInfo<v8::Value>& a);
+void H_cursorLog(const v8::FunctionCallbackInfo<v8::Value>& a);
 
 // boottrace.cc: the timeline of the start (off unless asked for)
 bool bootTraceOn();

@@ -99,7 +99,7 @@ Under `android/app/src/main`:
   the engines together; `NetPolicy` and `StoredFiles` are used by both engines.
 
 `tools/test.sh` runs what can be tested without a device: the patches, the prelude's networking,
-cookies and input in Node, the finger's prediction, what 2D canvases draw again and image rows with the host's C++ compiler, and the network
+cookies and input in Node, the bat cursor's way to its own canvas, what 2D canvases draw again and image rows with the host's C++ compiler, and the network
 policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, and the pixel comparison below, before a release.
 
 ### Threads and frames
@@ -168,9 +168,25 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
 - With SurfaceControl on displays up to about 75 Hz a frame starts as late as it can afford
   (`latestart.cc`): a frame that just misses SurfaceFlinger's pick-up would lie around for most of a
   vsync period, and that time is spent before the frame instead, which then has newer touches.
-- The bat cursor is drawn where the finger was when the frame began, never where it might be going. 1.0.3 carried the
-  finger's way on to the time of display. It measured well with a machine's smooth movement (`latency.py`), but a hand
-  trembles, and the shake came out 3 to 10 times as large. `trace.py` shows such things.
+- **The bat cursor does not wait for frames** (`72-cursor.js`, `cursor.cc`). A frame is 24 ms (Xperia) or 48 ms (tablet)
+  old when the display shows it, 9 and 27 of them inside SurfaceFlinger and the display controller, where nothing can be
+  won. So the page's drawing of the cursor goes to a small canvas, and from there to a layer whose buffer stays
+  on the screen: the display hardware reads it line by line at each refresh, and each touch report moves the cursor in
+  that buffer at once, on the UI thread with the CPU (0.1 to 0.4 ms). Old pixels are replaced by new ones in one
+  write, so a refresh in between shows a part of the cursor one report older, but no gap. The buffer covers the
+  strike zone, or some room around the cursor where the game sets no limits.
+  - The game knows nothing of it. Its own position, by which it judges a swing, is as ever; the cursor's place on the
+    screen is computed from that and the finger's way since, with the game's factor (a half) and limits.
+  - A panel with a memory of its own (OLED phones, "command mode") is only sent what is presented. The page draws 60
+    times a second, so on a 120 Hz panel the cursor asks for the refreshes in between (`refresh`).
+  - While the cursor follows a finger, `loopNap` does not sleep: each report then takes its way through Android's Java
+    again. That is the price, twice the CPU cycles of the app at 250 reports a second in a debuggable build (drawing
+    the cursor itself hardly shows among them), and only while the finger moves at bat.
+  - Without SurfaceControl layers, or where a buffer cannot be read or written (`cursorCannot`), or when the game's script has
+    changed, the cursor is drawn with the frame, as the game has it.
+- It is always drawn where the finger has been, never where it might be going. 1.0.3 carried the finger's way on to the
+  time of display. It measured well with a machine's smooth movement (`latency.py`), but a hand trembles, and the shake
+  came out 3 to 10 times as large. `trace.py` shows such things.
 - ADPF hint session (API 31+) for both threads with the display's frame time as target.
 
 ### Memory
@@ -328,7 +344,7 @@ each touch with its hardware time and each frame with the time the display showe
 the shift that fits both curves best (it repeats within about 0.5 ms). What the panel and the screen's
 pixels add themselves is not in it. Measured on an Xperia 5 III, median ms:
 
-| | 1.0.1 | 1.0.2 | now |
+| | 1.0.1 | 1.0.2 | later, drawn with the frame |
 |---|---|---|---|
 | Xperia, 120 Hz | 39 | 26 | 29 |
 | Xperia, 60 Hz | 43-60 | 34 | |
@@ -340,7 +356,19 @@ One number for a smooth machine movement says nothing about the shape: 1.0.3 and
 where the finger was expected to be, measured -2 ms here, and trembled in every real hand. So look at `trace.py` too: a
 finger with a trembling hand aims, stops and goes on, and its way and the cursor's on the screen are laid over each
 other. The cursor has to lie within half a game px (`off`) and shake no more than the finger (`cursor` against
-`finger itself`).
+`finger itself`). One second of quick aiming, a report every 8 ms, ms:
+
+| | drawn with the frame | drawn directly |
+|---|---|---|
+| Xperia: `delay`, when a picture begins to be shown | 30.6 | 5.3 |
+| Xperia: `held`, mean over the time it is shown | 39 | 11.7 |
+| tablet: `delay` | 54.7 | 6.8 |
+| tablet: `held` | 63 | 15.1 |
+
+Of the 5 to 7 ms, 4 are the mean age of the newest report. For the cursor that is drawn directly the numbers are
+computed: the time of a refresh is measured (present fences), but that the display reads the buffer at that time, half a
+scan later in the middle of the screen, is how such hardware works and has not been seen by a camera.
+`'a={}' 'b={"cursorFront":0}'` compares the two in one build.
 
 The slow cores (`"affinity":2`) stand in for a cheap phone: about 10 ms of CPU a frame. Tried there
 without effect on the lag: GL on its own thread, no frame timeline, swapping instead of

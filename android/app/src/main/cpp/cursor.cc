@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The bat cursor in front of everything (js/72-cursor.js), in a buffer the display reads while it is being written.
+//
+// A frame that is drawn, handed over, picked up and shown is 30 to 50 ms old when it is seen. The cursor does not go
+// that way: its layer is a buffer over the whole area it can be in, which the display hardware reads line by line
+// each time it refreshes the panel. Every report of the touch panel moves the cursor in that very buffer, on the UI
+// thread and with the CPU, so the next lines read have it where the finger is.
+// What it looks like still comes from the page (a frame's drawing, copied when the GPU is done with it). Its place is
+// always one for which the finger has been measured.
+//
+// A pixel goes from the old picture to the new one in one write, never through nothing: a refresh that comes in
+// between shows a part of the cursor one report older, but no gap.
+#include <android/hardware_buffer.h>
+#include <android/native_window.h>
+#include <poll.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "runtime.h"
+
+namespace rt {
+
+static std::mutex gMu;  // all of this: the UI thread, the JS thread and the one that takes the pictures
+
+static struct {
+  int canvas = -1;
+  float x = 0, y = 0, size = 0;          // its middle and side, CSS px
+  float k = 0, fx = 0, fy = 0;           // k: how far it goes with the finger, from (fx, fy) on; 0: not at all
+  float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // limits of the middle
+  int64_t touch = 0;                     // which finger: see touchKey
+} gCursor;
+
+// Something this device cannot do: the page draws the cursor, as before.
+static std::atomic<bool> gCannot{false};
+
+void cursorCannot(const char* why) {
+  if (!gCannot.exchange(true)) LOGE("the cursor is drawn with the frame: %s", why);
+}
+
+static int64_t touchKey(int64_t downTime, int id) { return downTime * 32 + id; }
+
+static int64_t gTouch = 0;
+static float gX = 0, gY = 0;  // the finger, CSS px
+
+struct Box {
+  int l = 0, t = 0, r = 0, b = 0;
+
+  bool empty() const { return l >= r || t >= b; }
+
+  Box in(const Box& o) const { return {std::max(l, o.l), std::max(t, o.t), std::min(r, o.r), std::min(b, o.b)}; }
+};
+
+// What it looks like: the part of the page's drawing that has something in it, as it lies in the panel's memory.
+static struct {
+  std::vector<uint32_t> px;
+  int side = 0;  // of the whole drawing
+  Box at;        // that part of it
+} gPicture;
+
+static struct {
+  AHardwareBuffer* ahb = nullptr;
+  int w = 0, h = 0, stride = 0;
+  ARect win = {0, 0, 0, 0};  // where it is in the window
+  float scale = 1;           // its pixels per window pixel
+  int transform = 0;
+  Box drawn;
+  bool shown = false;  // by the display
+} gFront;
+
+struct Drawn {
+  double t, x, y, took;
+};
+
+static std::vector<Drawn> gLog;  // gDiag.frameLog
+static std::vector<int> gRefreshes;
+
+void cursorRefreshed(int fence) {
+  std::lock_guard<std::mutex> lk(gMu);
+  if (gRefreshes.size() < 4000)
+    gRefreshes.push_back(fence);
+  else if (fence >= 0)
+    close(fence);
+}
+
+// A panel with a memory of its own (phones) is only sent what is presented to it. Where it refreshes more often than
+// the page draws, the cursor asks for the refreshes in between.
+static void refresh(double now) {
+  static double last = 0;
+  const double period = vsyncMs();
+  if (gDiag.cursorKick < 0 && (period <= 0 || loopInterval() < period * 1.5)) return;
+  if (gDiag.cursorKick == 0 || now - last < period * .45) return;  // that one is still to come
+  last = now;
+  scFrontAgain(gFront.ahb);
+}
+
+static int64_t followed() { return gCursor.canvas >= 0 && gCursor.k > 0 ? gCursor.touch : 0; }
+
+bool cursorFollows() {
+  std::lock_guard<std::mutex> lk(gMu);
+  return gTouch && followed() == gTouch;
+}
+
+// The middle of the cursor for the finger as it is known now, window px.
+static void middle(float* x, float* y) {
+  const auto& c = gCursor;
+  *x = c.x;
+  *y = c.y;
+  if (gTouch && followed() == gTouch) {
+    *x = std::max(c.x0, std::min(c.x1, c.x + (gX - c.fx) * c.k));
+    *y = std::max(c.y0, std::min(c.y1, c.y + (gY - c.fy) * c.k));
+  }
+  *x *= gRt->density;
+  *y *= gRt->density;
+}
+
+// Where a square of the window (in pixels of the buffer, from its corner) lies in a buffer the display turns.
+static void turned(int x, int y, int side, int* u, int* v) {
+  const auto& f = gFront;
+  *u = x;
+  *v = y;
+  if (f.transform == ANATIVEWINDOW_TRANSFORM_ROTATE_90)
+    *u = y, *v = f.h - x - side;
+  else if (f.transform == ANATIVEWINDOW_TRANSFORM_ROTATE_270)
+    *u = f.w - y - side, *v = x;
+  else if (f.transform == ANATIVEWINDOW_TRANSFORM_ROTATE_180)
+    *u = f.w - x - side, *v = f.h - y - side;
+}
+
+static void paint() {
+  auto& f = gFront;
+  if (!f.ahb) return;
+  const double t0 = monoMs();
+  const bool on = gCursor.canvas >= 0 && gPicture.side > 0;
+  Box now;
+  int u = 0, v = 0;  // the picture's part in the buffer
+  float x = 0, y = 0;
+  if (on) {
+    middle(&x, &y);
+    const float half = gPicture.side / 2.f;
+    turned(
+        lroundf((x - f.win.left) * f.scale - half), lroundf((y - f.win.top) * f.scale - half), gPicture.side, &u, &v);
+    u += gPicture.at.l;
+    v += gPicture.at.t;
+    now = Box{u, v, u + gPicture.at.r - gPicture.at.l, v + gPicture.at.b - gPicture.at.t}.in({0, 0, f.w, f.h});
+    if (now.empty()) now = {};
+  }
+  const Box& old = f.drawn;
+  Box all = old.empty() ? now : old;
+  if (!now.empty())
+    all = {std::min(all.l, now.l), std::min(all.t, now.t), std::max(all.r, now.r), std::max(all.b, now.b)};
+  if (all.empty()) return;
+  void* mem = nullptr;
+  const ARect rect = {all.l, all.t, all.r, all.b};
+  if (AHardwareBuffer_lock(f.ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, &rect, &mem) != 0 || !mem)
+    return cursorCannot("no writing to its buffer");
+  const int pw = gPicture.at.r - gPicture.at.l;
+  for (int row = all.t; row < all.b; row++) {
+    uint32_t* line = (uint32_t*)mem + (size_t)row * f.stride;
+    if (row < now.t || row >= now.b) {
+      if (row >= old.t && row < old.b) memset(line + old.l, 0, (old.r - old.l) * 4);
+      continue;
+    }
+    if (all.l < now.l) memset(line + all.l, 0, (now.l - all.l) * 4);
+    memcpy(line + now.l, gPicture.px.data() + (size_t)(row - v) * pw + (now.l - u), (now.r - now.l) * 4);
+    if (now.r < all.r) memset(line + now.r, 0, (all.r - now.r) * 4);
+  }
+  AHardwareBuffer_unlock(f.ahb, nullptr);
+  f.drawn = now;
+  const double t = monoMs();
+  if (f.shown) refresh(t);
+  if (!gDiag.frameLog || !on) return;
+  if (gLog.size() < 4000) gLog.push_back({t, x, y, t - t0});
+}
+
+static void dropFront() {
+  if (gFront.ahb) AHardwareBuffer_release(gFront.ahb);
+  gFront = {};
+}
+
+void cursorReset() {
+  std::lock_guard<std::mutex> lk(gMu);
+  gCursor = {};
+  gPicture = {};
+  dropFront();
+}
+
+void cursorSurfaceGone() {
+  std::lock_guard<std::mutex> lk(gMu);
+  dropFront();
+}
+
+bool cursorLayer(Layer* l) {
+  std::lock_guard<std::mutex> lk(gMu);
+  const auto& c = gCursor;
+  if (c.canvas < 0) return false;
+  l->canvas = c.canvas;
+  l->x = c.x - c.size / 2;
+  l->y = c.y - c.size / 2;
+  l->w = l->h = c.size;
+  return true;
+}
+
+// JS thread: the buffer is there, and has room for every place the cursor can go to.
+static void makeRoom(int side, int transform, int windowW, int windowH) {
+  const auto& c = gCursor;
+  auto& f = gFront;
+  const float d = gRt->density, half = c.size / 2 * d;
+  const int window[2] = {windowW, windowH};
+  // without limits it goes anywhere: some room around it then, and more when that is used up
+  auto range = [&](float at, float lo, float hi, int axis, float room, int* from, int* to) {
+    lo = std::max(lo * d, at * d - room) - half;
+    hi = std::min(hi * d, at * d + room) + half;
+    *from = std::max(0, (int)std::floor(lo));
+    *to = std::min(window[axis], (int)std::ceil(hi));
+  };
+  auto want = [&](float room) {
+    ARect r;
+    range(c.x, c.x0, c.x1, 0, room, &r.left, &r.right);
+    range(c.y, c.y0, c.y1, 1, room, &r.top, &r.bottom);
+    return r;
+  };
+  const float scale = side / std::max(1.f, transform ? (float)side : c.size * d);
+  const ARect need = want(half / 2);
+  if (need.left >= need.right || need.top >= need.bottom) return;
+  if (f.ahb && f.transform == transform && std::abs(f.scale - scale) < 1e-4f && f.win.left <= need.left &&
+      f.win.top <= need.top && f.win.right >= need.right && f.win.bottom >= need.bottom) {
+    if (!f.shown) scFrontShow(f.ahb, f.win, f.w, f.h, transform);
+    f.shown = true;
+    return;
+  }
+  ARect win = want(4 * half);
+  const bool quarter = transform & ANATIVEWINDOW_TRANSFORM_ROTATE_90;
+  const int w = std::max(1l, lroundf((win.right - win.left) * scale)),
+            h = std::max(1l, lroundf((win.bottom - win.top) * scale));
+  AHardwareBuffer_Desc b = {};
+  b.width = quarter ? h : w;
+  b.height = quarter ? w : h;
+  b.layers = 1;
+  b.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+  b.usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+            (1ULL << 11) /* COMPOSER_OVERLAY */ | (1ULL << 32) /* FRONT_BUFFER, API 33 */;
+  AHardwareBuffer* ahb = nullptr;
+  if (AHardwareBuffer_allocate(&b, &ahb) != 0) {
+    b.usage &= ~(1ULL << 32);
+    if (AHardwareBuffer_allocate(&b, &ahb) != 0) {
+      return cursorCannot("no buffer");
+    }
+  }
+  AHardwareBuffer_describe(ahb, &b);
+  void* mem = nullptr;
+  if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &mem) != 0 || !mem) {
+    AHardwareBuffer_release(ahb);
+    return cursorCannot("no writing to its buffer");
+  }
+  memset(mem, 0, (size_t)b.stride * b.height * 4);
+  AHardwareBuffer_unlock(ahb, nullptr);
+  dropFront();
+  f = {ahb, (int)b.width, (int)b.height, (int)b.stride, win, scale, transform, {}, false};
+  paint();
+  f.shown = true;
+  scFrontShow(ahb, win, f.w, f.h, transform);
+}
+
+// ---- the pictures: copied when the GPU is done with them, on a thread of their own
+
+struct Job {
+  CompRef ref;
+  AHardwareBuffer* ahb = nullptr;
+  int side = 0, fence = -1;
+  bool flip = false;
+};
+
+static std::mutex gJobMu;
+static std::condition_variable gJobCv;
+static std::vector<Job> gJobs;
+
+static void takePicture(const Job& j) {
+  void* mem = nullptr;
+  AHardwareBuffer_Desc b;
+  AHardwareBuffer_describe(j.ahb, &b);
+  static std::vector<uint32_t> px;
+  const int n = j.side;
+  if ((int)b.width != n || (int)b.height != n) return cursorCannot("its picture has another size");
+  if (AHardwareBuffer_lock(j.ahb, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &mem) != 0 || !mem)
+    return cursorCannot("its picture cannot be read");
+  auto line = [&](int y) { return (const uint32_t*)mem + (size_t)(j.flip ? n - 1 - y : y) * b.stride; };
+  Box at = {n, n, 0, 0};
+  for (int y = 0; y < n; y++) {
+    const uint32_t* p = line(y);
+    int l = 0, r = n;
+    while (l < n && !p[l]) l++;
+    if (l == n) continue;
+    while (!p[r - 1]) r--;
+    at = {std::min(at.l, l), std::min(at.t, y), std::max(at.r, r), y + 1};
+  }
+  if (at.empty()) at = {};
+  px.resize((size_t)(at.r - at.l) * (at.b - at.t));
+  for (int y = at.t; y < at.b; y++)
+    memcpy(px.data() + (size_t)(y - at.t) * (at.r - at.l), line(y) + at.l, (at.r - at.l) * 4);
+  AHardwareBuffer_unlock(j.ahb, nullptr);
+  std::lock_guard<std::mutex> lk(gMu);
+  if (gCursor.canvas != j.ref.canvas) return;  // meanwhile it is gone
+  std::swap(gPicture.px, px);
+  gPicture.side = n;
+  gPicture.at = at;
+  paint();
+}
+
+static void pictureThread() {
+  for (;;) {
+    std::vector<Job> jobs;
+    {
+      std::unique_lock<std::mutex> lk(gJobMu);
+      gJobCv.wait(lk, [] { return !gJobs.empty(); });
+      jobs.swap(gJobs);
+    }
+    for (auto& j : jobs) {
+      if (&j == &jobs.back()) {
+        pollfd p{j.fence, POLLIN, 0};
+        if (j.fence < 0 || poll(&p, 1, 200) > 0) takePicture(j);
+      }
+      // a picture that was not looked at may still be drawn: whoever draws into the buffer next waits for that
+      CompDone d;
+      d.refs.push_back(j.ref);
+      d.fenceFd = j.fence;
+      compPushDone(std::move(d));
+      AHardwareBuffer_release(j.ahb);
+    }
+  }
+}
+
+// JS thread, a frame with the cursor in it. What it returns takes the fence of the frame's drawing (any thread).
+std::function<void(int fence)> cursorPicture(
+    const CompRef& ref, void* ahb, int side, int transform, int windowW, int windowH) {
+  {
+    std::lock_guard<std::mutex> lk(gMu);
+    if (gCursor.canvas >= 0) makeRoom(side, transform, windowW, windowH);
+  }
+  AHardwareBuffer_acquire((AHardwareBuffer*)ahb);
+  return [=](int fence) {
+    static std::once_flag once;
+    std::call_once(once, [] { std::thread(pictureThread).detach(); });
+    std::lock_guard<std::mutex> lk(gJobMu);
+    // GL rows are stored bottom first; one that was turned for the panel lies the way it is shown
+    gJobs.push_back({ref, (AHardwareBuffer*)ahb, side, fence, !transform});
+    gJobCv.notify_one();
+  };
+}
+
+// cursor(canvas, x, y, size, k, fx, fy, x0, y0, x1, y1, down): all CSS px, down: when the finger it follows came down
+// and which one, [ms, id]; cursor(-1): none; cursor(): whether it can be shown this way
+void H_cursor(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  if (a.Length() == 0) {
+    a.GetReturnValue().Set(scActive() && gDiag.cursorFront && !gCannot);
+    return;
+  }
+  auto ctx = a.GetIsolate()->GetCurrentContext();
+  auto f = [&](int i) { return (float)num(ctx, a[i]); };
+  int canvas = (int)num(ctx, a[0]), before;
+  {
+    std::lock_guard<std::mutex> lk(gMu);
+    before = gCursor.canvas;
+    if (canvas < 0) {
+      gCursor = {};
+      gPicture = {};
+      gFront.shown = false;
+      paint();
+      scFrontHide();
+    } else {
+      const int64_t down = llround(num(ctx, a[11]) + gRt->t0);
+      gCursor = {canvas, f(1), f(2), f(3), f(4), f(5), f(6), f(7), f(8), f(9), f(10), touchKey(down, (int)f(12))};
+    }
+  }
+  if (canvas != before)
+    for (int id : {before, canvas})
+      if (Canvas* c = canvasById(id)) c->inLayers = c->cpuReads = id == canvas;
+  markDirty();
+}
+
+// UI thread: where the first finger is (CSS px), and what tells it from others.
+extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nFinger(
+    JNIEnv*, jclass, jlong downTime, jint id, jfloat x, jfloat y) {
+  std::lock_guard<std::mutex> lk(gMu);
+  gTouch = touchKey(downTime, id);
+  gX = x;
+  gY = y;
+  if (gRt && followed() == gTouch) paint();
+}
+
+// cursorLog() -> [[when it was drawn (CLOCK_MONOTONIC ms), x, y (window px, the middle), how long that took, ...],
+// [refreshes it asked for, ...]]
+void H_cursorLog(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  auto ctx = iso->GetCurrentContext();
+  std::vector<Drawn> l;
+  std::vector<int> fences;
+  {
+    std::lock_guard<std::mutex> lk(gMu);
+    l.swap(gLog);
+    fences.swap(gRefreshes);
+  }
+  auto out = v8::Array::New(iso);
+  uint32_t i = 0;
+  for (auto& r : l)
+    for (double v : {r.t, r.x, r.y, r.took}) out->Set(ctx, i++, v8::Number::New(iso, v)).Check();
+  auto shown = v8::Array::New(iso);
+  i = 0;
+  for (int fd : fences) {
+    const double t = fd >= 0 ? fenceSignalMs(fd, 100) : 0;
+    if (fd >= 0) close(fd);
+    if (t > 0) shown->Set(ctx, i++, v8::Number::New(iso, t)).Check();
+  }
+  v8::Local<v8::Value> both[] = {out, shown};
+  a.GetReturnValue().Set(v8::Array::New(iso, both, 2));
+}
+
+}  // namespace rt

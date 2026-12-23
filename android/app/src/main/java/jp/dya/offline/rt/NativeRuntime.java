@@ -338,6 +338,7 @@ public final class NativeRuntime {
             case MotionEvent.ACTION_CANCEL: type = TouchQueue.CANCEL; break;
             default: return;
         }
+        nFinger(e.getDownTime(), e.getPointerId(0), e.getX() / density, e.getY() / density);
         int n = e.getPointerCount();
         final int[] ids = new int[n];
         final float[] xs = new float[n], ys = new float[n];
@@ -407,6 +408,8 @@ public final class NativeRuntime {
     static native void nFrame();
     /** UI thread, after a move: sleeps until the next frame is about to look where the finger is. */
     static native void nNap();
+    /** UI thread: where the first finger is (CSS px); the cursor is drawn there at once. */
+    static native void nFinger(long downTime, int id, float x, float y);
     /** Whether Java holds an ADPF session that wants each frame's work. */
     static native void nHints(boolean on);
     static native double nTimers();

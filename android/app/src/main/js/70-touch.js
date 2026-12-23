@@ -39,6 +39,8 @@ function onTouch(type, arr, changed, time) {
   ev.view = G;
   ev.detail = 0;
   ev.which = 0;
+  if (type === 0 && all.length === 1) fingerDown = time;
+  fingerTouch = type < 2 ? all[0] : null;
   var notPrevented = target.dispatchEvent(ev);
   // A tap that the page did not cancel becomes a click (links of the "da" panel)
   if (type === 0) tapStart[changed] = { x: first.clientX, y: first.clientY, ok: notPrevented };

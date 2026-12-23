@@ -304,6 +304,7 @@ static void allocShow(Canvas* c, ShowBuf& b, bool depthStencil, int w = 0, int h
     d.format = rgb ? AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
     d.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
               (1ULL << 11) /* COMPOSER_OVERLAY */ | (uint64_t)(uint32_t)gDiag.scUsage;
+    if (c->cpuReads) d.usage |= AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN;
     AHardwareBuffer* ahb = nullptr;
     int ar = AHardwareBuffer_allocate(&d, &ahb);
     if (ar != 0 && gDiag.scUsage) {

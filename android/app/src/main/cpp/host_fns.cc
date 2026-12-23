@@ -527,6 +527,7 @@ void installHostFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "canvasFree", H_canvasFree);
   setFn(iso, host, "getContext", H_getContext);
   setFn(iso, host, "setLayers", H_setLayers);
+  setFn(iso, host, "cursor", H_cursor);
   setFn(iso, host, "imageInfo", H_imageInfo);
   setFn(iso, host, "imageFree", H_imageFree);
   setFn(iso, host, "utf8Decode", H_utf8Decode);

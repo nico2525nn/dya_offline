@@ -79,6 +79,7 @@ function runFrame(ts) {
     try { list[i].fn(ts); } catch (err) { reportError(err); }
     microtasks();
   }
+  cursorFrameEnd();
   flush();
   if (rafList.length) { rafPending = true; return true; }
   return false;

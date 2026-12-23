@@ -123,6 +123,43 @@ struct Kid {
 static SC* gParent = nullptr;
 static std::vector<Kid> gKids;
 
+// The cursor's surface (cursor.cc) above all of them: made and dropped on the JS thread. Its buffer stays the same, and
+// is cursor.cc's.
+static SC* gFront = nullptr;
+
+void scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform) {
+  if (!gParent) return;
+  if (!gFront) gFront = F.create(gParent, "dya-cursor");
+  if (!gFront) return;
+  STx* t = F.txCreate();
+  F.setBuffer(t, gFront, (AHardwareBuffer*)ahb, -1);
+  F.setGeometry(t, gFront, {0, 0, bw, bh}, at, transform);
+  F.setBufferTransparency(t, gFront, 1 /* TRANSLUCENT */);
+  F.setZOrder(t, gFront, 1000);
+  F.setVisibility(t, gFront, 1);
+  F.txApply(t);
+  F.txDelete(t);
+}
+
+void scFrontHide() {
+  if (!gFront) return;
+  STx* t = F.txCreate();
+  F.setVisibility(t, gFront, 0);
+  F.txApply(t);
+  F.txDelete(t);
+}
+
+static void frontShown(void*, SStats* stats) { cursorRefreshed(F.presentFence(stats)); }
+
+void scFrontAgain(void* ahb) {
+  if (!gFront) return;
+  STx* t = F.txCreate();
+  F.setBuffer(t, gFront, (AHardwareBuffer*)ahb, -1);
+  if (gDiag.frameLog) F.setOnComplete(t, nullptr, frontShown);
+  F.txApply(t);
+  F.txDelete(t);
+}
+
 // In-flight transactions: buffers they replaced come back when SurfaceFlinger has presented them.
 struct Entry {
   SC* sc;
@@ -193,10 +230,12 @@ static void dropAll() {
 bool scCanScale() { return scSupported() && F.setScale; }
 
 bool scSetWindow(ANativeWindow* win, int stretched) {
+  cursorSurfaceGone();
   glq::finish(false);  // transactions still recorded for the GL thread go first
   if (gParent) {
     STx* t = F.txCreate();
     for (auto& k : gKids) F.reparent(t, k.sc, nullptr);
+    if (gFront) F.reparent(t, gFront, nullptr);
     F.reparent(t, gParent, nullptr);
     F.txApply(t);
     F.txDelete(t);
@@ -209,6 +248,8 @@ bool scSetWindow(ANativeWindow* win, int stretched) {
       F.release(k.sc);
     }
     gKids.clear();
+    if (gFront) F.release(gFront);
+    gFront = nullptr;
     F.release(gParent);
     gParent = nullptr;
     dropAll();
@@ -267,7 +308,7 @@ static double nowMs() {
   return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
 }
 
-std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers) {
+std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, std::function<void(int)> then) {
   std::vector<CompRef> now;
   if (!gParent) {
     for (auto& l : layers) now.push_back(l.ref);
@@ -337,7 +378,8 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers) {
     F.release(k.sc);  // the transaction keeps its own reference
     gKids.pop_back();
   }
-  if (t) {
+  if (t || then) {
+    tx();
     p->logId = flogSubmit();
     p->planned = latePlanned();
     p->vsync = p->planned < 0 ? 0 : gVsyncTime;
@@ -347,12 +389,13 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers) {
     }
     // after the frame's GL work: on the GL thread when GL runs there
     int64_t vsync = gDiag.scTimeline ? gVsyncId : 0;
-    auto apply = [t, p, vsync, early = std::exchange(gEarlyFence, -1), bufs = std::move(bufs)] {
-      int fence = early >= 0 ? early : bufs.empty() ? -1 : frameFence();
+    auto apply = [t, p, vsync, early = std::exchange(gEarlyFence, -1), bufs = std::move(bufs), then = std::move(then)] {
+      int fence = early >= 0 ? early : bufs.empty() && !then ? -1 : frameFence();
       for (auto& b : bufs) {
         F.setBuffer(t, b.sc, b.ahb, fence >= 0 ? dup(fence) : -1);
         AHardwareBuffer_release(b.ahb);
       }
+      if (then) then(fence >= 0 ? dup(fence) : -1);
       if (fence >= 0) lateSubmitted(fence, p->planned, p->logId);
       if (vsync > 0 && F.setFrameTimeline) F.setFrameTimeline(t, vsync);
       F.setOnComplete(t, p, onComplete);

@@ -8,6 +8,7 @@ OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 
 node tools/test/js/prelude_test.js
+if [ -f src/original/dya.js ]; then node tools/test/js/cursor_test.js src/original/dya.js; else node tools/test/js/cursor_test.js; fi
 for t in c2d_list_test pixels_test; do
   g++ -std=c++17 -Wall -O1 -o "$OUT/$t" tools/test/cpp/$t.cc
   "$OUT/$t"

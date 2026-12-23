@@ -205,6 +205,8 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
     number("settle", &gDiag.settle);
     flag("sleep", &gDiag.sleep);
     number("scUsage", &gDiag.scUsage);  // before sc
+    number("cursorFront", &gDiag.cursorFront);
+    number("cursorKick", &gDiag.cursorKick);
     if (number("scTurn", &gDiag.scTurn)) gRt->dirty = true;
     if (number("pacing", &gDiag.pacing)) applyFrameRate();
     if (number("jsNice", &gDiag.jsNice) | number("affinity", &gDiag.affinity)) thrApply();
@@ -346,6 +348,7 @@ void installDiagFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "profStop", H_profStop);
   setFn(iso, host, "diag", H_diag);
   setFn(iso, host, "frames", H_frames);
+  setFn(iso, host, "cursorLog", H_cursorLog);
   setFn(iso, host, "mem", H_mem);
   setFn(iso, host, "late",
       [](const v8::FunctionCallbackInfo<v8::Value>& a) { a.GetReturnValue().Set(v8str(a.GetIsolate(), lateState())); });

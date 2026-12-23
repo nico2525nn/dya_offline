@@ -140,12 +140,15 @@ bool loopTouches() {
   return gPosted;  // a frame that is due clears this before it looks at gTouches
 }
 
+double loopInterval() { return gInterval; }
+
 // UI thread, after a move of the finger. A panel reports 120 to 240 times a second, and Android takes each report
 // through all of its Java for windows and views (0.3 to 0.6 million cycles, together more than the game's scripts).
 // The page hears of moves once per frame. So the thread sleeps until shortly before the next frame looks, and what
 // came until then is one event with a history. Never longer than one interval, and not when frames do not come
 // regularly; a finger that is lifted meanwhile is still heard before that frame.
 void loopNap() {
+  if (cursorFollows()) return;  // each report moves it
   double look = gNextLook, interval = gInterval, now = monoMs(), lead = gDiag.napLead;
   if (lead < 0 || look <= 0 || interval <= 0 || now > look + interval) return;
   while (look - lead <= now) look += interval;

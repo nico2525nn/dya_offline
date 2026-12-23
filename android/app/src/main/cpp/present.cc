@@ -13,7 +13,8 @@ namespace rt {
 static ANativeWindow* gWindow = nullptr;
 static ANativeWindow* gLayersWindow = nullptr;
 static bool gShowsPage = false;  // Java knows that the page has drawn
-static double gLastVsync = 0, gVsyncMs = 0, gLastRun = 0;
+static double gLastVsync = 0, gLastRun = 0;
+static std::atomic<double> gVsyncMs{0};  // the UI thread asks too
 static bool gLastDrew = false;
 static bool gCompositeRequested = false;
 
@@ -152,8 +153,10 @@ void presentReset() {
   }
   if (gLayersWindow) ANativeWindow_release(gLayersWindow);
   gLayersWindow = nullptr;
+  cursorReset();
   gShowsPage = false;
-  gLastVsync = gVsyncMs = gLastRun = 0;
+  gLastVsync = gLastRun = 0;
+  gVsyncMs = 0;
   gLastDrew = gCompositeRequested = false;
 }
 
@@ -177,7 +180,13 @@ static void presentLayers(CompFrame& f) {
   webglLeaving();
   std::vector<ScLayer> sl;
   std::vector<Shown> shown;
-  for (auto& l : gRt->layers) {
+  std::vector<Layer> layers = gRt->layers;
+  Layer top;
+  const bool cursor = scActive() && cursorLayer(&top);
+  std::function<void(int)> picture;  // of the cursor, which cursor.cc shows
+  if (cursor) layers.push_back(top);
+  for (auto& l : layers) {
+    const bool isCursor = cursor && &l == &layers.back();
     Canvas* c = canvasById(l.canvas);
     if (!c || c->kind == CanvasKind::None || l.w <= 0 || l.h <= 0) continue;
     const bool opaque = c->kind == CanvasKind::WebGL && c->opaque;  // alpha:false
@@ -186,6 +195,7 @@ static void presentLayers(CompFrame& f) {
       turn.transform = layerTurn();
       turn.w = lroundf((l.x + l.w) * d) - lroundf(l.x * d);  // the frame scPresent gives it
       turn.h = lroundf((l.y + l.h) * d) - lroundf(l.y * d);
+      if (isCursor) turn.w = turn.h = lroundf(l.w * d);
     }
     GLuint tex;
     if (c->kind == CanvasKind::C2D && !scActive() && compInline()) {  // same context, drawn in order: no copy needed
@@ -203,6 +213,7 @@ static void presentLayers(CompFrame& f) {
     CompRef r = f.refs.back();
     void* ahb = c->show[r.buf].ahb;
     if (!ahb) {
+      if (isCursor) cursorCannot("no buffer to read its picture from");
       canvasRelease(c, r);
       f.refs.pop_back();
       continue;
@@ -210,11 +221,16 @@ static void presentLayers(CompFrame& f) {
     // GL rows are stored bottom first: a canvas' own buffer is shown mirrored vertically
     const int transform = turn.transform ? turn.transform : ANATIVEWINDOW_TRANSFORM_MIRROR_VERTICAL;
     const ShowBuf& b = c->show[r.buf];
+    if (isCursor) {
+      f.refs.pop_back();
+      picture = cursorPicture(r, ahb, b.w, turn.transform, gWindowSize[0], gWindowSize[1]);
+      continue;
+    }
     sl.push_back({r, ahb, b.w, b.h, l.x * d, l.y * d, l.w * d, l.h * d, opaque, transform});
   }
   if (scActive()) {
     // SurfaceControl: each layer's buffer goes to the display as it is (no composite pass, no swap)
-    releaseRefs(scPresent(sl));
+    releaseRefs(scPresent(sl, std::move(picture)));
     return;
   }
   if (shown == gShown) {

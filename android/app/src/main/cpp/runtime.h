@@ -110,6 +110,7 @@ void loopLook(double vsync);  // a frame that runs the page: here are its touche
 void loopNap();               // UI thread: until the next frame is about to look where the finger is
 void loopReportWork(bool);    // Java wants to know how long each frame's work took
 
-double vsyncMs();  // the display's period, 0: not known yet
+double loopInterval();  // between the page's frames, ms; 0: they do not come regularly. Any thread
+double vsyncMs();       // the display's period, 0: not known yet
 
 }  // namespace rt
