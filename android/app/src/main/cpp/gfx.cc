@@ -603,6 +603,9 @@ void patchFree() {
   gPatch = {};
 }
 
+// Elsewhere it is the emulator, where edges in parts drawn again are not quite those of the whole picture.
+bool canvasInParts() { return msrtt(); }
+
 // Adreno: a third of the GPU time of drawing on in the canvas' own buffer (Adreno 660, a small change in every
 // frame). Mali-G57: the same time, and more jobs for the driver.
 static bool patchHelps() {

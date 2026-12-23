@@ -334,7 +334,7 @@ static bool bringUpToDate(Canvas2D* c, Contents& have, unsigned serial, int buf)
   if (known && have.gen == c->gen && have.base == c->base) {
     first = have.list.ops.size();  // the same picture, drawn on
     clear = false;
-  } else if (known && !have.base && !c->base) {
+  } else if (known && !have.base && !c->base && canvasInParts()) {
     areas = Damage(have.list, c->list, cv->w, cv->h).rects;
   }
   if (!areas.empty()) {

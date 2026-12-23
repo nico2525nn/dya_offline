@@ -146,6 +146,8 @@ GLuint compileProgram(const char* vs, const char* fs);
 GLuint canvasC2dTarget(Canvas* c, int buf, bool stencil);
 void canvasC2dDrawn(Canvas* c, int buf);
 
+bool canvasInParts();  // a 2D canvas may be drawn again only where it changed
+
 // Small changes of a 2D canvas are drawn beside it and then copied in: a tiler has to read back all of a
 // framebuffer (Mali: every sample of it) before it can draw on. In the same place, as edges and texture
 // coordinates are rounded differently elsewhere.
