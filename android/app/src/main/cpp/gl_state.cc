@@ -203,12 +203,18 @@ void webglReset() {
   gObjTpl.Reset();
 }
 
-// The frame's 3D drawing is done (another user of GL takes over, or it is shown): its depth/stencil are
-// discarded, or every tile of them is written to memory for nobody. A page that goes on drawing without
-// clearing them first would see it: checkDs in gl_binding.cc then ends this for good.
+// The frame's 3D drawing is done (the overlay is drawn next, or it is shown): its depth/stencil are
+// discarded, or every tile of them is written to memory for nobody. Not just any use of a 2D canvas: one
+// may become a texture in the middle of the scene. A page that goes on drawing without clearing them first
+// would see it: checkDs then ends this for good.
 void webglLeaving() {
   WebGL* g = gCurGL;
-  if (!gDiag.invalidate || !g || g->framebuffer || g->canvas->dsInvalid || !g->canvas->changed) return;
+  if (!gDiag.invalidate || !g || g->framebuffer || !g->drawn || g->canvas->unmade) return;
+  g->drawn = false;
+  if (gGLOwner != GL_OWNER_WEBGL) {  // glReplay leaves without the page's own state
+    applyFramebuffer(g);
+    gGLOwner = GL_OWNER_NONE;
+  }
   GLenum att = GL_DEPTH_STENCIL_ATTACHMENT;
   glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
   g->canvas->dsInvalid = true;

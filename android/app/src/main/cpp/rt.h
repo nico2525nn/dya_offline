@@ -146,6 +146,8 @@ GLuint compileProgram(const char* vs, const char* fs);
 GLuint canvasC2dTarget(Canvas* c, int buf, bool stencil);
 void canvasC2dDrawn(Canvas* c, int buf);
 
+bool canvasInParts();  // a 2D canvas may be drawn again only where it changed
+
 // Small changes of a 2D canvas are drawn beside it and then copied in: a tiler has to read back all of a
 // framebuffer (Mali: every sample of it) before it can draw on. In the same place, as edges and texture
 // coordinates are rounded differently elsewhere.
@@ -252,7 +254,7 @@ void webglDestroy(void* g);           // a WebGL canvas' context state, when the
 void webglBeginCanvasUse(Canvas* c);  // rebind the drawing buffer if WebGL had it bound
 void webglRestoreState();             // after the runtime drew with its own GL state
 void webglReset();
-void webglLeaving();  // another user of GL takes over from WebGL (gDiag.invalidate)
+void webglLeaving();  // the 3D scene of this frame is done (gDiag.invalidate)
 
 // canvas2d.cc
 void installCanvas2D(v8::Isolate* iso, v8::Local<v8::Object> host);

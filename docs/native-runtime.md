@@ -130,7 +130,9 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   - One vsync, at most one submission to the GPU where the 2D canvas did not change: the 3D scene goes when the
     page turns to 2D, and the fence made then is the frame's.
   - The depth buffer is discarded when the 3D scene is done, so tiles of it are never written to memory; there is
-    one for all drawing buffers. (Should a page ever draw on without clearing it, it is kept from then on.)
+    one for all drawing buffers. Done means shown, or the page draws the overlay: a canvas that is not shown may be
+    drawn for a texture in the middle of the scene. (Should a page ever draw on without clearing it, it is kept
+    from then on.)
   - Either way, a WebGL buffer that becomes the drawing buffer after presentation is cleared
     lazily, at its next use; three.js's full `clear()` at the start of a frame replaces that
     clear, so there is no extra render pass.
@@ -170,6 +172,8 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   rectangle). When it is shown or read, the list is compared with the one the buffer was drawn from, and only up to
   four rectangles around the differences are drawn again. The game draws its whole overlay for every frame, and
   mostly the same one. What cannot be drawn again later (a canvas as image, a texture about to go) is drawn at once.
+  Without render to texture for the samples (the emulator) all of it is drawn again: there, edges in parts drawn
+  again are not quite those of the whole (on an Adreno made to go the same way they are).
 - Quads (images, rectangles, text) are batched; paths use stencil-then-cover on 4x MSAA
   (`EXT_multisampled_render_to_texture` on tilers, a resolve blit elsewhere).
 - Images: premultiplied like Skia ((c·a+127)/255); sampling clamped to the source rectangle.

@@ -319,6 +319,7 @@ static void H_glReplay(const FunctionCallbackInfo<Value>& a) {
   for (int i = 2; i < a.Length(); i++)
     if (I(i) < 0 || I(i) >= (int)gSources.size()) return;
 
+  canvasMake(g->canvas);
   gGLOwner = GL_OWNER_NONE;  // the page's own state goes back at its next call
   applyFramebuffer(g);
   bool unit0 = false;
@@ -371,6 +372,7 @@ static void H_glReplay(const FunctionCallbackInfo<Value>& a) {
       memset(bound, 0xff, sizeof bound);
       unit = -1;
     }
+    checkDs(g, d.fx);
     if (d.program != program) glUseProgram(program = d.program);
     setUniforms(programValues(program), d, gArgs.draws + (size_t)i * kDrawFloats);
     for (const TexBinding& t : d.tex) {

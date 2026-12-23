@@ -73,6 +73,7 @@ struct WebGL : Fixed {
   GLenum activeTexture = GL_TEXTURE0;
   GLuint tex2d[32] = {0}, texCube[32] = {0};
   bool alpha = false;
+  bool drawn = false;  // into the drawing buffer, since webglLeaving last discarded its depth
 };
 
 extern const GLenum kCaps[8];  // the capabilities WebGL::caps shadows, in its order
@@ -157,9 +158,19 @@ bool viewBytes(Local<Value> v, Bytes* b);
 inline void drew(WebGL* g) {
   gWebglDrew = true;
   if (g->framebuffer) return;
+  g->drawn = true;
   g->canvas->changed = true;
   g->canvas->presentDirty = true;
   if (g->canvas->inLayers) markDirty();
+}
+
+// Before anything is drawn: see webglLeaving.
+inline void checkDs(WebGL* g, const Fixed& state) {
+  if (g->canvas->dsInvalid && !g->framebuffer && (state.caps[CAP_DEPTH] || state.caps[CAP_STENCIL])) {
+    if (!gDiagStats.unsafe++) LOGW("depth used after it was discarded: kept from now on");
+    gDiag.invalidate = false;
+    g->canvas->dsInvalid = false;
+  }
 }
 
 // ---- gl_validate.cc: WebGL 1 rules (each records the GL error itself where it returns bool)

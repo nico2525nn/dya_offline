@@ -568,7 +568,6 @@ GLuint canvasC2dTarget(Canvas* c, int buf, bool stencil) {
   GLuint& fbo = buf < 0 ? c->msFbo : c->show[buf].msFbo;
   bool& has = buf < 0 ? c->hasStencil : c->show[buf].hasStencil;
   if (fbo && (has || !stencil)) return fbo;
-  if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
   webglRestoreState();
   if (!fbo)
     fbo = msFramebuffer(c, buf < 0 ? c->tex : c->show[buf].tex);
@@ -603,6 +602,9 @@ void patchFree() {
   if (gPatch.stencil) glDeleteRenderbuffers(1, &gPatch.stencil);
   gPatch = {};
 }
+
+// Elsewhere it is the emulator, where edges in parts drawn again are not quite those of the whole picture.
+bool canvasInParts() { return msrtt(); }
 
 // Adreno: a third of the GPU time of drawing on in the canvas' own buffer (Adreno 660, a small change in every
 // frame). Mali-G57: the same time, and more jobs for the driver.
