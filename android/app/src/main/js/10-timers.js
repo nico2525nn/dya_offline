@@ -64,7 +64,7 @@ function pageLoaded() {
   H.mark("frame loaded " + frameNo);
   setTimeoutInternal(H.loaded);   // when the frame is out
   // what the next start can use of this one, once the title has settled
-  var keep = function () { if (H.keepCode(1)) addTimer(keep, 100, [], false); };
+  var keep = function () { if (H.keepCode(false)) addTimer(keep, 100, [], false); };
   addTimer(keep, 2000, [], false);
 }
 function runFrame(ts) {

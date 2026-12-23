@@ -45,9 +45,9 @@ void gfxInitDisplay();  // gfx.cc: loads the GL driver; any thread, before gfxIn
 // codecache.cc: V8's compiled code of the scripts, functions included that had been called when it was made
 void codeBegin(v8::Isolate* iso);  // starts reading back what is kept
 v8::MaybeLocal<v8::Script> codeCompile(v8::Local<v8::Context> ctx, v8::Local<v8::String> src, const std::string& name);
-// Keeps the code of the scripts for which nothing (or only an earlier stage) is kept, one script a call, as it
-// takes the JS thread some ms. True: there is more to do. stage 1: the title is there, 2: a game has been played.
-bool codeKeep(v8::Isolate* iso, int stage);
+// Keeps the code of the scripts for which nothing is kept, one script a call, as it takes the JS thread some ms
+// (true: there is more to do). more: all scripts at once, also those that have run more functions since.
+bool codeKeep(v8::Isolate* iso, bool more);
 void codeReset();
 
 // pictures.cc

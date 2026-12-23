@@ -33,7 +33,7 @@ G.__rt = {
     try {
       if (name === 'online' || name === 'offline') { var was = online; online = name === 'online'; if (was !== online) fire(G, name); }
       else if (name === 'audio') { var p = payload.split(','); var f = audioPending[+p[0]]; delete audioPending[+p[0]]; if (f) f(p[1] === '1'); }
-      else if (name === 'visibility') { hidden = payload === 'hidden'; fire(document, 'visibilitychange'); }
+      else if (name === 'visibility') { hidden = payload === 'hidden'; fire(document, 'visibilitychange'); if (hidden && loaded) H.keepCode(true); }
       else if (name === 'unload') { if (typeof G.onbeforeunload === 'function') G.onbeforeunload(new Event('beforeunload')); fire(G, 'unload'); }
       else if (name === 'resize') { needViewport(); var s = payload.split(','); VW = +s[0]; VH = +s[1]; markLayout(); fire(G, 'resize'); }
     } catch (e) { reportError(e); }

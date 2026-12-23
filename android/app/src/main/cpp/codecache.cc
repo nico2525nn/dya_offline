@@ -16,7 +16,7 @@ namespace {
 struct Head {
   char magic[8];
   uint32_t version;  // V8's version and flags
-  uint32_t stage;
+  uint32_t reserved;
   uint64_t name, source, code;  // hashes
   uint64_t size;
 };
@@ -35,7 +35,7 @@ struct Kept {
 
 struct Used {
   v8::Global<v8::UnboundScript> script;
-  Head head;
+  Head head;  // size: of what is kept, 0 if nothing is
 };
 
 std::mutex gLock;
@@ -119,7 +119,7 @@ v8::MaybeLocal<v8::Script> codeCompile(v8::Local<v8::Context> ctx, v8::Local<v8:
         src, origin, new SC::CachedData(k->file.data() + sizeof(Head), (int)k->head.size), k->task.release());
     script = SC::CompileUnboundScript(iso, &source, SC::kConsumeCodeCache);
     if (!source.GetCachedData()->rejected)
-      h.stage = k->head.stage;
+      h.size = k->head.size;
     else
       LOGI("kept code not taken: %s", name.c_str());
   } else {
@@ -132,21 +132,22 @@ v8::MaybeLocal<v8::Script> codeCompile(v8::Local<v8::Context> ctx, v8::Local<v8:
   return s->BindToCurrentContext();
 }
 
-bool codeKeep(v8::Isolate* iso, int stage) {
+bool codeKeep(v8::Isolate* iso, bool more) {
   if (earlyDir().empty()) return false;
   for (auto& u : gUsed) {
-    if ((int)u.head.stage >= stage) continue;
-    u.head.stage = stage;
+    if (u.head.size && !more) continue;
     v8::HandleScope hs(iso);
     std::shared_ptr<v8::ScriptCompiler::CachedData> code(v8::ScriptCompiler::CreateCodeCache(u.script.Get(iso)));
-    if (code && code->length > 0) {
+    size_t least = u.head.size + u.head.size / 20;
+    if (!u.head.size) u.head.size = 1;  // tried
+    if (code && (size_t)code->length > least) {
       u.head.size = code->length;
       earlyRun([code, h = u.head]() mutable {
         h.code = hashBytes(code->data, code->length);
         writeWhole(pathOf(h), std::string((const char*)&h, sizeof h), code->data, code->length);
       });
     }
-    return true;
+    if (!more) return true;
   }
   // what other versions of the scripts left
   for (auto& k : gKept) {

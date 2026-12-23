@@ -143,6 +143,9 @@ static bool startV8(AAssetManager* am, int workers) {
   static v8::StartupData blob{snap.data(), (int)snap.size()};
   v8::V8::SetSnapshotDataBlob(&blob);
 #endif
+  // Functions not run for three minutes would lose their code, and with it their place in the code kept for the
+  // next start (codecache.cc): the start's functions during a match, a match's in the menus.
+  v8::V8::SetFlagsFromString("--no-flush-bytecode");
   std::string flags = debugProp("v8flags");
   if (!flags.empty()) {
     LOGI("V8 flags: %s", flags.c_str());
