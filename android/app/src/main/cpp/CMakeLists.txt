@@ -12,7 +12,7 @@ endif()
 
 add_library(dyart SHARED
   host.cc host_fns.cc host_diag.cc boottrace.cc early.cc codecache.cc pictures.cc js_util.cc                       # runtime, __host, start
-  present.cc frameloop.cc latestart.cc finger.cc framelog.cc                         # frames
+  present.cc frameloop.cc latestart.cc framelog.cc                                   # frames
   gl_binding.cc gl_state.cc gl_validate.cc gl_texture.cc gl_uniform.cc gl_query.cc gl_replay.cc programs.cc  # WebGL
   canvas2d.cc c2d_style.cc c2d_path.cc c2d_text.cc c2d_draw.cc                       # Canvas 2D
   images.cc settle.cc canvas_sleep.cc gfx.cc compositor.cc sc.cc audio.cc threads.cc glq.cc)

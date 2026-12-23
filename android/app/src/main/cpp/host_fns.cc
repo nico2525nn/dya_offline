@@ -512,7 +512,6 @@ void installHostFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "loaded", H_loaded);
   setFn(iso, host, "keepCode", H_keepCode);
   setFn(iso, host, "requestFrame", H_requestFrame);
-  setFn(iso, host, "fingerAhead", H_fingerAhead);
   setFn(iso, host, "setWake", H_setWake);
   setFn(iso, host, "storedPath", H_storedPath);
   setFn(iso, host, "request", H_request);

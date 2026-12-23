@@ -191,8 +191,6 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
     };
     flag("frameLog", &gDiag.frameLog);
     flag("lateStart", &gDiag.lateStart);
-    flag("finger", &gDiag.finger);
-    real("fingerLead", &gDiag.fingerLead);
     real("napLead", &gDiag.napLead);
     flag("earlyFlush", &gDiag.earlyFlush);
     flag("finish", &gDiag.finish);

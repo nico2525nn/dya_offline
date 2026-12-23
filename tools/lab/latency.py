@@ -66,10 +66,9 @@ class Panel:
             self.at(x, y + amp * path(i * RATE / 1000) + random.gauss(0, NOISE)); self.delay(RATE)
     def close(self): self.p.stdin.close(); self.p.terminate()
 
-HOOK = '''(function(){ if (G.__lat) return "ok"; var L = G.__lat = {log: [], ts: 0, y: null}, f = __rt.frame, c = G.__cursor;
-  if (c) G.__cursor = function (on) { c(on); if (on) L.y = bat_y; };   // where the cursor is drawn, which is not where the game has it
+HOOK = '''(function(){ if (G.__lat) return "ok"; var L = G.__lat = {log: [], ts: 0}, f = __rt.frame;
   window.addEventListener("touchmove", function (e) { L.ts = e.timeStamp; }, true);
-  __rt.frame = function (t) { var r = f(t); if (L.load) for (var e = performance.now() + L.load; performance.now() < e;); L.log.push([t, L.y === null ? bat_y : L.y, L.ts]); L.y = null; return r; };
+  __rt.frame = function (t) { var r = f(t); if (L.load) for (var e = performance.now() + L.load; performance.now() < e;); L.log.push([t, bat_y, L.ts]); return r; };
   return "ok"; })()'''.replace('G.', 'globalThis.')
 
 def fit(show, finger, lo=-20, hi=250 if HZ <= 1 else 400 / HZ):

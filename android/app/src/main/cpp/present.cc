@@ -44,7 +44,6 @@ static std::vector<Shown> gShown;
 static void forgetTimes() {
   gShown.clear();
   lateReset();
-  fingerReset();
   flogReset();
 }
 
@@ -295,7 +294,6 @@ bool runFrame(double ts) {
   double t0 = monoMs(), c0 = cpuMs();
   flogBegin(ts, t0);
   lateBegin(ts, t0);
-  fingerFrame(ts);
   v8::Local<v8::Value> a[] = {v8::Number::New(gRt->iso, ts - gRt->t0)};
   diagQueryBegin(0);
   auto r = callRt("frame", 1, a);

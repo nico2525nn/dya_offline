@@ -8,7 +8,7 @@ OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 
 node tools/test/js/prelude_test.js
-for t in finger_test c2d_list_test pixels_test; do
+for t in c2d_list_test pixels_test; do
   g++ -std=c++17 -Wall -O1 -o "$OUT/$t" tools/test/cpp/$t.cc
   "$OUT/$t"
 done

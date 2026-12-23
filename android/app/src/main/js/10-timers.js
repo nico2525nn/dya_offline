@@ -77,7 +77,6 @@ function runFrame(ts) {
   for (var i = 0; i < list.length; i++) {
     if (!list[i].fn) continue;
     try { list[i].fn(ts); } catch (err) { reportError(err); }
-    cursorBack();
     microtasks();
   }
   flush();
