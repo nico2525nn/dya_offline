@@ -33,11 +33,12 @@ function blockEnd(code, i) {
   }
   return -1;
 }
+function isScript(code) { try { new Function(code); return true; } catch (e) { return false; } }
 var gameChanged = '';   // which script does not fit, for the notice
 function cursorScript(code) {
   var m = onlyMatch(CURSOR_BEGIN, code), end = m ? blockEnd(code, m.index) : -1;
   gameChanged = String(code.length);
-  if (end < 0) {
+  if (end < 0 || !isScript(code.slice(m.index, end))) {   // (a regular expression with brackets in it can mislead blockEnd)
     H.log(1, 'dya.js has changed: the cursor is drawn with the frame');
     H.gameChanged(gameChanged);
     return code;
@@ -51,18 +52,24 @@ function cursorScript(code) {
 
 var fingerTouch = null, fingerDown = 0;   // the touch the game moves the bat with, as it last heard of it, and since when
 var cursorCanvas = null, cursorCtx = null, cursorPage = null, cursorDrawn = false, cursorShown = false;
+var cursorNext = null;   // what this frame has to tell cursor.cc, once it is known that nothing covers the cursor
 var CTX_STATE = ['globalAlpha', 'lineWidth', 'strokeStyle', 'fillStyle'];
 function ctxState(from, to) { for (var i = 0; i < CTX_STATE.length; i++) to[CTX_STATE[i]] = from[CTX_STATE[i]]; }
 
-// The page clears its canvas: a new picture, without a cursor so far.
+// The page clears its canvas, or paints it over (the black between two batters): a picture without a cursor so far.
 var cursorWatched = null;
+function wholeCanvas(c, x, y, w, h) { return !(x > 0) && !(y > 0) && w >= c.canvas.width * .9 && h >= c.canvas.height * .9; }
 function cursorWatch(c) {
   if (cursorWatched === c) return;
   cursorWatched = c;
-  var clear = c.clearRect;
+  var clear = c.clearRect, fill = c.fillRect;
   c.clearRect = function (x, y, w, h) {
-    if (!(x > 0) && !(y > 0) && w >= this.canvas.width * .9 && h >= this.canvas.height * .9) cursorDrawn = false;
+    if (wholeCanvas(this, x, y, w, h)) cursorDrawn = false;
     return clear.call(this, x, y, w, h);
+  };
+  c.fillRect = function (x, y, w, h) {
+    if (cursorDrawn && wholeCanvas(this, x, y, w, h) && this.globalAlpha === 1 && /^(#|black)/.test(this.fillStyle)) cursorDrawn = false;
+    return fill.call(this, x, y, w, h);
   };
 }
 
@@ -108,7 +115,7 @@ function cursorEnd() {   // also after a frame that ended in an error
   cursorPage = null;
   G.ctx = c;
   ctxState(cursorCtx, c);
-  cursorDrawn = cursorShown = true;
+  cursorDrawn = true;
   var box = c.canvas._box, s = box.w / c.canvas.width, ltl = G.ltl, size = cursorCanvas.width;
   var x = box.x + Math.round(G.bat_x * ltl) * s, y = box.y - (c.canvas._fixed ? 0 : scrollY) + Math.round(G.bat_y * ltl) * s;
   // only while the game follows this finger: it then holds exactly the position it was told last
@@ -125,11 +132,13 @@ function cursorEnd() {   // also after a frame that ended in an error
   var now = on ? { x: x, y: y, k: .5 * s / G.lt, fx: t.pageX, fy: t.pageY, x0: x0, y0: y0, x1: x1, y1: y1,
     down: fingerDown, id: t.identifier } : null;
   cursorChecked(now);
-  H.cursor(cursorCanvas.__canvasId, x, y, size * s, on ? now.k : 0, on ? now.fx : 0, on ? now.fy : 0, x0, y0, x1, y1, on ? now.down : 0, on ? now.id : 0);
+  cursorNext = [cursorCanvas.__canvasId, x, y, size * s, on ? now.k : 0, on ? now.fx : 0, on ? now.fy : 0, x0, y0, x1, y1, on ? now.down : 0, on ? now.id : 0];
 }
 function cursorFrameEnd() {
   cursorEnd();
-  if (!cursorShown || cursorDrawn && G.run_mode === 10) return;
-  cursorShown = false;
-  H.cursor(-1);
+  var next = cursorNext, show = cursorDrawn && G.run_mode === 10;
+  cursorNext = null;
+  if (show && next) H.cursor.apply(H, next);
+  else if (!show && cursorShown) H.cursor(-1);
+  cursorShown = show;
 }

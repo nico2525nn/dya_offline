@@ -268,7 +268,7 @@ bool scCanScale();
 // then: gets a fence of the frame's GL work of its own (-1: it is done), on the thread that hands the frame over.
 std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, std::function<void(int fence)> then = nullptr);
 // A layer above all others whose buffer stays, and is written while it is shown (cursor.cc). At: window px.
-void scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform);
+bool scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform);
 void scFrontHide();
 void scFrontAgain(void* ahb);  // it once more: panels with a memory of their own are only sent what is presented
 void scSetVsync(int64_t id, double time);  // the frame's vsync: id (0: none) and time (ms)
@@ -364,7 +364,6 @@ struct Diag {
   bool scFail = false;     // pretend SurfaceControl cannot be made (tests the fallback)
   bool scTimeline = true;  // transactions carry the frame's vsync id (API 33+)
   int cursorFront = 1;     // the cursor goes to the screen by itself (cursor.cc), 0: with the frame, as the game has it
-  int cursorKick = -1;     // moves of the cursor also ask for a refresh of the panel: 0 no, 1 yes, -1 where it helps
   int scUsage = 0;         // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
   // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
   // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's), 2: only the slowest (measurement);

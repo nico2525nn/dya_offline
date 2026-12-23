@@ -206,7 +206,6 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
     flag("sleep", &gDiag.sleep);
     number("scUsage", &gDiag.scUsage);  // before sc
     number("cursorFront", &gDiag.cursorFront);
-    number("cursorKick", &gDiag.cursorKick);
     if (number("scTurn", &gDiag.scTurn)) gRt->dirty = true;
     if (number("pacing", &gDiag.pacing)) applyFrameRate();
     if (number("jsNice", &gDiag.jsNice) | number("affinity", &gDiag.affinity)) thrApply();

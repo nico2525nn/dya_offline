@@ -127,10 +127,13 @@ static std::vector<Kid> gKids;
 // is cursor.cc's.
 static SC* gFront = nullptr;
 
-void scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform) {
-  if (!gParent) return;
+bool scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform) {
+  if (!gParent) return false;
   if (!gFront) gFront = F.create(gParent, "dya-cursor");
-  if (!gFront) return;
+  if (!gFront) {
+    cursorCannot("no layer");
+    return false;
+  }
   STx* t = F.txCreate();
   F.setBuffer(t, gFront, (AHardwareBuffer*)ahb, -1);
   F.setGeometry(t, gFront, {0, 0, bw, bh}, at, transform);
@@ -139,6 +142,7 @@ void scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform) {
   F.setVisibility(t, gFront, 1);
   F.txApply(t);
   F.txDelete(t);
+  return true;
 }
 
 void scFrontHide() {

@@ -36,6 +36,7 @@ static struct {
   float k = 0, fx = 0, fy = 0;           // k: how far it goes with the finger, from (fx, fy) on; 0: not at all
   float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // limits of the middle
   int64_t touch = 0;                     // which finger: see touchKey
+  float density = 1;                     // window px per CSS px
 } gCursor;
 
 // Something this device cannot do: the page draws the cursor, as before.
@@ -63,6 +64,7 @@ static struct {
   std::vector<uint32_t> px;
   int side = 0;  // of the whole drawing
   Box at;        // that part of it
+  CompRef of = {-1, -1, 0};
 } gPicture;
 
 static struct {
@@ -84,7 +86,7 @@ static std::vector<int> gRefreshes;
 
 void cursorRefreshed(int fence) {
   std::lock_guard<std::mutex> lk(gMu);
-  if (gRefreshes.size() < 4000)
+  if (gRefreshes.size() < 300)
     gRefreshes.push_back(fence);
   else if (fence >= 0)
     close(fence);
@@ -95,8 +97,8 @@ void cursorRefreshed(int fence) {
 static void refresh(double now) {
   static double last = 0;
   const double period = vsyncMs();
-  if (gDiag.cursorKick < 0 && (period <= 0 || loopInterval() < period * 1.5)) return;
-  if (gDiag.cursorKick == 0 || now - last < period * .45) return;  // that one is still to come
+  if (period <= 0 || loopInterval() < period * 1.5) return;
+  if (now - last < period * .45) return;  // that one is still to come
   last = now;
   scFrontAgain(gFront.ahb);
 }
@@ -117,8 +119,8 @@ static void middle(float* x, float* y) {
     *x = std::max(c.x0, std::min(c.x1, c.x + (gX - c.fx) * c.k));
     *y = std::max(c.y0, std::min(c.y1, c.y + (gY - c.fy) * c.k));
   }
-  *x *= gRt->density;
-  *y *= gRt->density;
+  *x *= c.density;
+  *y *= c.density;
 }
 
 // Where a square of the window (in pixels of the buffer, from its corner) lies in a buffer the display turns.
@@ -212,7 +214,7 @@ bool cursorLayer(Layer* l) {
 static void makeRoom(int side, int transform, int windowW, int windowH) {
   const auto& c = gCursor;
   auto& f = gFront;
-  const float d = gRt->density, half = c.size / 2 * d;
+  const float d = c.density, half = c.size / 2 * d;
   const int window[2] = {windowW, windowH};
   // without limits it goes anywhere: some room around it then, and more when that is used up
   auto range = [&](float at, float lo, float hi, int axis, float room, int* from, int* to) {
@@ -232,8 +234,7 @@ static void makeRoom(int side, int transform, int windowW, int windowH) {
   if (need.left >= need.right || need.top >= need.bottom) return;
   if (f.ahb && f.transform == transform && std::abs(f.scale - scale) < 1e-4f && f.win.left <= need.left &&
       f.win.top <= need.top && f.win.right >= need.right && f.win.bottom >= need.bottom) {
-    if (!f.shown) scFrontShow(f.ahb, f.win, f.w, f.h, transform);
-    f.shown = true;
+    if (!f.shown) f.shown = scFrontShow(f.ahb, f.win, f.w, f.h, transform);
     return;
   }
   ARect win = want(4 * half);
@@ -265,8 +266,7 @@ static void makeRoom(int side, int transform, int windowW, int windowH) {
   dropFront();
   f = {ahb, (int)b.width, (int)b.height, (int)b.stride, win, scale, transform, {}, false};
   paint();
-  f.shown = true;
-  scFrontShow(ahb, win, f.w, f.h, transform);
+  f.shown = scFrontShow(ahb, win, f.w, f.h, transform);
 }
 
 // ---- the pictures: copied when the GPU is done with them, on a thread of their own
@@ -288,6 +288,12 @@ static void takePicture(const Job& j) {
   AHardwareBuffer_describe(j.ahb, &b);
   static std::vector<uint32_t> px;
   const int n = j.side;
+  {
+    std::lock_guard<std::mutex> lk(gMu);
+    const CompRef& of = gPicture.of;
+    if (gPicture.side == n && of.canvas == j.ref.canvas && of.buf == j.ref.buf && of.serial == j.ref.serial)
+      return paint();  // that very drawing
+  }
   if ((int)b.width != n || (int)b.height != n) return cursorCannot("its picture has another size");
   if (AHardwareBuffer_lock(j.ahb, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &mem) != 0 || !mem)
     return cursorCannot("its picture cannot be read");
@@ -311,6 +317,7 @@ static void takePicture(const Job& j) {
   std::swap(gPicture.px, px);
   gPicture.side = n;
   gPicture.at = at;
+  gPicture.of = j.ref;
   paint();
 }
 
@@ -376,7 +383,8 @@ void H_cursor(const v8::FunctionCallbackInfo<v8::Value>& a) {
       scFrontHide();
     } else {
       const int64_t down = llround(num(ctx, a[11]) + gRt->t0);
-      gCursor = {canvas, f(1), f(2), f(3), f(4), f(5), f(6), f(7), f(8), f(9), f(10), touchKey(down, (int)f(12))};
+      gCursor = {canvas, f(1), f(2), f(3), f(4), f(5), f(6), f(7), f(8), f(9), f(10), touchKey(down, (int)f(12)),
+          gRt->density};
     }
   }
   if (canvas != before)
@@ -392,7 +400,7 @@ extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nFinger(
   gTouch = touchKey(downTime, id);
   gX = x;
   gY = y;
-  if (gRt && followed() == gTouch) paint();
+  if (followed() == gTouch) paint();
 }
 
 // cursorLog() -> [[when it was drawn (CLOCK_MONOTONIC ms), x, y (window px, the middle), how long that took, ...],

@@ -64,6 +64,8 @@ online lobby). Only the members below were touched.
   had loaded leaves the file `starting` behind; the next one then takes nothing from there.
   Shader programs are kept as the driver's binaries (`programs.cc`, in `no_backup/`, which an update of the app
   leaves alone, for this driver only): they are compiled once per device, not in the first match after every update.
+  If the app ends while a start's programs are new to the driver, they are made again; after the third time they are no
+  longer kept for that driver.
   `tools/lab/boot.py` shows the timeline.
 - One JS/GL thread with a Looper; Android's native Choreographer drives requestAnimationFrame. Each canvas is a
   GL framebuffer; at the end of a frame the WebGL canvas and the 2D canvas are composited onto
@@ -187,6 +189,8 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
     where `cursor.cc` would have, and gives up when that goes on being wrong.
   - Then, and without SurfaceControl layers or where a buffer cannot be read or written (`cursorCannot`), the cursor is drawn
     with the frame, as the game has it. When a new version of the game is the reason, the player is told, once.
+  - The layer is in front of all the page draws. Where the page covers its whole canvas (the black between two batters)
+    the cursor is hidden; smaller things drawn after it, such as an effect that crosses it, are behind it here.
 - It is always drawn where the finger has been, never where it might be going. 1.0.3 carried the finger's way on to the
   time of display. It measured well with a machine's smooth movement (`latency.py`), but a hand trembles, and the shake
   came out 3 to 10 times as large. `trace.py` shows such things.

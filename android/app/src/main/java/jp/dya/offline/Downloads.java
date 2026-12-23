@@ -6,7 +6,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.HashSet;
@@ -167,7 +166,7 @@ final class Downloads {
         }
         long bytes = 0;
         try (InputStream in = conn.getInputStream();
-             OutputStream out = new FileOutputStream(item.dest)) {
+             FileOutputStream out = new FileOutputStream(item.dest)) {
             byte[] buf = new byte[32 * 1024];
             int n;
             while ((n = in.read(buf)) > 0) {
@@ -175,6 +174,7 @@ final class Downloads {
                 out.write(buf, 0, n);
                 bytes += n;
             }
+            out.getFD().sync();   // on the disk before SiteSync puts the copy in place
         }
         if (bytes == 0) {
             throw new FatalDownloadException("empty file " + item.name);

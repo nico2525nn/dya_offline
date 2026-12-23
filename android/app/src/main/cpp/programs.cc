@@ -56,6 +56,13 @@ static std::string gFile;
 // start finds this and does without the file.
 static std::string trying() { return gFile + "-trying"; }
 
+// The driver of each such crash since kept programs last worked. After the third one with the same driver it is not
+// given any: made again each time, they would end every other start. (Not after fewer: an app that is swiped away while
+// it starts looks the same.)
+static std::string crashes() { return gFile + "-crashes"; }
+
+constexpr size_t kCrashes = 3;
+
 static bool gTrying = false;
 static std::thread::id gThread;  // the JS thread: on another one the names are another context's
 static bool gRead = false, gNew = false;
@@ -89,6 +96,17 @@ static void readKept() {
     if (t) gDriver = hashBytes(t, strlen(t), gDriver);
   }
   gDriver = systemBuild(gDriver);
+  {
+    Mapped m(crashes());
+    size_t same = 0;
+    for (size_t i = 0; i + sizeof gDriver <= m.size(); i += sizeof gDriver)
+      same += !memcmp(m.data() + i, &gDriver, sizeof gDriver);
+    if (same >= kCrashes) {
+      LOGW("programs are not kept: this driver crashes with them");
+      gDriver = 0;
+      return;
+    }
+  }
   Mapped m(gFile);
   Head h;
   if (m.size() < sizeof h) return;
@@ -181,7 +199,10 @@ static bool take(GLuint n, uint64_t key) {
   if (!gTrying) {
     int fd = open(trying().c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
     gTrying = fd >= 0;
-    if (gTrying) close(fd);
+    if (gTrying) {
+      if (write(fd, &gDriver, sizeof gDriver) < 0) LOGW("no note of the driver");
+      close(fd);
+    }
   }
   glProgramBinary(n, k->second.format, k->second.data.data(), (GLsizei)k->second.data.size());
   glGetProgramiv(n, GL_LINK_STATUS, &ok);
@@ -252,13 +273,28 @@ void programsBegin(const std::string& dir, bool use) {
   gFile = dir.empty() ? "" : dir + "/programs";
   gTrying = false;
   if (gFile.empty()) return;
+  std::string driver;
+  {
+    Mapped m(trying());
+    if (m.size() == sizeof gDriver) driver.assign((const char*)m.data(), m.size());
+  }
   bool crashed = unlink(trying().c_str()) == 0;
-  if (crashed) LOGW("the kept programs were in use when the app ended: they are made again");
+  if (crashed) {
+    LOGW("the kept programs were in use when the app ended: they are made again");
+    int fd = open(crashes().c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+      if (write(fd, driver.data(), driver.size()) < 0) LOGW("no note of the crash");
+      close(fd);
+    }
+  }
   if (crashed || !use) unlink(gFile.c_str());
 }
 
 void programsWell() {
-  if (gTrying) unlink(trying().c_str());
+  if (gTrying) {
+    unlink(trying().c_str());
+    unlink(crashes().c_str());
+  }
   gTrying = false;
 }
 

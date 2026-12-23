@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, '../../../android/app/src/ma
 
 function context(name) {
   const c = { name, log: [], globalAlpha: 1, lineWidth: 1, strokeStyle: '#000', fillStyle: '#000', canvas: { width: 640, height: 1200, __canvasId: name === 'own' ? 7 : 1 } };
-  for (const f of ['setTransform', 'clearRect', 'arc', 'drawImage']) c[f] = (...a) => c.log.push([f, ...a]);
+  for (const f of ['setTransform', 'clearRect', 'fillRect', 'arc', 'drawImage']) c[f] = (...a) => c.log.push([f, ...a]);
   return c;
 }
 function game(more) {
@@ -40,7 +40,7 @@ const tests = {
   'it goes with the finger only while the game does'() {
     for (const [more, touch] of [[{ dmd: 3 }, { pageX: 100, pageY: 200, identifier: 0 }], [{}, { pageX: 101, pageY: 200, identifier: 0 }], [{}, null]]) {
       const t = game(more);
-      t.touch(touch, 1); t.G.__cursor(1); t.G.__cursor(2);
+      t.touch(touch, 1); t.G.__cursor(1); t.G.__cursor(2); t.frameEnd();
       assert.strictEqual(t.H.sent[0][4], 0);
     }
   },
@@ -54,8 +54,24 @@ const tests = {
     t.G.__cursor(1); t.G.__cursor(2); t.frameEnd();
     t.page.clearRect(0, 0, 640, 1200); t.frameEnd(); t.page.clearRect(0, 0, 640, 1200); t.frameEnd();
     assert.deepStrictEqual(t.H.sent.map((a) => a[0]), [7, -1]);
-    t.G.__cursor(1); t.G.__cursor(2); t.G.run_mode = 3; t.frameEnd();   // the pause menu: no more such frames
+    t.G.__cursor(1); t.G.__cursor(2); t.frameEnd(); t.G.run_mode = 3; t.frameEnd();   // the pause menu: no more such frames
     assert.deepStrictEqual(t.H.sent.map((a) => a[0]), [7, -1, 7, -1]);
+  },
+  'gone under what covers the whole picture'() {
+    for (const [alpha, fill, w, sent] of [[1, '#000', 640, []], [.5, '#000', 640, [7]], [1, 'rgba(0,0,0,.5)', 640, [7]], [1, '#000', 300, [7]]]) {
+      const t = game();
+      t.G.__cursor(1); t.G.__cursor(2);
+      t.page.globalAlpha = alpha; t.page.fillStyle = fill; t.page.fillRect(0, 0, w, 1200); t.frameEnd();
+      assert.deepStrictEqual(t.H.sent.map((a) => a[0]), sent);
+      assert.strictEqual(t.page.log.filter((l) => l[0] === 'fillRect').length, 1);
+    }
+    const t = game();   // it was there before: hidden once, and back afterwards
+    for (const black of [0, 1, 1, 0]) {
+      t.page.clearRect(0, 0, 640, 1200); t.G.__cursor(1); t.G.__cursor(2);
+      if (black) t.page.fillRect(0, 0, 640, 1200);
+      t.frameEnd();
+    }
+    assert.deepStrictEqual(t.H.sent.map((a) => a[0]), [7, -1, 7]);
   },
   'a display that cannot: as the game has it'() {
     const t = game(); t.H.can = false;
@@ -77,7 +93,7 @@ const tests = {
     const t = game();
     assert.strictEqual(t.cursorScript(m + b + 'x()};break};z()'), 'if(q){__cursor(1);spt_cs1_c(8,bat_x,bat_y,str_s);spt_cs1_c(8,bat_x,bat_y,str_s);__cursor(2);};a();__cursor(1);switch(opr_mode){case 1:if(bat_x!=-1){x()};break};__cursor(2);;z()');
     assert.strictEqual(fit('a();switch (opr_mode) { case 1: if (bat_x !== -1) { x() } }'), 1);   // written out, and no mark
-    for (const code of [b + 'x()}};' + b + 'x()}}', b + 'x(/}/)}}', b + 'x(`}`)}}', b + '/*}*/}}', b, 'if(a)switch(opr_mode){case 1:if(bat_x!=-1){x()}}']) assert.strictEqual(fit(code), 0, code);
+    for (const code of [b + 'x()}};' + b + 'x()}}', b + 'x(/}/)}}', b + 'x(`}`)}}', b + 'if(a)/}}/.test(x);y()}}', b + '/*}*/}}', b, 'if(a)switch(opr_mode){case 1:if(bat_x!=-1){x()}}']) assert.strictEqual(fit(code), 0, code);
   },
   'another way to move the cursor is noticed, a new batter is not'() {
     for (const [factor, wrong] of [[2, false], [1, true]]) {

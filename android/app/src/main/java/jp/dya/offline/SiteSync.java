@@ -3,6 +3,9 @@ package jp.dya.offline;
 
 import android.content.Context;
 import android.util.JsonReader;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -10,13 +13,13 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -206,6 +209,8 @@ final class SiteSync {
         ready.put("skipped", new JSONArray(skipped));
         writeFile(new File(staging, "ready.json"), ready.toString());
 
+        syncFolders(staging);   // a power cut after the swap finds all of it
+
         // Swap: current -> previous, staging -> current, then drop previous.
         File site = siteDir(c);
         File previous = previousDir(c);
@@ -219,6 +224,7 @@ final class SiteSync {
             }
             throw new IOException("could not install the site files");
         }
+        syncFolder(c.getFilesDir());
         deleteRecursively(previous);
     }
 
@@ -301,9 +307,30 @@ final class SiteSync {
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
             throw new IOException("cannot create " + parent);
         }
-        try (OutputStream out = new FileOutputStream(f)) {
+        try (FileOutputStream out = new FileOutputStream(f)) {
             out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
         }
+    }
+
+    /** The names in a folder are on the disk: what follows cannot get there before them. */
+    private static void syncFolder(File dir) {
+        try {
+            FileDescriptor fd = Os.open(dir.getPath(), OsConstants.O_RDONLY, 0);
+            try {
+                Os.fsync(fd);
+            } finally {
+                Os.close(fd);
+            }
+        } catch (ErrnoException e) {
+            Log.w(TAG, "a folder cannot be synced", e);
+        }
+    }
+
+    private static void syncFolders(File dir) {
+        File[] children = dir.listFiles();
+        if (children != null) for (File child : children) if (child.isDirectory()) syncFolders(child);
+        syncFolder(dir);
     }
 
     private static void deleteRecursively(File f) {
