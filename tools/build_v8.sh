@@ -42,6 +42,7 @@ cpu_of() { case "$1" in arm64-v8a) echo arm64 ;; x86_64) echo x64 ;; *) echo "un
 do_sync() {
   echo "== sync V8 $V8_VERSION ($V8_REV)"
   mkdir -p "$HOME_DIR"; cd "$HOME_DIR"
+  [ ! -d v8 ] || git -C v8 checkout -q -- src
   [ -d depot_tools ] || git clone -q --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
   check_disk
   cat > .gclient <<EOF
@@ -107,7 +108,16 @@ default_min_sdk_version = 26
 EOF
 }
 
+# Changes to V8 itself (tools/v8-patches/*.patch, each says why).
+do_patch() {
+  local p
+  for p in "$ROOT"/tools/v8-patches/*.patch; do
+    git -C "$HOME_DIR/v8" apply --reverse --check "$p" 2>/dev/null || git -C "$HOME_DIR/v8" apply "$p"
+  done
+}
+
 do_gen() {
+  do_patch
   cd "$HOME_DIR/v8"
   for abi in "${ABIS[@]}"; do
     local cpu; cpu=$(cpu_of "$abi")
@@ -154,6 +164,7 @@ do_dist() {
 # recording in its cache directory when the page ends.
 do_record() {
   local out=out/record-arm64-v8a d="$RECORD_DIR/dist/arm64-v8a"
+  do_patch
   cd "$HOME_DIR/v8"
   check_disk
   mkdir -p "$out"
