@@ -426,6 +426,7 @@ JNIEXPORT jstring JNICALL RTFN(nEval)(JNIEnv* e, jclass, jstring code) {
   } else {
     out = str(iso, r);
   }
+  gRt->rtFns.clear();  // tools/lab puts its own functions in place of some of __rt's
   afterTask();
   if (gRt->dirty) requestComposite();
   return jstr(e, out);
