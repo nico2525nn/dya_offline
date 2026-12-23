@@ -6,7 +6,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ColorSpace;
 import android.util.Log;
-import android.webkit.CookieManager;
 import android.widget.EditText;
 
 import java.io.File;
@@ -17,7 +16,6 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -133,7 +131,7 @@ public final class Host {
             case EMPTY:
                 return own(204, "text/plain", new byte[0]);
             case NETWORK:
-                return new HttpRequest(boot.userAgent, Boot.acceptLanguage(), WEBVIEW_COOKIES, u -> (HttpURLConnection) u.openConnection())
+                return new HttpRequest(boot.userAgent, Boot.acceptLanguage(), CookieStore.forRequests(boot.ctx), u -> (HttpURLConnection) u.openConnection())
                         .send(method, url, headers, body, credentials);
             default:
                 throw new IOException("blocked");
@@ -148,14 +146,6 @@ public final class Host {
     private static String ownHeaders(String type) {
         return "Access-Control-Allow-Origin: " + NetPolicy.ORIGIN + "\r\nCache-Control: no-store\r\nContent-Type: " + type;
     }
-
-    private static final HttpRequest.Cookies WEBVIEW_COOKIES = new HttpRequest.Cookies() {
-        @Override public String get(String url) { return CookieManager.getInstance().getCookie(url); }
-        @Override public void set(String url, List<String> setCookie) {
-            for (String c : setCookie) CookieManager.getInstance().setCookie(url, c);
-            CookieManager.getInstance().flush();
-        }
-    };
 
     // ------------------------------------------------------------ images
 

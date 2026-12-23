@@ -20,12 +20,15 @@ static void activeTexture(const FunctionCallbackInfo<Value>& a) {
 static void attachShader(const FunctionCallbackInfo<Value>& a) {
   if (!G(a)) return;
   glAttachShader(unwrap(a[0]), unwrap(a[1]));
+  programAttach(unwrap(a[0]), unwrap(a[1]));
 }
 
 static void bindAttribLocation(const FunctionCallbackInfo<Value>& a) {
   CTX;
   if (!G(a)) return;
-  glBindAttribLocation(unwrap(a[0]), U(1), str(a.GetIsolate(), a[2]).c_str());
+  std::string name = str(a.GetIsolate(), a[2]);
+  glBindAttribLocation(unwrap(a[0]), U(1), name.c_str());
+  programAttrib(unwrap(a[0]), U(1), name);
 }
 
 static void bindBuffer(const FunctionCallbackInfo<Value>& a) {
@@ -265,7 +268,7 @@ static void colorMask(const FunctionCallbackInfo<Value>& a) {
 
 static void compileShader(const FunctionCallbackInfo<Value>& a) {
   if (!G(a)) return;
-  glCompileShader(unwrap(a[0]));
+  shaderCompile(unwrap(a[0]));
 }
 
 static void createBuffer(const FunctionCallbackInfo<Value>& a) {
@@ -297,7 +300,9 @@ static void createRenderbuffer(const FunctionCallbackInfo<Value>& a) {
 static void createShader(const FunctionCallbackInfo<Value>& a) {
   CTX;
   if (!G(a)) return;
-  a.GetReturnValue().Set(wrap(a.GetIsolate(), glCreateShader(U(0)), K_SHADER));
+  GLuint s = glCreateShader(U(0));
+  shaderMade(s, U(0));
+  a.GetReturnValue().Set(wrap(a.GetIsolate(), s, K_SHADER));
 }
 
 static void createTexture(const FunctionCallbackInfo<Value>& a) {
@@ -346,6 +351,7 @@ static void deleteProgram(const FunctionCallbackInfo<Value>& a) {
   if (g->program == n) g->program = 0;
   replayForgetProgram(n);
   programForget(n);
+  programDeleted(n);
   glDeleteProgram(n);
 }
 
@@ -360,6 +366,7 @@ static void deleteRenderbuffer(const FunctionCallbackInfo<Value>& a) {
 static void deleteShader(const FunctionCallbackInfo<Value>& a) {
   if (!G(a)) return;
   glDeleteShader(unwrap(a[0]));
+  shaderDeleted(unwrap(a[0]));
 }
 
 static void deleteTexture(const FunctionCallbackInfo<Value>& a) {
@@ -402,6 +409,7 @@ static void depthRange(const FunctionCallbackInfo<Value>& a) {
 static void detachShader(const FunctionCallbackInfo<Value>& a) {
   if (!G(a)) return;
   glDetachShader(unwrap(a[0]), unwrap(a[1]));
+  programDetach(unwrap(a[0]), unwrap(a[1]));
 }
 
 static int capIndex(GLenum c) {
@@ -528,7 +536,7 @@ static void linkProgram(const FunctionCallbackInfo<Value>& a) {
   GLuint n = unwrap(a[0]);
   replayForgetProgram(n);
   programForget(n);
-  glLinkProgram(n);
+  programLink(n);
 }
 
 static void polygonOffset(const FunctionCallbackInfo<Value>& a) {
@@ -561,9 +569,7 @@ static void scissor(const FunctionCallbackInfo<Value>& a) {
 
 static void shaderSource(const FunctionCallbackInfo<Value>& a) {
   if (!G(a)) return;
-  std::string s = str(a.GetIsolate(), a[1]);
-  const char* p = s.c_str();
-  glShaderSource(unwrap(a[0]), 1, &p, nullptr);
+  shaderSource(unwrap(a[0]), str(a.GetIsolate(), a[1]));
 }
 
 static void stencilFunc(const FunctionCallbackInfo<Value>& a) {

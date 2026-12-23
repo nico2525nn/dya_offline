@@ -22,7 +22,7 @@ final class HttpRequest {
     static final int MAX_RESPONSE = 64 << 20;
     private static final int MAX_REDIRECTS = 20;
 
-    /** The cookie store (the WebView's; tests bring their own). */
+    /** The cookie store (CookieStore's; tests bring their own). */
     interface Cookies {
         String get(String url);
         void set(String url, List<String> setCookie);

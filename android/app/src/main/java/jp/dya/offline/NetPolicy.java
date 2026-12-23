@@ -22,7 +22,7 @@ import java.util.Locale;
 public final class NetPolicy {
 
     public static final String ORIGIN = "https://dya.jp";
-    static final String SITE_HOST = "dya.jp";
+    public static final String SITE_HOST = "dya.jp";
     /** The game's WebSocket server (also reached over https by socket.io). */
     public static final String SOCKET_HOST = "sv2.splaxserver.net";
     /** Accounts and results, the game server, and the IP check at the end of an online match. */

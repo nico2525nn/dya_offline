@@ -172,7 +172,9 @@ static void H_loaded(const v8::FunctionCallbackInfo<v8::Value>& a) {
 // keepCode(more) -> true while there is more to keep (codecache.cc)
 static void H_keepCode(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
-  a.GetReturnValue().Set(codeKeep(iso, a[0]->BooleanValue(iso)));
+  bool more = a[0]->BooleanValue(iso);
+  if (more) programsKeep();
+  a.GetReturnValue().Set(codeKeep(iso, more));
 }
 
 static void H_requestFrame(const v8::FunctionCallbackInfo<v8::Value>& a) { loopRequest(); }
