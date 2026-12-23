@@ -49,7 +49,7 @@ void H_fingerAhead(const v8::FunctionCallbackInfo<v8::Value>& a) {
   {
     std::lock_guard<std::mutex> lk(gMu);
     if (gPath.empty() || !gDiag.finger) return;
-    double after = 2 * displayInfo().vsyncMs;  // until the first frames were seen on the display
+    double after = 2 * vsyncMs();  // until the first frames were seen on the display
     if (gShown.size() >= 3) {
       std::deque<double> s = gShown;
       std::nth_element(s.begin(), s.begin() + s.size() / 2, s.end());

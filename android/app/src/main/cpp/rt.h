@@ -72,8 +72,13 @@ enum class CanvasKind { None, C2D, WebGL };
 // With SurfaceControl presentation (gDiag.sc) the colour buffer is an AHardwareBuffer (ahb, img:
 // EGLImage) that SurfaceFlinger shows directly. serial: unique per allocation (late releases of a
 // freed buffer are ignored).
+// msFbo: 2D canvases drawn straight into this buffer (msrtt), hasStencil: with the canvas' stencil attached.
+// copyOf: 2D canvases copied into it: the Canvas::pixels it shows.
 struct ShowBuf {
-  GLuint tex = 0, fbo = 0, ds = 0;
+  GLuint tex = 0, fbo = 0, msFbo = 0;
+  int w = 0, h = 0, transform = 0;
+  bool hasStencil = false;
+  uint64_t copyOf = 0;
   int refs = 0;
   unsigned serial = 0;
   void* ahb = nullptr;
@@ -88,20 +93,24 @@ struct Canvas {
   CanvasKind kind = CanvasKind::None;
   // shared: resolved, single-sample colour texture (premultiplied for 2D)
   GLuint tex = 0, fbo = 0;
-  // 2D: multisampled colour + stencil we draw into; resolved into tex when read
+  // 2D: the multisampled framebuffer tex is drawn through, and the stencil paths need (made on first use;
+  // shared with the presentation buffers). tex is made when something needs it (canvasResolve): a canvas that
+  // is only shown may be drawn straight into its presentation buffers.
   GLuint msFbo = 0, msColor = 0, msStencil = 0;
-  bool msDirty = false;
-  // WebGL drawing buffer depth/stencil
+  bool hasStencil = false;
+  unsigned texSerial = 0;  // tex's allocation
+  uint64_t pixels = 0;     // changes with the contents of tex
+  // WebGL: depth/stencil of the drawing buffer (one for all presentation buffers: it never outlives a frame)
   GLuint depthStencil = 0;
   bool changed = false;   // drawn since the last composite
   bool opaque = false;    // WebGL with alpha:false
   bool inLayers = false;  // shown by the compositor (drawing into it needs a new composite)
-  // Presentation. WebGL: drawing buffers (tex/fbo/depthStencil above are show[back]); the
+  // Presentation. WebGL: drawing buffers (tex/fbo above are show[back]); the
   // presented one is handed to the compositor and a free one becomes the new, cleared, back
-  // buffer (preserveDrawingBuffer: false). 2D: copies of tex taken when the canvas changed.
+  // buffer (preserveDrawingBuffer: false). 2D: what the canvas showed when it last changed.
   ShowBuf show[kShowBufs];
   int back = 0, shown = -1;
-  bool presentDirty = true;  // drawn since the last presentation
+  bool presentDirty = true;  // WebGL: drawn since the last presentation
   bool needClear = false;    // WebGL: the drawing buffer is to be cleared before its next use (done lazily)
   bool dsInvalid = false;    // WebGL: depth/stencil discarded (gDiag.invalidate) since the last clear of them
   void* ctx = nullptr;       // Canvas2D* or WebGL*
@@ -122,19 +131,23 @@ extern int gWebglRestores;
 bool gfxInitContext();           // EGL context with a pbuffer surface
 void gfxDestroy();               // drops the context (and every GL object)
 void canvasAllocate(Canvas* c);  // (re)create GL storage for the current size and kind
-void canvasResolve(Canvas* c);   // MSAA -> tex for 2D canvases
+void canvasResolve(Canvas* c);   // 2D: tex and fbo show everything drawn so far
 void canvasFree(Canvas* c);
 void canvasFreeShow(Canvas* c);  // 2D: drops the presentation copies
 GLuint imagePremulTexture(Image* img);
 
-// Draw a texture into the bound framebuffer: dst rect in framebuffer pixels (y down), src in texels.
-struct Quad {
-  float x0, y0, x1, y1;
-};
-
-void drawTextured(GLuint tex, int texW, int texH, const float m[6], float sx, float sy, float sw, float sh, float dx,
-    float dy, float dw, float dh, int fbW, int fbH, float alpha, bool opaque, bool flipSrcY, bool strict);
 GLuint compileProgram(const char* vs, const char* fs);
+// For c2d_draw.cc: the framebuffer to draw a 2D canvas' texture (buf -1) or presentation buffer through, and
+// what follows once it is drawn.
+GLuint canvasC2dTarget(Canvas* c, int buf, bool stencil);
+void canvasC2dDrawn(Canvas* c, int buf);
+
+// Small changes of a 2D canvas are drawn beside it and then copied in: a tiler has to read back all of a
+// framebuffer (Mali: every sample of it) before it can draw on. In the same place, as edges and texture
+// coordinates are rounded differently elsewhere.
+GLuint patchTarget(Canvas* c, bool stencil);                          // 0: not worth it on this GPU
+void patchCopy(Canvas* c, int buf, const int (*areas)[4], size_t n);  // x0, y0, x1, y1; y down
+void patchFree();
 
 // compositor.cc
 struct CompLayer {
@@ -175,11 +188,21 @@ void compWindowSize(int* w, int* h);
 void compSubmit(CompFrame&& f);
 std::vector<CompDone> compTakeDone(bool wait);
 void compPushDone(CompDone&& d);  // any thread (SurfaceControl completion callbacks)
-void compClearWindow();           // the window shows only the page background (layers are SurfaceControls)
+// tex into a w x h buffer: n areas of it, -1: all of it
+void compDrawTurned(GLuint tex, GLuint fbo, int w, int h, int transform, const int (*areas)[4], int n);
+void compClearWindow();  // the window shows only the page background (layers are SurfaceControls)
 CompStats compStats(bool reset);
 int compTid();
+
 // gfx.cc (presentation)
-GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs);  // texture to show (0 if none)
+// For the display's panel being mounted turned against the picture: the transform (ANATIVEWINDOW_TRANSFORM_*) a
+// buffer of w x h window pixels is to be shown with, its contents being turned the other way.
+struct Turn {
+  int transform = 0;  // 0: as the canvas is
+  int w = 0, h = 0;
+};
+
+GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs, const Turn& turn);  // texture to show (0 if none)
 void canvasRelease(Canvas* c, const CompRef& r);
 void releaseDone(std::vector<CompDone>&& done);  // GPU waits for the fences, then the buffers are free
 void releaseDoneWait();                          // blocks until the compositor or SurfaceFlinger frees a buffer
@@ -197,16 +220,18 @@ struct ScLayer {
   int bw, bh;
   float x, y, w, h;
   bool opaque;
+  int transform;
 };
 
 bool scSupported();
 bool scActive();                       // a SurfaceControl tree exists for the window
 bool scSetWindow(ANativeWindow* win);  // creates (or with nullptr tears down) the tree
 // Shows the layers (refs are taken over); returns refs that can be released now (already shown).
-// defer: the transaction is applied by scApplyDeferred (the next vsync) instead of now.
-std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer = false);
-void scApplyDeferred();
+std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers);
 void scSetVsync(int64_t id, double time);  // the frame's vsync: id (0: none) and time (ms)
+
+void scEarlyFlush();    // the GPU starts on what was drawn so far, which may be all of the frame
+void scOutdateFence();  // something the frame shows is drawn after that
 
 struct ScStats {
   double txns = 0, buffers = 0, ms = 0, releaseWaits = 0, fenceWaits = 0;
@@ -229,9 +254,18 @@ void webglLeaving();  // another user of GL takes over from WebGL (gDiag.invalid
 void installCanvas2D(v8::Isolate* iso, v8::Local<v8::Object> host);
 void* c2dCreate(Canvas* c);
 void c2dDestroy(void* c);  // a 2D canvas' context, when the canvas goes
-void c2dResetGLState();
 void c2dReset();
-void c2dFlush();  // draws the pending batch (before a canvas is read)
+// Brings the canvas' texture (buf -1) or a presentation buffer up to date; true if its pixels changed.
+bool c2dDraw(Canvas* c, int buf);
+bool c2dRedrawable(Canvas* c);            // everything shown was recorded since the last clear: any buffer can get it
+bool c2dDiffers(Canvas* c, int buf);      // the presentation buffer does not show what the canvas does
+void c2dCleared(Canvas* c);               // the canvas is empty again (its size was set)
+void c2dOverwritten(Canvas* c, int buf);  // a presentation buffer got other contents
+struct Turn;
+// A turned copy of the canvas' texture goes into a presentation buffer: what of the buffer must be drawn (x0, y0,
+// x1, y1 from its first pixel in memory; at most 4), -1: all of it. The buffer counts as up to date then.
+int c2dTurned(Canvas* c, int buf, const Turn& turn, int (*areas)[4]);
+void c2dTextureGoes(GLuint tex);  // before a texture 2D canvases may have drawn is deleted or changed
 
 // audio.cc
 void installAudio(v8::Isolate* iso, v8::Local<v8::Object> host);
@@ -269,10 +303,11 @@ struct Diag {
   bool frameLog = false;       // when frames start, are submitted and are shown (framelog.cc)
   bool finish = false;         // glFinish after each stage of a frame and time it (CPU wall)
   bool query = false;          // GPU time of each stage with GL_TIME_ELAPSED queries
+  int patch = -1;              // small changes of 2D canvases drawn beside them (patchTarget): -1 where it helps, 0, 1
+  bool c2dVerify = false;      // 2D canvases redrawn in parts are drawn again as a whole and compared (c2dWrong)
   bool noMsaa = false;         // 2D canvases without multisampling (diagnosis only: changes pixels)
-  bool invalidate = false;     // discard depth/stencil no longer needed (WebGL after presenting, 2D path stencil)
+  bool invalidate = true;      // depth/stencil of a finished 3D scene is not written to memory (webglLeaving)
   bool opaqueNoBlend = false;  // composite opaque layers without blending
-  bool ring = false;           // Canvas2D vertices through one buffer with sub-uploads instead of glBufferData per draw
   // Frame pacing: 0 a frame (requestAnimationFrame) on every vsync; 1 on every second vsync of a
   // display at 100 Hz or more; 2 the window asks for 60 Hz (ANativeWindow_setFrameRate, API 30+);
   // 3 no frame on the vsync right after a frame that drew, when two vsyncs fit in the page's own
@@ -280,19 +315,11 @@ struct Diag {
   int pacing = 3;  // default since 0.3.1
   // Presentation: 0 the runtime composes the canvases into the window and swaps; 1 SurfaceControl
   // layers (API 29+; the display scales and blends, no composite pass); falls back to 0 if unsupported
-  int sc = 1;           // default since 0.3.1; unsupported devices keep composing (see applySc)
-  bool scFail = false;  // pretend SurfaceControl cannot be made (tests the fallback)
-  // SurfaceControl with pacing 3 on fast displays: the frame's transaction goes to SurfaceFlinger on the
-  // vsync after it was drawn (the one without a frame), when its GPU work is done. Two buffers in one
-  // transaction are latched only once their fences signalled: applied right away, frames the GPU
-  // finished late were shown a vsync late (25 ms intervals at 120 Hz)
-  bool scDefer = false;
+  int sc = 1;       // default since 0.3.1; unsupported devices keep composing (see applySc)
+  int scTurn = -1;  // 2D layers turned to the panel's own orientation: -1 as the display says, 0 no, 3, 4, 7 this one
+  bool scFail = false;     // pretend SurfaceControl cannot be made (tests the fallback)
   bool scTimeline = true;  // transactions carry the frame's vsync id (API 33+)
-  // Displays at ~105 Hz or more keep composing: there SurfaceFlinger showed SurfaceControl frames one
-  // vsync early or late in turn (25 / 8 ms intervals for 30-40% of frames at 120 Hz, against 2% composed).
-  // scFast: use SurfaceControl there anyway
-  bool scFast = false;
-  int scUsage = 0;  // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
+  int scUsage = 0;         // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
   // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
   // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's), 2: only the slowest (measurement);
   // adpf: 0 every vsync's work against one vsync (Java's session before API 33), 1 native session, frames that draw against one vsync, 2
@@ -317,11 +344,12 @@ void adpfClose();
 double adpfReports();
 
 struct DiagStats {
-  double frames = 0, jsMs = 0, drawFinishMs = 0, compMs = 0, compFinishMs = 0, swapMs = 0, gpuDrawMs = 0, gpuCompMs = 0,
-         gpuFrames = 0, invalidated = 0, unsafe = 0;
+  double frames = 0, jsMs = 0, drawFinishMs = 0, compMs = 0, compFinishMs = 0, swapMs = 0, gpuDrawMs = 0, gpu2dMs = 0,
+         gpuCompMs = 0, gpuFrames = 0, invalidated = 0, unsafe = 0, c2dDraws = 0, c2dPixels = 0, c2dWrong = 0,
+         unchanged = 0;
 };
 
-void diagQueryBegin(int stage);  // 0: the frame's WebGL and 2D drawing, 1: composition
+void diagQueryBegin(int stage);  // 0: the frame's WebGL drawing, 1: a 2D canvas, 2: composition
 void diagQueryEnd();
 // framelog.cc (gDiag.frameLog)
 void flogBegin(double vsync, double start);

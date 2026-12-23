@@ -79,7 +79,8 @@ Under `android/app/src/main`:
   over `finger.h` (where the finger will be), `framelog.cc` (when frames are shown), shared through
   `runtime.h`. WebGL: `gl_binding.cc` and
   `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`). Canvas 2D: `canvas2d.cc`
-  (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`). `glq.h` is generated
+  (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`) and `c2d_list.h` (what a canvas shows, and
+  what of it changed). `glq.h` is generated
   (`tools/glqgen.py`); the rest is formatted with `clang-format` (`cpp/.clang-format`).
 - `java/.../rt/`: `NativeRuntime` (threads, frames, input), `Host` (what native code calls; one per
   page, its threads and sockets end with it),
@@ -88,7 +89,7 @@ Under `android/app/src/main`:
   the engines together; `NetPolicy` and `StoredFiles` are used by both engines.
 
 `tools/test.sh` runs what can be tested without a device: the patches, the prelude's networking,
-cookies and input in Node, the finger's prediction with the host's C++ compiler, and the network
+cookies and input in Node, the finger's prediction and what 2D canvases draw again with the host's C++ compiler, and the network
 policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, and the pixel comparison below, before a release.
 
 ### Threads and frames
@@ -97,9 +98,12 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   EGL context on a pbuffer), timers, input. Choreographer on this thread runs
   requestAnimationFrame callbacks with the vsync time.
 - Composition depends on the GPU (chosen from `GL_RENDERER` at start):
-  - **SurfaceControl layers (`sc.cc`)**: Android 10 and later on displays under about 105 Hz. Each
-    canvas' buffer goes to SurfaceFlinger as a layer of its own; nothing is composed or swapped here.
-  - **Other real GPUs and faster displays (inline)**: the JS thread draws the canvases onto the SurfaceView itself and
+  - **SurfaceControl layers (`sc.cc`)**: Android 10 and later. Each canvas' buffer goes to SurfaceFlinger as
+    a layer of its own; nothing is composed or swapped here. Where the panel is mounted turned against
+    the picture (many tablets), display hardware may turn the 3D scene but not a translucent layer over it, and
+    SurfaceFlinger then draws both with the GPU for every frame. On Android 12L and later the 2D canvas is
+    therefore turned and scaled to the panel's own pixels here, when it changed.
+  - **Other real GPUs (inline)**: the JS thread draws the canvases onto the SurfaceView itself and
     swaps, right after the frame's callbacks. Swapping costs about 1 ms there, so a second thread
     would only add work: no second context, no copies, no fences. 2D canvases are drawn from
     their own textures; the WebGL drawing buffer still alternates between two buffers like
@@ -109,6 +113,10 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
     renderer. The JS thread hands over a frame (textures + a GL fence); a newer frame replaces
     one not yet drawn. WebGL drawing buffers rotate (up to three); a 2D canvas is copied when it
     changed.
+  - One vsync, at most one submission to the GPU where the 2D canvas did not change: the 3D scene goes when the
+    page turns to 2D, and the fence made then is the frame's.
+  - The depth buffer is discarded when the 3D scene is done, so tiles of it are never written to memory; there is
+    one for all drawing buffers. (Should a page ever draw on without clearing it, it is kept from then on.)
   - Either way, a WebGL buffer that becomes the drawing buffer after presentation is cleared
     lazily, at its next use; three.js's full `clear()` at the start of a frame replaces that
     clear, so there is no extra render pass.
@@ -122,7 +130,13 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
 - From the finger to the display: moves are asked for unbuffered (`requestUnbufferedDispatch`).
   Android otherwise keeps them until the UI thread's next vsync callback, which runs just after
   this thread's frame of that vsync has begun, so every move was shown a frame late.
-- With SurfaceControl the GPU gets the 3D scene as soon as the page goes on to 2D (`batchFor`), not at the frame's end.
+- With SurfaceControl the GPU gets the 3D scene as soon as the page goes on to 2D (`drew` in `c2d_draw.cc`), not at the
+  frame's end.
+- What did not change is not shown again: a page that draws the same picture in every frame (the menus do) costs
+  neither GPU nor display work.
+- three.js' physical material computes a light probe and environment reflections in every pixel, also without either.
+  `21-shaders.js` takes both out of the shader source while it goes to GL. Checked on Adreno 660, Mali-G57 and
+  SwiftShader: the same pixels, bit for bit.
 - With SurfaceControl on displays up to about 75 Hz a frame starts as late as it can afford
   (`latestart.cc`): a frame that just misses SurfaceFlinger's pick-up would lie around for most of a
   vsync period, and that time is spent before the frame instead, which then has newer touches.
@@ -138,6 +152,10 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
 
 ### Canvas 2D details that follow Chrome
 
+- Drawing is recorded, not done: a canvas is the list of steps since it was last cleared (or covered by an opaque
+  rectangle). When it is shown or read, the list is compared with the one the buffer was drawn from, and only up to
+  four rectangles around the differences are drawn again. The game draws its whole overlay for every frame, and
+  mostly the same one. What cannot be drawn again later (a canvas as image, a texture about to go) is drawn at once.
 - Quads (images, rectangles, text) are batched; paths use stencil-then-cover on 4x MSAA
   (`EXT_multisampled_render_to_texture` on tilers, a resolve blit elsewhere).
 - Images: premultiplied like Skia ((c·a+127)/255); sampling clamped to the source rectangle.
@@ -219,6 +237,10 @@ through the menus into batting or fielding (`px.py`, compared with `pxcmp.py`), 
 be checked for identical output. `perf.py` measures the same session: JS thread CPU per frame,
 CPU per thread, V8 profile self time by script and function, heap and GC, and WebGL/Canvas2D calls
 per frame. Nothing of it goes into the APK; outputs go to `build/lab`.
+
+`__host.diag({c2dVerify:true})` draws every 2D canvas that was redrawn in parts again as a whole, and counts the
+pixels that differ (`c2dWrong` in `__host.stats()`, expected 0). `__host.diag({query:true})` times 3D, 2D and
+composition on the GPU where it has timer queries (Adreno; not Mali).
 
 `latency.py` measures how far the bat lags behind the finger: a virtual touch panel (the device's
 `hid` command, so touches take the real way through the kernel) moves up and down, the runtime logs

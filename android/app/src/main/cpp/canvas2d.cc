@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Canvas 2D over GLES: the subset the game uses (docs/native-runtime.md). Each canvas draws into a 4x
-// multisampled framebuffer; paths are filled with stencil-then-cover (non-zero winding), images and
-// text are textured quads. Text is rasterized by the platform (Android Paint, Skia) and cached.
+// Canvas 2D over GLES: the subset the game uses (docs/native-runtime.md). Drawing is recorded; what changed
+// is drawn when the canvas is shown or read, through a 4x multisampled framebuffer: paths are filled with
+// stencil-then-cover (non-zero winding), images and text are textured quads. Text is rasterized by the
+// platform (Android Paint, Skia) and cached.
 // This file: the JavaScript bindings and the context object; see c2d.h for the layers below.
 #include <algorithm>
 #include <cmath>
@@ -18,14 +19,14 @@ using v8::Value;
 
 static v8::Global<v8::FunctionTemplate> gTpl;
 
-void c2dResetGLState() { webglRestoreState(); }
-
 // ---------------------------------------------------------------- bindings
 
 // Every method and accessor goes through gate(): the receiver must be a context object made by
 // contextObject (the Signature checks that) whose canvas still exists; the context then is gCur
 // for the call (saved and restored, so a nested call from a toString() does not change it).
 static Canvas2D* gCur = nullptr;
+static int gLastId = -1;  // the canvas of the last call, found without a lookup
+static Canvas2D* gLast = nullptr;
 
 static Canvas2D* C(const FunctionCallbackInfo<Value>&) { return gCur; }
 
@@ -36,10 +37,15 @@ static void gate(const FunctionCallbackInfo<Value>& a) {
   if (self->InternalFieldCount() < 1) return;
   auto v = self->GetInternalField(0).As<Value>();
   if (!v->IsInt32()) return;
-  Canvas* cv = canvasById(v.As<v8::Int32>()->Value());
-  if (!cv || cv->kind != CanvasKind::C2D || !cv->ctx) return;
+  const int id = v.As<v8::Int32>()->Value();
+  if (id != gLastId) {
+    Canvas* cv = canvasById(id);
+    if (!cv || cv->kind != CanvasKind::C2D || !cv->ctx) return;
+    gLastId = id;
+    gLast = (Canvas2D*)cv->ctx;
+  }
   Canvas2D* prev = gCur;
-  gCur = (Canvas2D*)cv->ctx;
+  gCur = gLast;
   F(a);
   gCur = prev;
 }
@@ -49,7 +55,7 @@ static void illegalConstructor(const FunctionCallbackInfo<Value>& a) {
 }
 
 #define CTXN auto ctx = a.GetIsolate()->GetCurrentContext()
-#define N(i) ((float)num(ctx, a[i]))
+#define N(i) (a[i]->IsNumber() ? (float)a[i].As<v8::Number>()->Value() : (float)num(ctx, a[i]))
 
 static void save(const FunctionCallbackInfo<Value>& a) {
   auto c = C(a);
@@ -187,13 +193,13 @@ static void fill(const FunctionCallbackInfo<Value>& a) {
   for (auto& s : c->path)
     if (s.pts.size() >= 3) polys.push_back(s.pts);
   bool evenOdd = a.Length() > 0 && a[0]->IsString() && str(a.GetIsolate(), a[0]) == "evenodd";
-  fillPolygons(c, polys, c->s.fill, evenOdd);
+  addPolygons(c, polys, c->s.fill, evenOdd);
 }
 
 static void stroke(const FunctionCallbackInfo<Value>& a) {
   auto c = C(a);
   Polygons polys = strokeOutline(c->path, c->s);
-  if (!polys.empty()) fillPolygons(c, polys, c->s.stroke);
+  addPolygons(c, polys, c->s.stroke);
 }
 
 static bool gRawText = false;  // tests: text coverage without the gamma step
@@ -205,12 +211,11 @@ static void fillRect(const FunctionCallbackInfo<Value>& a) {
   auto c = C(a);
   float x = N(0), y = N(1), w = N(2), h = N(3);
   if (!(w != 0 && h != 0) || !std::isfinite(x + y + w + h)) return;
-  batchFor(c, 0);
-  Pt p0 = xf(c->s, x, y), p1 = xf(c->s, x + w, y), p2 = xf(c->s, x, y + h), p3 = xf(c->s, x + w, y + h);
-  float q[4][2] = {{p0.x, p0.y}, {p1.x, p1.y}, {p2.x, p2.y}, {p3.x, p3.y}};
-  float col[4];
-  premulColor(c->s.fill, c->s.alpha, col);
-  pushQuad(q, 0, 0, 0, 0, col, kNoClamp, QUAD_COLOR);
+  Op o;
+  o.kind = OP_COLOR;
+  memcpy(o.clamp, kNoClamp, sizeof o.clamp);
+  premulColor(c->s.fill, c->s.alpha, o.col);
+  addQuad(c, o, {xf(c->s, x, y), xf(c->s, x + w, y), xf(c->s, x, y + h), xf(c->s, x + w, y + h)});
 }
 
 static void strokeRect(const FunctionCallbackInfo<Value>& a) {
@@ -229,7 +234,7 @@ static void strokeRect(const FunctionCallbackInfo<Value>& a) {
 
 static void clearRect(const FunctionCallbackInfo<Value>& a) {
   CTXN;
-  clearRectGL(C(a), N(0), N(1), N(2), N(3));
+  addClear(C(a), N(0), N(1), N(2), N(3));
 }
 
 static v8::Eternal<v8::String> kImgId, kCanvasId;
@@ -252,7 +257,7 @@ static void drawImage(const FunctionCallbackInfo<Value>& a) {
     th = im->h;
   } else if (src->Get(ctx, kCanvasId.Get(iso)).ToLocal(&v) && v->IsNumber()) {
     Canvas* sc = canvasById((int)num(ctx, v));
-    if (!sc || !sc->tex || sc == c->canvas) return;
+    if (!sc || sc->kind == CanvasKind::None || sc == c->canvas) return;
     if (sc->kind == CanvasKind::C2D)
       canvasResolve(sc);
     else
@@ -324,9 +329,6 @@ static void drawImage(const FunctionCallbackInfo<Value>& a) {
     sh = th - sy;
   }
   if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
-  batchFor(c, tex);
-  Pt p0 = xf(c->s, dx, dy), p1 = xf(c->s, dx + dw, dy), p2 = xf(c->s, dx, dy + dh), p3 = xf(c->s, dx + dw, dy + dh);
-  float q[4][2] = {{p0.x, p0.y}, {p1.x, p1.y}, {p2.x, p2.y}, {p3.x, p3.y}};
   float u0 = sx / tw, u1 = (sx + sw) / tw, v0 = sy / th, v1 = (sy + sh) / th;
   if (flip) {
     v0 = 1.0f - v0;
@@ -337,44 +339,48 @@ static void drawImage(const FunctionCallbackInfo<Value>& a) {
   float cl[4] = {std::min(u0, u1) + hu, std::min(v0, v1) + hv, std::max(u0, u1) - hu, std::max(v0, v1) - hv};
   if (cl[0] > cl[2]) cl[0] = cl[2] = (u0 + u1) * 0.5f;
   if (cl[1] > cl[3]) cl[1] = cl[3] = (v0 + v1) * 0.5f;
-  float al = c->s.alpha;
-  float col[4] = {al, al, al, al};
-  pushQuad(q, u0, v0, u1, v1, col, cl, QUAD_IMAGE);
+  Op o;
+  o.tex = tex;
+  o.uv[0] = u0, o.uv[1] = v0, o.uv[2] = u1, o.uv[3] = v1;
+  std::fill_n(o.col, 4, c->s.alpha);
+  memcpy(o.clamp, cl, sizeof cl);
+  addImage(c, o, {xf(c->s, dx, dy), xf(c->s, dx + dw, dy), xf(c->s, dx, dy + dh), xf(c->s, dx + dw, dy + dh)}, flip);
 }
 
 static void fillText(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
   CTXN;
   auto c = C(a);
-  std::string text = str(iso, a[0]);
-  if (text.empty()) return;
+  Local<v8::String> text;
+  if (!a[0]->ToString(ctx).ToLocal(&text) || !text->Length()) return;
+  const uint32_t id = textId(iso, text);
   State& s = c->s;
   float x = N(1), y = N(2);
   float scale = sqrtf(fabsf(s.m[0] * s.m[3] - s.m[1] * s.m[2]));
   if (scale <= 0) return;
-  if (s.textAlign == "center" || s.textAlign == "right" || s.textAlign == "end") {
-    float width = measure(text, s.fontPx, s.bold, s.letterPx);
-    x -= s.textAlign == "center" ? width / 2 : width;
+  if (s.textAlign == ALIGN_CENTER || s.textAlign == ALIGN_RIGHT || s.textAlign == ALIGN_END) {
+    const Measured* m = measure(iso, text, id, s);
+    float width = m ? m->width : 0;
+    x -= s.textAlign == ALIGN_CENTER ? width / 2 : width;
   }
-  if (s.textBaseline == "top")
-    y += s.fontPx * 0.88f;
-  else if (s.textBaseline == "middle")
-    y += s.fontPx * 0.35f;
-  else if (s.textBaseline == "bottom")
-    y -= s.fontPx * 0.12f;
+  if (s.textBaseline == BASE_TOP)
+    y += s.font->px * 0.88f;
+  else if (s.textBaseline == BASE_MIDDLE)
+    y += s.font->px * 0.35f;
+  else if (s.textBaseline == BASE_BOTTOM)
+    y -= s.font->px * 0.12f;
   bool axis = s.m[1] == 0 && s.m[2] == 0 && s.m[0] > 0 && s.m[3] > 0;
   Pt o = xf(s, x, y);
   // like Skia's axis-aligned text: x in quarter pixels (the fraction goes to the rasterizer),
   // the baseline on a whole pixel
   float bx = floorf(o.x), by = axis ? floorf(o.y + 0.5f) : floorf(o.y);
-  float fx = axis ? roundf((o.x - bx) * 4) / 4 : 0, fy = 0;
+  float fx = axis ? roundf((o.x - bx) * 4) / 4 : 0;
   if (fx >= 1) {
     bx += 1;
     fx = 0;
   }
-  const TextEntry t = textEntry(text, s.fontPx * scale, s.bold, s.letterPx * scale, fx, fy);
+  const TextEntry t = textEntry(iso, text, id, s, scale, fx);
   if (!t.ok) return;
-  batchFor(c, 0);
   float dm[6];
   if (axis) {
     dm[0] = 1;
@@ -391,23 +397,24 @@ static void fillText(const FunctionCallbackInfo<Value>& a) {
     dm[4] = o.x - (dm[0] * t.ox + dm[2] * t.oy);
     dm[5] = o.y - (dm[1] * t.ox + dm[3] * t.oy);
   }
-  float pts[4][2] = {{0, 0}, {(float)t.w, 0}, {0, (float)t.h}, {(float)t.w, (float)t.h}};
-  float q[4][2];
-  for (int i = 0; i < 4; i++) {
-    q[i][0] = dm[0] * pts[i][0] + dm[2] * pts[i][1] + dm[4];
-    q[i][1] = dm[1] * pts[i][0] + dm[3] * pts[i][1] + dm[5];
-  }
+  auto at = [&](float px, float py) -> Pt {
+    return {dm[0] * px + dm[2] * py + dm[4], dm[1] * px + dm[3] * py + dm[5]};
+  };
+  const float w = (float)t.w, h = (float)t.h;
   const float A = (float)kAtlas;
   float u0 = t.x / A, v0 = t.y / A, u1 = (t.x + t.w) / A, v1 = (t.y + t.h) / A;
-  float cl[4] = {u0 + 0.5f / A, v0 + 0.5f / A, u1 - 0.5f / A, v1 - 0.5f / A};
-  float col[4];
-  premulColor(s.fill, s.alpha, col);
+  Op op;
+  op.kind = OP_TEXT;
+  op.uv[0] = u0, op.uv[1] = v0, op.uv[2] = u1, op.uv[3] = v1;
+  op.clamp[0] = u0 + 0.5f / A, op.clamp[1] = v0 + 0.5f / A, op.clamp[2] = u1 - 0.5f / A, op.clamp[3] = v1 - 0.5f / A;
+  premulColor(s.fill, s.alpha, op.col);
   // Skia picks the text gamma table from the paint luminance, quantized to 3 bits
   int R = (int)lroundf(s.fill.r * 255), Gc = (int)lroundf(s.fill.g * 255), Bc = (int)lroundf(s.fill.b * 255);
   int lum = (R * 54 + Gc * 183 + Bc * 19) >> 8;
   int idx = lum >> 5;
   int srcI = (idx << 5) | (idx << 2) | (idx >> 1);
-  pushQuad(q, u0, v0, u1, v1, col, cl, QUAD_TEXT, gRawText ? -1.0f : srcI / 255.0f);
+  op.aux = gRawText ? -1.0f : srcI / 255.0f;
+  addQuad(c, op, {at(0, 0), at(w, 0), at(0, h), at(w, h)});
 }
 
 static void strokeText(const FunctionCallbackInfo<Value>& a) {}  // not used by the game
@@ -465,36 +472,63 @@ static void getImageData(const FunctionCallbackInfo<Value>& a) {
   a.GetReturnValue().Set(o);
 }
 
+static v8::Eternal<v8::String> kWidth;
+
+// The same text gives the same object, frozen: a TextMetrics' attributes are read-only in browsers too.
 static void measureText(const FunctionCallbackInfo<Value>& a) {
   auto iso = a.GetIsolate();
-  auto ctx = iso->GetCurrentContext();
-  auto c = C(a);
-  float w = measure(str(iso, a[0]), c->s.fontPx, c->s.bold, c->s.letterPx);
+  CTXN;
+  Local<v8::String> text;
+  if (!a[0]->ToString(ctx).ToLocal(&text)) return;
+  Measured* m = measure(iso, text, textId(iso, text), C(a)->s);
+  if (m && !m->metrics.IsEmpty()) {
+    a.GetReturnValue().Set(m->metrics);
+    return;
+  }
   auto o = v8::Object::New(iso);
-  o->Set(ctx, v8str(iso, "width"), v8::Number::New(iso, w)).Check();
+  o->Set(ctx, kWidth.Get(iso), v8::Number::New(iso, m ? m->width : 0)).Check();
+  if (m) {
+    o->SetIntegrityLevel(ctx, v8::IntegrityLevel::kFrozen).Check();
+    m->metrics.Reset(iso, o);
+  }
   a.GetReturnValue().Set(o);
 }
 
 // ---- properties
 
-#define PROP_STR(name, field)                                             \
-  static void get_##name(const FunctionCallbackInfo<Value>& a) {          \
-    a.GetReturnValue().Set(v8str(a.GetIsolate(), C(a)->s.field.c_str())); \
-  }
-PROP_STR(globalCompositeOperation, comp)
-PROP_STR(lineCap, lineCap)
-PROP_STR(lineJoin, lineJoin)
-PROP_STR(font, font)
-PROP_STR(textAlign, textAlign)
-PROP_STR(textBaseline, textBaseline)
-PROP_STR(letterSpacing, letterSpacing)
+// One of a few words; others are ignored.
+template <typename T, size_t K>
+static void setWord(const FunctionCallbackInfo<Value>& a, const char* const (&words)[K], T* dst) {
+  std::string v = str(a.GetIsolate(), a[0]);
+  for (size_t i = 0; i < K; i++)
+    if (v == words[i]) *dst = (T)i;
+}
+
+#define PROP_WORD(name, field, words)                                    \
+  static void get_##name(const FunctionCallbackInfo<Value>& a) {         \
+    a.GetReturnValue().Set(v8str(a.GetIsolate(), words[C(a)->s.field])); \
+  }                                                                      \
+  static void set_##name(const FunctionCallbackInfo<Value>& a) { setWord(a, words, &C(a)->s.field); }
+PROP_WORD(globalCompositeOperation, comp, kComps)
+PROP_WORD(lineCap, lineCap, kLineCaps)
+PROP_WORD(lineJoin, lineJoin, kLineJoins)
+PROP_WORD(textAlign, textAlign, kTextAligns)
+PROP_WORD(textBaseline, textBaseline, kTextBaselines)
+
+static void get_font(const FunctionCallbackInfo<Value>& a) {
+  a.GetReturnValue().Set(v8str(a.GetIsolate(), C(a)->s.font->css.c_str()));
+}
+
+static void get_letterSpacing(const FunctionCallbackInfo<Value>& a) {
+  a.GetReturnValue().Set(v8str(a.GetIsolate(), C(a)->s.spacing->css.c_str()));
+}
 
 static void get_fillStyle(const FunctionCallbackInfo<Value>& a) {
-  a.GetReturnValue().Set(v8str(a.GetIsolate(), C(a)->s.fill.css.c_str()));
+  a.GetReturnValue().Set(v8str(a.GetIsolate(), cssOf(C(a)->s.fill).c_str()));
 }
 
 static void get_strokeStyle(const FunctionCallbackInfo<Value>& a) {
-  a.GetReturnValue().Set(v8str(a.GetIsolate(), C(a)->s.stroke.css.c_str()));
+  a.GetReturnValue().Set(v8str(a.GetIsolate(), cssOf(C(a)->s.stroke).c_str()));
 }
 
 static void get_globalAlpha(const FunctionCallbackInfo<Value>& a) { a.GetReturnValue().Set(C(a)->s.alpha); }
@@ -507,35 +541,27 @@ static void get_imageSmoothingEnabled(const FunctionCallbackInfo<Value>& a) {
   a.GetReturnValue().Set(C(a)->s.smoothing);
 }
 
-// The game sets the same few colours and fonts thousands of times a second: parsed values are
-// kept for the last strings seen (compared as V8 strings, without converting them).
+// The game sets the same few colours and fonts thousands of times a second: what a string means is kept by
+// its hash (V8 computes that once per string). false: a browser would ignore the string.
 template <typename T>
 struct StrCache {
   struct E {
     v8::Global<v8::String> k;
     T v;
-    bool ok;
+    bool ok = false;
   };
 
-  E e[16];
-  int next = 0;
+  E e[64];
 
-  bool find(v8::Isolate* iso, Local<Value> s, T* out, bool* ok) {
-    for (auto& x : e)
-      if (!x.k.IsEmpty() && x.k.Get(iso)->StrictEquals(s)) {
-        *out = x.v;
-        *ok = x.ok;
-        return true;
-      }
-    return false;
-  }
-
-  void put(v8::Isolate* iso, Local<Value> s, const T& v, bool ok) {
-    E& x = e[next];
-    next = (next + 1) % 16;
-    x.k.Reset(iso, s.As<v8::String>());
-    x.v = v;
-    x.ok = ok;
+  template <typename Parse>
+  bool get(v8::Isolate* iso, Local<v8::String> s, T* out, Parse parse) {
+    E& x = e[(uint32_t)s->GetIdentityHash() % 64];
+    if (x.k.IsEmpty() || !x.k.Get(iso)->StringEquals(s)) {
+      x.ok = parse(str(iso, s), &x.v);
+      x.k.Reset(iso, s);
+    }
+    if (x.ok) *out = x.v;
+    return x.ok;
   }
 
   void clear() {
@@ -544,33 +570,10 @@ struct StrCache {
 };
 
 static StrCache<Color> gColorCache;
-
-struct FontVal {
-  std::string font;
-  float px;
-  bool bold;
-};
-
-static StrCache<FontVal> gFontCache;
-
-static void clearStrCaches() {
-  gColorCache.clear();
-  gFontCache.clear();
-}
+static StrCache<const Font*> gFontCache;
 
 static void setColor(const FunctionCallbackInfo<Value>& a, Color* dst) {
-  if (!a[0]->IsString()) return;
-  auto iso = a.GetIsolate();
-  Color c;
-  bool ok;
-  if (gColorCache.find(iso, a[0], &c, &ok)) {
-    if (ok) *dst = c;
-    return;
-  }
-  c = *dst;
-  ok = parseColor(str(iso, a[0]), &c);
-  gColorCache.put(iso, a[0], c, ok);
-  if (ok) *dst = c;
+  if (a[0]->IsString()) gColorCache.get(a.GetIsolate(), a[0].As<v8::String>(), dst, parseColor);
 }
 
 static void set_fillStyle(const FunctionCallbackInfo<Value>& a) { setColor(a, &C(a)->s.fill); }
@@ -595,70 +598,18 @@ static void set_miterLimit(const FunctionCallbackInfo<Value>& a) {
   if (v > 0) C(a)->s.miterLimit = v;
 }
 
-static void set_globalCompositeOperation(const FunctionCallbackInfo<Value>& a) {
-  std::string v = str(a.GetIsolate(), a[0]);
-  static const char* ok[] = {
-      "source-over", "lighter", "copy", "destination-out", "destination-in", "source-atop", "destination-over", "xor"};
-  for (auto o : ok)
-    if (v == o) {
-      C(a)->s.comp = v;
-      return;
-    }
-}
-
-static void set_lineCap(const FunctionCallbackInfo<Value>& a) {
-  std::string v = str(a.GetIsolate(), a[0]);
-  if (v == "butt" || v == "round" || v == "square") C(a)->s.lineCap = v;
-}
-
-static void set_lineJoin(const FunctionCallbackInfo<Value>& a) {
-  std::string v = str(a.GetIsolate(), a[0]);
-  if (v == "miter" || v == "round" || v == "bevel") C(a)->s.lineJoin = v;
-}
-
 static void set_font(const FunctionCallbackInfo<Value>& a) {
-  auto iso = a.GetIsolate();
-  State& st = C(a)->s;
-  if (!a[0]->IsString()) {
-    parseFont(st, str(iso, a[0]));
-    return;
-  }
-  FontVal f;
-  bool ok;
-  if (gFontCache.find(iso, a[0], &f, &ok)) {
-    if (ok) {
-      st.font = f.font;
-      st.fontPx = f.px;
-      st.bold = f.bold;
-    }
-    return;
-  }
-  State tmp = st;
-  tmp.fontPx = -1;
-  parseFont(tmp, str(iso, a[0]));
-  ok = tmp.fontPx > 0;
-  if (ok) {
-    st.font = tmp.font;
-    st.fontPx = tmp.fontPx;
-    st.bold = tmp.bold;
-  }
-  gFontCache.put(iso, a[0], {tmp.font, tmp.fontPx, tmp.bold}, ok);
+  CTXN;
+  Local<v8::String> v;
+  if (!a[0]->ToString(ctx).ToLocal(&v)) return;
+  gFontCache.get(a.GetIsolate(), v, &C(a)->s.font, [](const std::string& css, const Font** f) {
+    *f = fontOf(css);
+    return *f != nullptr;
+  });
 }
-
-static void set_textAlign(const FunctionCallbackInfo<Value>& a) { C(a)->s.textAlign = str(a.GetIsolate(), a[0]); }
-
-static void set_textBaseline(const FunctionCallbackInfo<Value>& a) { C(a)->s.textBaseline = str(a.GetIsolate(), a[0]); }
 
 static void set_letterSpacing(const FunctionCallbackInfo<Value>& a) {
-  std::string v = str(a.GetIsolate(), a[0]);
-  auto c = C(a);
-  if (v.size() > 2 && v.compare(v.size() - 2, 2, "px") == 0) {
-    c->s.letterSpacing = v;
-    c->s.letterPx = strtof(v.c_str(), nullptr);
-  } else if (v == "normal") {
-    c->s.letterSpacing = "0px";
-    c->s.letterPx = 0;
-  }
+  if (auto v = spacingOf(str(a.GetIsolate(), a[0]))) C(a)->s.spacing = v;
 }
 
 static void set_imageSmoothingEnabled(const FunctionCallbackInfo<Value>& a) {
@@ -667,7 +618,9 @@ static void set_imageSmoothingEnabled(const FunctionCallbackInfo<Value>& a) {
 
 void c2dReset() {  // the GL context is going away with all its objects
   gTpl.Reset();
-  clearStrCaches();
+  gColorCache.clear();
+  gFontCache.clear();
+  gLastId = -1;
   drawReset();
   textReset();
 }
@@ -675,6 +628,7 @@ void c2dReset() {  // the GL context is going away with all its objects
 void* c2dCreate(Canvas* cv) {
   auto c = new Canvas2D();
   c->canvas = cv;
+  drawAdd(c);
   return c;
 }
 
@@ -683,6 +637,7 @@ void c2dDestroy(void* p) {
   if (!c) return;
   drawForget(c);
   if (gCur == c) gCur = nullptr;
+  gLastId = -1;
   delete c;
 }
 
@@ -736,6 +691,7 @@ void installCanvas2D(v8::Isolate* iso, Local<v8::Object> host) {
   };
   for (auto& p : props) proto->SetAccessorProperty(v8str(iso, p.n), method(p.g), method(p.s));
   gTpl.Reset(iso, ft);
+  kWidth.Set(iso, v8::String::NewFromUtf8Literal(iso, "width", v8::NewStringType::kInternalized));
   kImgId.Set(iso, v8::String::NewFromUtf8Literal(iso, "__imgId", v8::NewStringType::kInternalized));
   kCanvasId.Set(iso, v8::String::NewFromUtf8Literal(iso, "__canvasId", v8::NewStringType::kInternalized));
   host->Set(ctx, v8str(iso, "CanvasRenderingContext2D"), ft->GetFunction(ctx).ToLocalChecked()).Check();

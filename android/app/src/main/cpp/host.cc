@@ -69,7 +69,6 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
 // Frees everything nCreate made (also after it failed half way).
 static void destroyRuntime(JNIEnv* e) {
   if (gDiag.glThread) {
-    c2dFlush();
     glq::stop();
     gDiag.glThread = false;
   }
@@ -227,10 +226,10 @@ JNIEXPORT void JNICALL RTFN(nStart)(JNIEnv* e, jclass) {
   if (gRt->dirty) requestComposite();
 }
 
-JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
+JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface, jint turn) {
   if (!gRt) return;
   v8::HandleScope hs(gRt->iso);
-  presentSetWindow(surface ? ANativeWindow_fromSurface(e, surface) : nullptr);
+  presentSetWindow(surface ? ANativeWindow_fromSurface(e, surface) : nullptr, turn);
 }
 
 // Touches wait in Java's queue: the next frame fetches them.

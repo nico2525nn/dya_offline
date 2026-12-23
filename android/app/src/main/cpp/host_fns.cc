@@ -291,7 +291,7 @@ static void H_canvasSize(const v8::FunctionCallbackInfo<v8::Value>& a) {
     if (c->kind == CanvasKind::WebGL)
       webglBeginCanvasUse(c);
     else
-      c2dResetGLState();
+      webglRestoreState();
     gRt->dirty = true;
   }
 }
@@ -392,7 +392,10 @@ static void H_imageFree(const v8::FunctionCallbackInfo<v8::Value>& a) {
   int id = (int)num(a.GetIsolate()->GetCurrentContext(), a[0]);
   Image* im = imageById(id);
   if (!im) return;
-  if (im->premulTex) glDeleteTextures(1, &im->premulTex);
+  if (im->premulTex) {
+    c2dTextureGoes(im->premulTex);
+    glDeleteTextures(1, &im->premulTex);
+  }
   gRt->images.erase(id);
 }
 

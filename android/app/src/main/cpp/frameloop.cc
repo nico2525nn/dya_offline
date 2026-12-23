@@ -39,7 +39,7 @@ static void frame(int64_t frameTimeNanos, int64_t vsyncId, void* generation) {
     gPosted = true;  // asked for again on resume
     return;
   }
-  double vsync = frameTimeNanos / 1e6, period = displayInfo().vsyncMs;
+  double vsync = frameTimeNanos / 1e6, period = vsyncMs();
   // The thread was busy for a period or more: the frame belongs to the last vsync that has been, as
   // Java's Choreographer has it. (The id would name one that is over.)
   double late = monoMs() - vsync;

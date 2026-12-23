@@ -75,11 +75,12 @@ struct Stats {
 extern Stats gStats;
 
 // ---- present.cc: frames, pacing, compositing
-void presentSetWindow(ANativeWindow* win);  // takes over the reference; nullptr: the surface goes
+// Takes over the reference; nullptr: the surface goes. turn: the display's buffer transform hint.
+void presentSetWindow(ANativeWindow* win, int turn);
 void presentReset();                        // the runtime ends
 void composite();
 void requestComposite();  // something visible changed outside an animation frame
-void applySc();           // after gDiag.sc / scFail / scFast or the display's refresh rate changed
+void applySc();           // after gDiag.sc / scFail changed
 void applyFrameRate();    // after gDiag.pacing changed
 bool runFrame(double ts);  // one vsync's frame at time ts (CLOCK_MONOTONIC ms); true: another is wanted
 
@@ -91,11 +92,6 @@ void loopPause(bool);       // the app is in the background: no frames
 void loopTouches();         // the next frame fetches touches from Java
 void loopReportWork(bool);  // Java wants to know how long each frame's work took
 
-struct DisplayInfo {
-  double vsyncMs;
-  bool fast;
-};
-
-DisplayInfo displayInfo();
+double vsyncMs();  // the display's period, 0: not known yet
 
 }  // namespace rt

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 
 #include "c2d.h"
 
@@ -71,21 +72,33 @@ bool parseColor(const std::string& in, Color* c) {
   c->g = g;
   c->b = b;
   c->a = a;
-  // serialization like browsers: #rrggbb when opaque, rgba(...) otherwise
-  char buf[64];
-  int R = (int)lroundf(r * 255), G = (int)lroundf(g * 255), Bl = (int)lroundf(b * 255);
-  if (a >= 1)
-    snprintf(buf, sizeof buf, "#%02x%02x%02x", R, G, Bl);
-  else {
-    char as[16];
-    snprintf(as, sizeof as, "%g", roundf(a * 1000) / 1000);
-    snprintf(buf, sizeof buf, "rgba(%d, %d, %d, %s)", R, G, Bl, as);
-  }
-  c->css = buf;
   return true;
 }
 
-void parseFont(State& s, const std::string& f) {
+std::string cssOf(const Color& c) {
+  char buf[64];
+  int r = (int)lroundf(c.r * 255), g = (int)lroundf(c.g * 255), b = (int)lroundf(c.b * 255);
+  if (c.a >= 1)
+    snprintf(buf, sizeof buf, "#%02x%02x%02x", r, g, b);
+  else {
+    char as[16];
+    snprintf(as, sizeof as, "%g", roundf(c.a * 1000) / 1000);
+    snprintf(buf, sizeof buf, "rgba(%d, %d, %d, %s)", r, g, b, as);
+  }
+  return buf;
+}
+
+const Font kDefaultFont;
+const Spacing kNoSpacing;
+
+// Values that are not there yet are made; pointers to them stay good.
+template <typename T>
+static const T* keep(const std::string& css, const T& v) {
+  static std::unordered_map<std::string, T> known;
+  return &known.emplace(css, v).first->second;
+}
+
+const Font* fontOf(const std::string& f) {
   // "[bold ]<n>px <family>"  (the only form the game uses); keep the rest of CSS font syntax out
   float px = -1;
   bool bold = false;
@@ -100,10 +113,14 @@ void parseFont(State& s, const std::string& f) {
     if (q == std::string::npos) break;
     p = q + 1;
   }
-  if (px <= 0) return;  // invalid font strings are ignored, like browsers
-  s.font = f;
-  s.fontPx = px;
-  s.bold = bold;
+  if (!(px > 0)) return nullptr;
+  return keep(f, Font{f, px, bold});
+}
+
+const Spacing* spacingOf(const std::string& v) {
+  if (v == "normal") return &kNoSpacing;
+  if (v.size() <= 2 || v.compare(v.size() - 2, 2, "px") != 0) return nullptr;
+  return keep(v, Spacing{v, strtof(v.c_str(), nullptr)});
 }
 
 }  // namespace rt::c2d

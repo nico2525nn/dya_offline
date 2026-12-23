@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <cmath>
 
 #include "runtime.h"
 
@@ -24,8 +25,22 @@ void applyFrameRate() {
   if (gDebugLog) LOGI("frame rate request %s: %d", gDiag.pacing == 2 ? "60" : "none", r);
 }
 
+// What the window shows where the canvases are composed here: the same again is not drawn again.
+struct Shown {
+  GLuint tex;
+  uint64_t pixels;
+  float x, y, w, h;
+
+  bool operator==(const Shown& o) const {
+    return tex == o.tex && pixels == o.pixels && x == o.x && y == o.y && w == o.w && h == o.h;
+  }
+};
+
+static std::vector<Shown> gShown;
+
 // Another window or way to show frames: what was measured about frames no longer holds.
 static void forgetTimes() {
+  gShown.clear();
   lateReset();
   fingerReset();
   flogReset();
@@ -34,11 +49,9 @@ static void forgetTimes() {
 // gDiag.sc: show buffers become hardware buffers (or plain textures again) and the window gets
 // (or loses) its SurfaceControl layers. WebGL drawing buffers start again cleared (the page draws
 // every frame); 2D canvases keep their contents (only their presentation copies change).
-static bool gFastDisplay = false;  // vsync under 9.5 ms
-
 void applySc() {
   forgetTimes();
-  bool want = gDiag.sc == 1 && (!gFastDisplay || gDiag.scFast) && scSupported() && gfxRgbxOpaque();
+  bool want = gDiag.sc == 1 && scSupported() && gfxRgbxOpaque();
   scSetWindow(nullptr);
   releaseDone(compTakeDone(false));
   if (want != gfxScBuffers()) {
@@ -56,9 +69,21 @@ void applySc() {
   gRt->dirty = true;
 }
 
-DisplayInfo displayInfo() { return {gVsyncMs, gFastDisplay}; }
+double vsyncMs() { return gVsyncMs; }
 
-void presentSetWindow(ANativeWindow* win) {
+// Where the panel is mounted turned (tablets), the display hardware has to turn the layers too, and it does that
+// for the 3D scene but not for a translucent layer above it: SurfaceFlinger then draws both together with the
+// GPU for every frame. A 2D canvas is turned and scaled here instead, only when it changed.
+static int gPanelTurn = 0;  // the transform of a buffer that reaches the panel as it is
+
+static int layerTurn() { return gDiag.scTurn >= 0 ? gDiag.scTurn : gPanelTurn; }
+
+void presentSetWindow(ANativeWindow* win, int turn) {
+  // what the display will do to every layer; ours undo it beforehand
+  gPanelTurn = turn == ANATIVEWINDOW_TRANSFORM_ROTATE_90    ? ANATIVEWINDOW_TRANSFORM_ROTATE_270
+               : turn == ANATIVEWINDOW_TRANSFORM_ROTATE_270 ? ANATIVEWINDOW_TRANSFORM_ROTATE_90
+               : turn == ANATIVEWINDOW_TRANSFORM_ROTATE_180 ? ANATIVEWINDOW_TRANSFORM_ROTATE_180
+                                                            : 0;
   forgetTimes();
   if (scActive()) {
     scSetWindow(nullptr);
@@ -82,7 +107,7 @@ void presentReset() {
     gWindow = nullptr;
   }
   gLastVsync = gVsyncMs = gLastRun = 0;
-  gFastDisplay = gLastDrew = gCompositeRequested = false;
+  gLastDrew = gCompositeRequested = false;
 }
 
 // Something visible changed outside an animation frame (timer, input, network): like a browser,
@@ -93,95 +118,85 @@ void requestComposite() {
   loopRequest();
 }
 
-// Hands the visible canvases to the compositor thread (which draws and swaps on its own).
-void composite() {
-  gWebglDrew = false;  // goes with the frame
-  if (!compHasWindow()) return;
-  int sw, sh;
-  compWindowSize(&sw, &sh);
-  double t0 = monoMs();
-  // buffers the compositor has finished with can be drawn into again (after its GPU reads)
-  releaseDone(compTakeDone(false));
-  c2dFlush();
-  CompFrame f;
-  float d = gRt->density;
-  if (scActive()) {
-    // SurfaceControl: each layer's buffer goes to the display as it is (no composite pass, no swap)
-    if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
-    diagQueryBegin(1);
-    std::vector<ScLayer> sl;
-    for (auto& l : gRt->layers) {
-      Canvas* c = canvasById(l.canvas);
-      if (!c || c->kind == CanvasKind::None || l.w <= 0 || l.h <= 0) continue;
-      if (!canvasPresent(c, &f.refs)) continue;
-      CompRef r = f.refs.back();
-      void* ahb = c->show[r.buf].ahb;
-      if (!ahb) {
-        canvasRelease(c, r);
-        f.refs.pop_back();
-        continue;
-      }
-      sl.push_back({r, ahb, c->w > 0 ? c->w : 1, c->h > 0 ? c->h : 1, l.x * d, l.y * d, l.w * d, l.h * d,
-          c->kind == CanvasKind::WebGL && c->opaque});
-      c->changed = false;
-    }
-    webglRestoreState();
-    diagQueryEnd();
-    // pacing 3 on a fast display: the next vsync has no frame, the transaction goes then
-    bool defer = gDiag.scDefer && gDiag.pacing == 3 && gVsyncMs > 0 && gVsyncMs < 8.5;
-    if (defer) loopRequest();  // a vsync callback comes to apply it
-    for (auto& r : scPresent(sl, defer)) {
-      Canvas* rc = canvasById(r.canvas);
-      if (rc) canvasRelease(rc, r);
-    }
-    gStats.composites++;
-    gStats.compositeMs += monoMs() - t0;
-    gRt->dirty = false;
-    gRt->layersChanged = false;
-    return;
+static void releaseRefs(const std::vector<CompRef>& refs) {
+  for (auto& r : refs) {
+    Canvas* c = canvasById(r.canvas);
+    if (c) canvasRelease(c, r);
   }
-  if (compInline()) {
-    if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
-    // same context: the canvases' own textures are drawn as they are, in order
-    for (auto& l : gRt->layers) {
-      Canvas* c = canvasById(l.canvas);
-      if (!c || c->kind == CanvasKind::None || !c->tex || l.w <= 0 || l.h <= 0) continue;
-      GLuint tex;
-      if (c->kind == CanvasKind::C2D) {
-        canvasResolve(c);
-        tex = c->tex;
-      }  // drawn in order: no copy needed
-      else
-        tex = canvasPresent(c, &f.refs);  // WebGL keeps its buffer swap (cleared after it is shown)
-      if (!tex) continue;
-      f.layers.push_back({tex, l.x * d, l.y * d, l.w * d, l.h * d, c->kind == CanvasKind::WebGL && c->opaque});
-      c->changed = false;
-    }
-    webglRestoreState();
-    compDrawInline(f);
-    for (auto& r : f.refs) {
-      Canvas* rc = canvasById(r.canvas);
-      if (rc) canvasRelease(rc, r);
-    }
-    gStats.composites++;
-    gStats.compositeMs += monoMs() - t0;
-    gRt->dirty = false;
-    gRt->layersChanged = false;
-    return;
-  }
+}
+
+static void presentLayers(CompFrame& f) {
+  const float d = gRt->density;
+  if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
+  std::vector<ScLayer> sl;
+  std::vector<Shown> shown;
   for (auto& l : gRt->layers) {
     Canvas* c = canvasById(l.canvas);
     if (!c || c->kind == CanvasKind::None || l.w <= 0 || l.h <= 0) continue;
-    GLuint tex = canvasPresent(c, &f.refs);
+    const bool opaque = c->kind == CanvasKind::WebGL && c->opaque;  // alpha:false
+    Turn turn;
+    if (scActive() && c->kind == CanvasKind::C2D && layerTurn()) {
+      turn.transform = layerTurn();
+      turn.w = lroundf((l.x + l.w) * d) - lroundf(l.x * d);  // the frame scPresent gives it
+      turn.h = lroundf((l.y + l.h) * d) - lroundf(l.y * d);
+    }
+    GLuint tex;
+    if (c->kind == CanvasKind::C2D && !scActive() && compInline()) {  // same context, drawn in order: no copy needed
+      canvasResolve(c);
+      tex = c->tex;
+    } else
+      tex = canvasPresent(c, &f.refs, turn);  // WebGL keeps its buffer swap (cleared after it is shown)
     if (!tex) continue;
-    // WebGL with alpha:false is opaque
-    f.layers.push_back({tex, l.x * d, l.y * d, l.w * d, l.h * d, c->kind == CanvasKind::WebGL && c->opaque});
     c->changed = false;
+    if (!scActive()) {
+      f.layers.push_back({tex, l.x * d, l.y * d, l.w * d, l.h * d, opaque});
+      shown.push_back({tex, c->pixels, l.x * d, l.y * d, l.w * d, l.h * d});
+      continue;
+    }
+    CompRef r = f.refs.back();
+    void* ahb = c->show[r.buf].ahb;
+    if (!ahb) {
+      canvasRelease(c, r);
+      f.refs.pop_back();
+      continue;
+    }
+    // GL rows are stored bottom first: a canvas' own buffer is shown mirrored vertically
+    const int transform = turn.transform ? turn.transform : ANATIVEWINDOW_TRANSFORM_MIRROR_VERTICAL;
+    const ShowBuf& b = c->show[r.buf];
+    sl.push_back({r, ahb, b.w, b.h, l.x * d, l.y * d, l.w * d, l.h * d, opaque, transform});
   }
-  webglRestoreState();
+  if (scActive()) {
+    // SurfaceControl: each layer's buffer goes to the display as it is (no composite pass, no swap)
+    releaseRefs(scPresent(sl));
+    return;
+  }
+  if (shown == gShown) {
+    gDiagStats.unchanged++;
+    releaseRefs(f.refs);
+    return;
+  }
+  gShown = std::move(shown);
+  if (compInline()) {
+    webglRestoreState();
+    compDrawInline(f);
+    releaseRefs(f.refs);
+    return;
+  }
   f.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
   glFlush();
   compSubmit(std::move(f));
+}
+
+// Shows the visible canvases as they are now.
+void composite() {
+  if (gWebglDrew) scOutdateFence();
+  gWebglDrew = false;  // goes with the frame
+  if (!compHasWindow()) return;
+  double t0 = monoMs();
+  // buffers the compositor has finished with can be drawn into again (after its GPU reads)
+  releaseDone(compTakeDone(false));
+  CompFrame f;
+  presentLayers(f);
   gStats.composites++;
   gStats.compositeMs += monoMs() - t0;
   gRt->dirty = false;
@@ -198,22 +213,11 @@ bool runFrame(double ts) {
     }
   }
   gLastVsync = ts;
-  {
-    bool fast = gVsyncMs > 0 && gVsyncMs < 9.5;
-    if (fast != gFastDisplay) {
-      gFastDisplay = fast;
-      if (gDiag.sc == 1 && !gDiag.scFast) {
-        v8::HandleScope hs(gRt->iso);
-        applySc();
-      }
-    }
-  }
   bool skip = gDiag.pacing == 1 && gVsyncMs > 0 && gVsyncMs < 10 && gLastRun > 0 && ts - gLastRun < gVsyncMs * 1.5;
   if (gDiag.pacing == 3 && gLastDrew && gVsyncMs > 0 && gVsyncMs < 8.5 && ts - gLastRun < gVsyncMs * 1.5) skip = true;
   if (skip) {
     double ts0 = monoMs();
-    scApplyDeferred();  // the frame drawn on the previous vsync
-    gStats.paced++;     // this vsync gets no animation frame; anything already changed is still shown
+    gStats.paced++;  // this vsync gets no animation frame; anything already changed is still shown
     gCompositeRequested = false;
     if (gRt->dirty) {
       v8::HandleScope hs(gRt->iso);
@@ -222,7 +226,6 @@ bool runFrame(double ts) {
     adpfFrame(false, monoMs() - ts0, gVsyncMs);
     return true;
   }
-  scApplyDeferred();
   gLastRun = ts;
   gLastDrew = false;
   gCompositeRequested = false;
@@ -248,7 +251,6 @@ bool runFrame(double ts) {
   bool drew = gRt->dirty;
   double w1 = monoMs();
   if (drew && (gDiag.finish || gDiag.query)) {
-    c2dFlush();  // the frame's 2D drawing belongs to this stage
     diagQueryEnd();
     if (gDiag.finish) {
       glFinish();

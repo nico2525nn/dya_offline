@@ -13,6 +13,7 @@ var CURSOR_EDITS = [   // dya.js: [from, to]
 ];
 function editScript(rel, code) {
   if (rel !== 'dya.js') return code;
+  lightProbes = code.indexOf('LightProbe') >= 0;   // 21-shaders.js
   var out = code;
   for (var i = 0; i < CURSOR_EDITS.length; i++) {
     var parts = out.split(CURSOR_EDITS[i][0]);

@@ -210,7 +210,11 @@ static void checkFramebufferStatus(const FunctionCallbackInfo<Value>& a) {
 }
 
 static inline void checkDs(WebGL* g) {
-  if (g->canvas->dsInvalid && !g->framebuffer && (g->caps[CAP_DEPTH] || g->caps[CAP_STENCIL])) gDiagStats.unsafe++;
+  if (g->canvas->dsInvalid && !g->framebuffer && (g->caps[CAP_DEPTH] || g->caps[CAP_STENCIL])) {
+    if (!gDiagStats.unsafe++) LOGW("depth used after it was discarded: kept from now on");
+    gDiag.invalidate = false;
+    g->canvas->dsInvalid = false;
+  }
 }
 
 static void clear(const FunctionCallbackInfo<Value>& a) {

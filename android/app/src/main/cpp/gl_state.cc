@@ -186,7 +186,9 @@ int gWebglRestores = 0;
 
 void webglRestoreState() { gGLOwner = GL_OWNER_NONE; }
 
-void webglBeginCanvasUse(Canvas* c) { gGLOwner = GL_OWNER_NONE; }
+void webglBeginCanvasUse(Canvas* c) {
+  if (gGLOwner == GL_OWNER_WEBGL && gCurGL && gCurGL->canvas == c) applyFramebuffer(gCurGL);
+}
 
 void webglReset() {
   textureReset();
@@ -200,9 +202,9 @@ void webglReset() {
   gObjTpl.Reset();
 }
 
-// gDiag.invalidate: when another user of GL takes over while the drawing buffer is bound, its
-// depth/stencil are discarded (the frame's 3D drawing is done); a later draw that would read them
-// before they are cleared again is counted (gDiagStats.unsafe): measurements only.
+// The frame's 3D drawing is done (another user of GL takes over, or it is shown): its depth/stencil are
+// discarded, or every tile of them is written to memory for nobody. A page that goes on drawing without
+// clearing them first would see it: checkDs in gl_binding.cc then ends this for good.
 void webglLeaving() {
   WebGL* g = gCurGL;
   if (!gDiag.invalidate || !g || g->framebuffer || g->canvas->dsInvalid || !g->canvas->changed) return;
