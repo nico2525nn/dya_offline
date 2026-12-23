@@ -751,6 +751,7 @@ GLuint compileProgram(const char* vs, const char* fs) {
     return s;
   };
   GLuint p = glCreateProgram();
+  if (programTake(p, hashBytes(fs, strlen(fs), hashBytes(vs, strlen(vs))))) return p;
   GLuint v = sh(GL_VERTEX_SHADER, vs), f = sh(GL_FRAGMENT_SHADER, fs);
   glAttachShader(p, v);
   glAttachShader(p, f);

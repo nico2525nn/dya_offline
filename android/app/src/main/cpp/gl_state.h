@@ -203,6 +203,19 @@ struct ProgramValues {
 };
 
 ProgramValues* programValues(GLuint program);             // null: not linked
+// programs.cc: shaders and programs as the page makes them, compiled and linked when they have to be
+void shaderMade(GLuint shader, GLenum type);
+void shaderSource(GLuint shader, std::string source);
+const std::string* shaderSourceOf(GLuint shader);
+void shaderCompile(GLuint shader);
+bool shaderCompiled(GLuint shader);  // compiles it now if it is to be; false: no need to, it was fine before
+void shaderDeleted(GLuint shader);
+void programAttach(GLuint program, GLuint shader);
+void programDetach(GLuint program, GLuint shader);
+void programAttrib(GLuint program, GLuint index, const std::string& name);
+void programLink(GLuint program);
+void programDeleted(GLuint program);
+
 void programForget(GLuint program);                       // linked again or deleted
 void uploadUniform(const Uniform& u, const uint32_t* v);  // to the program in use
 void uniformReset();

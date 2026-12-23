@@ -33,10 +33,11 @@ static void removeAll(const std::string& dir) {
   closedir(d);
 }
 
-void earlyBegin(const std::string& dir) {
+bool earlyBegin(const std::string& dir) {
   gDir = dir;
   mkdir(gDir.c_str(), 0700);
-  if (access(marker().c_str(), F_OK) == 0) {
+  bool well = access(marker().c_str(), F_OK) != 0;
+  if (!well) {
     LOGW("the last start did not end well: nothing is taken from it");
     removeAll(gDir);
   }
@@ -45,6 +46,7 @@ void earlyBegin(const std::string& dir) {
     gDir.clear();  // no place to keep anything
   else
     close(fd);
+  return well;
 }
 
 void earlyDone() {

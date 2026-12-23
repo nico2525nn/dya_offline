@@ -165,7 +165,8 @@ public final class NativeRuntime {
     public void prepare(boolean debug, int v8Workers) {
         js.post(() -> {
             boolean ok = !closing && load()
-                    && nPrepare(app.getAssets(), siteDir, new File(app.getCodeCacheDir(), "start").getPath(), density, displayHz(), debug, v8Workers);
+                    && nPrepare(app.getAssets(), siteDir, new File(app.getCodeCacheDir(), "start").getPath(),
+                            app.getNoBackupFilesDir().getPath(), density, displayHz(), debug, v8Workers);
             Host h = page.join();
             if (h == null) {   // destroy() came first
                 destroyed = true;
@@ -416,7 +417,7 @@ public final class NativeRuntime {
 
     // ------------------------------------------------------------ natives (libdyart)
 
-    static native boolean nPrepare(AssetManager assets, String siteDir, String keepDir, float density, float hz, boolean debug, int v8Workers);
+    static native boolean nPrepare(AssetManager assets, String siteDir, String keepDir, String lastingDir, float density, float hz, boolean debug, int v8Workers);
     static native boolean nCreate(Host host, String bootJson);
     static native void nStart();
     static native void nSurface(Surface surface, Surface layers, int turn);

@@ -62,6 +62,8 @@ online lobby). Only the members below were touched.
   `code_cache/start/` (`early.cc`): the compiled code of the scripts (`codecache.cc`) and which pictures
   the page asks for (`pictures.cc`, decoded ahead on other threads). A start that ended before the page
   had loaded leaves the file `starting` behind; the next one then takes nothing from there.
+  Shader programs are kept as the driver's binaries (`programs.cc`, in `no_backup/`, which an update of the app
+  leaves alone, for this driver only): they are compiled once per device, not in the first match after every update.
   `tools/lab/boot.py` shows the timeline.
 - One JS/GL thread with a Looper; Android's native Choreographer drives requestAnimationFrame. Each canvas is a
   GL framebuffer; at the end of a frame the WebGL canvas and the 2D canvas are composited onto

@@ -109,6 +109,7 @@ static void destroyRuntime(JNIEnv* e) {
   gRt->canvases.clear();
   gRt->images.clear();
   webglReset();
+  programsReset();
   c2dReset();
   diagReset();
   settleReset();
@@ -181,7 +182,7 @@ static bool startV8(AAssetManager* am, int workers) {
 // What a page needs that does not depend on it: V8, GL, an empty context with the bindings, and what can be
 // done ahead. debug: the app is debuggable. v8Workers: V8's worker pool (0: default).
 JNIEXPORT jboolean JNICALL RTFN(nPrepare)(JNIEnv* e, jclass, jobject assets, jstring siteDir, jstring keepDir,
-    jfloat density, jfloat hz, jboolean debug, jint v8Workers) {
+    jstring lastingDir, jfloat density, jfloat hz, jboolean debug, jint v8Workers) {
   // One runtime per process: a previous one that is still alive (its thread blocked) is not
   // reused from another thread; the caller falls back to the WebView.
   if (gRt) {
@@ -195,7 +196,7 @@ JNIEXPORT jboolean JNICALL RTFN(nPrepare)(JNIEnv* e, jclass, jobject assets, jst
   }
   AAssetManager* am = AAssetManager_fromJava(e, assets);
   bootMark("prepare");
-  earlyBegin(fromJ(e, keepDir));
+  bool well = earlyBegin(fromJ(e, keepDir));
   if (!startV8(am, v8Workers)) return JNI_FALSE;
   bootMark("V8 ready");
   thrSet(0, gettid());  // now: V8's own threads, made above, are not to take its place on the fast cores
@@ -203,6 +204,7 @@ JNIEXPORT jboolean JNICALL RTFN(nPrepare)(JNIEnv* e, jclass, jobject assets, jst
   gRt->vm = gVm;
   gRt->density = density;
   gRt->siteDir = fromJ(e, siteDir);
+  programsBegin(fromJ(e, lastingDir), well);
   picturesBegin(gRt->siteDir + "/game");
   v8::Isolate::CreateParams p;
   p.array_buffer_allocator = gRt->allocator = v8::ArrayBuffer::Allocator::NewDefaultAllocator();

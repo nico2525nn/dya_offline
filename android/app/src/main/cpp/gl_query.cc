@@ -358,7 +358,7 @@ static void getProgramParameter(const FunctionCallbackInfo<Value>& a) {
 static void getShaderInfoLog(const FunctionCallbackInfo<Value>& a) {
   if (!G(a)) return;
   char log[4096] = {0};
-  glGetShaderInfoLog(unwrap(a[0]), sizeof log, nullptr, log);
+  if (shaderCompiled(unwrap(a[0]))) glGetShaderInfoLog(unwrap(a[0]), sizeof log, nullptr, log);
   a.GetReturnValue().Set(v8str(a.GetIsolate(), log));
 }
 
@@ -367,6 +367,10 @@ static void getShaderParameter(const FunctionCallbackInfo<Value>& a) {
   if (!G(a)) return;
   GLint v = 0;
   GLenum p = U(1);
+  if (p == GL_COMPILE_STATUS && !shaderCompiled(unwrap(a[0]))) {
+    a.GetReturnValue().Set(true);
+    return;
+  }
   glGetShaderiv(unwrap(a[0]), p, &v);
   if (p == GL_COMPILE_STATUS || p == GL_DELETE_STATUS)
     a.GetReturnValue().Set((bool)v);
@@ -389,9 +393,11 @@ static void getShaderPrecisionFormat(const FunctionCallbackInfo<Value>& a) {
 
 static void getShaderSource(const FunctionCallbackInfo<Value>& a) {
   if (!G(a)) return;
-  std::vector<char> s(65536);
-  glGetShaderSource(unwrap(a[0]), (GLsizei)s.size(), nullptr, s.data());
-  a.GetReturnValue().Set(v8str(a.GetIsolate(), s.data()));
+  auto s = shaderSourceOf(unwrap(a[0]));
+  if (s)
+    a.GetReturnValue().Set(v8str(a.GetIsolate(), s->c_str()));
+  else
+    a.GetReturnValue().SetEmptyString();
 }
 
 static void getUniformLocation(const FunctionCallbackInfo<Value>& a) {

@@ -11,7 +11,7 @@
 namespace rt {
 
 // early.cc
-void earlyBegin(const std::string& dir);  // JS thread, when a page starts
+bool earlyBegin(const std::string& dir);  // JS thread, when a page starts; false: the last start did not end well
 const std::string& earlyDir();            // "": keep nothing (the last start did not get through with it)
 void earlyDone();                         // the page has loaded: what was kept is good
 // On one of a few threads, in order; they end when there is nothing to do. urgent: the JS thread will soon wait for it.
@@ -59,5 +59,12 @@ void pictureAskFile(int id, const std::string& file);    // the same for a store
 bool pictureAgain(Image* img);                           // decodes img->from, now
 void picturesKeep();                                     // the page has loaded: remembers what it asked for
 void picturesReset();                                    // the page ends
+
+// programs.cc: compiled shader programs, in a directory that stays when the app is updated
+void programsBegin(const std::string& dir, bool use);  // use: what is kept there
+void programsKeep();                                   // JS thread: writes what is new; takes some ms
+void programsReset();
+// Loads what is kept of a program of the runtime itself; false: it is to be compiled, and kept.
+bool programTake(GLuint program, uint64_t key);
 
 }  // namespace rt
