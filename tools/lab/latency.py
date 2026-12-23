@@ -7,18 +7,21 @@ input system, also on phones that refuse injected events) moves a finger up and 
 game is at bat. The runtime of a debuggable build logs every touch sample with its hardware time, every frame
 with the time the display really showed it, and what the page drew in it. The lag is the shift in time
 that fits the finger's curve best to the drawn one. Each NAME=SWITCHES is measured ROUNDS times in turn, in
-one session; SWITCHES is a JSON object for __host.diag (what one
+one session. `off` is how far the bat is from where the finger is at that moment (game px), `rms` what the
+shift in time does not explain. SWITCHES is a JSON object for __host.diag (what one
 sets stays for the next: name the same switches in all), plus "input" (0: moves as Android
 batches them, 1: as they happen; without it as shipped) and "load" (ms of extra work per frame, a slow phone).
 
   D=<serial> PORT=9365 tools/lab/latency.py 6 3 'before={"input":0}' 'after={"input":1}'
   FINGER=1 ...   no virtual panel: somebody moves a real finger up and down while it measures
   STAY=1 ...     the game is at bat already
+  SWING=2 ...    swings per second (1), or SWING=strokes: quick moves and stops; NOISE=.0002: the panel trembles
   SETTLE=5 ...   seconds between switching and measuring (the late start needs a few)
 '{"affinity":2}' keeps the runtime on the slow cores: roughly a much slower phone"""
-import json, os, socket, subprocess, sys, time, math, statistics as st, bisect
+import json, os, random, socket, subprocess, sys, time, math, statistics as st, bisect
 D = os.environ['D']; PORT = int(os.environ.get('PORT', '9365'))
-HZ = float(os.environ.get('SWING', '1.0')); RATE = int(os.environ.get('TOUCH_MS', '4')); SETTLE = float(os.environ.get('SETTLE', '.3')); FINGER = os.environ.get('FINGER') == '1'
+HZ = float(os.environ.get('SWING', '1.0').replace('strokes', '1')); RATE = int(os.environ.get('TOUCH_MS', '4')); SETTLE = float(os.environ.get('SETTLE', '.3')); FINGER = os.environ.get('FINGER') == '1'
+STROKES = os.environ.get('SWING') == 'strokes'; NOISE = float(os.environ.get('NOISE', '0'))
 def adb(*a): return subprocess.run(['adb', '-s', D, *a], capture_output=True, text=True).stdout
 def js(code):
     s = socket.create_connection(('127.0.0.1', PORT), timeout=40); s.sendall((json.dumps(code) + '\n').encode()); b = b''
@@ -29,6 +32,19 @@ def js(code):
     r = json.loads(b)[0]
     if isinstance(r, str) and r.startswith('ERR'): raise RuntimeError(r)
     return r
+
+def strokes(seconds):
+    """-1..1 like a person aiming: quick moves (0.15 to 0.4 s, no jerk at the ends) with stops in between"""
+    r = random.Random(4); moves = []; t = .2; at = 0
+    while t < seconds:
+        d = r.uniform(.15, .4); to = r.uniform(.3, 1) * (-1 if at > 0 else 1); moves.append((t, d, at, to)); at = to; t += d + r.choice([0, .1, .3])
+    def path(t):
+        y = 0
+        for t0, d, a, b in moves:
+            if t < t0: break
+            u = min(1, (t - t0) / d); y = a + (b - a) * u**3 * (10 - 15 * u + 6 * u * u)
+        return y
+    return path
 
 class Panel:
     """a single-touch screen; coordinates 0..1 of the display"""
@@ -45,17 +61,18 @@ class Panel:
     def delay(self, ms): self.send(command='delay', duration=ms)
     def tap(self, x, y): self.at(x, y); self.delay(60); self.at(x, y, 0)
     def swing(self, seconds, x=.5, y=.62, amp=.035):
-        n = int(seconds * 1000 / RATE)
-        for i in range(n):
-            self.at(x, y + amp * math.sin(2 * math.pi * HZ * i * RATE / 1000)); self.delay(RATE)
+        path = strokes(seconds) if STROKES else lambda t: math.sin(2 * math.pi * HZ * t)
+        for i in range(int(seconds * 1000 / RATE)):
+            self.at(x, y + amp * path(i * RATE / 1000) + random.gauss(0, NOISE)); self.delay(RATE)
     def close(self): self.p.stdin.close(); self.p.terminate()
 
-HOOK = '''(function(){ if (G.__lat) return "ok"; var L = G.__lat = {log: [], ts: 0}, f = __rt.frame;
+HOOK = '''(function(){ if (G.__lat) return "ok"; var L = G.__lat = {log: [], ts: 0, y: null}, f = __rt.frame, c = G.__cursor;
+  if (c) G.__cursor = function (on) { c(on); if (on) L.y = bat_y; };   // where the cursor is drawn, which is not where the game has it
   window.addEventListener("touchmove", function (e) { L.ts = e.timeStamp; }, true);
-  __rt.frame = function (t) { var r = f(t); if (L.load) for (var e = performance.now() + L.load; performance.now() < e;); L.log.push([t, bat_y, L.ts]); return r; };
+  __rt.frame = function (t) { var r = f(t); if (L.load) for (var e = performance.now() + L.load; performance.now() < e;); L.log.push([t, L.y === null ? bat_y : L.y, L.ts]); L.y = null; return r; };
   return "ok"; })()'''.replace('G.', 'globalThis.')
 
-def fit(show, finger, lo=-20, hi=250):
+def fit(show, finger, lo=-20, hi=250 if HZ <= 1 else 400 / HZ):
     """(lag ms, rms of what is left in px of the drawn curve): least squares over lag, scale and offset"""
     T = [f[0] for f in finger]; F = [f[1] for f in finger]
     def at(t):
@@ -69,9 +86,9 @@ def fit(show, finger, lo=-20, hi=250):
         mx = sum(q[0] for q in P) / n; my = sum(q[1] for q in P) / n
         sxx = sum((q[0]-mx)**2 for q in P); sxy = sum((q[0]-mx)*(q[1]-my) for q in P); syy = sum((q[1]-my)**2 for q in P)
         return math.sqrt(max(0, syy - sxy*sxy/sxx) / n) if sxx and syy > n else 1e9   # the bat has to move
-    best = min(range(lo, hi, 4), key=err)
+    best = min(range(lo, int(hi), 4), key=err)
     fine = min((best + d / 4 for d in range(-20, 21)), key=err)
-    return fine, err(fine)
+    return fine, err(fine), err(0)
 
 def measure(seconds, panel):
     js('//touchlog on'); js('__lat.log.length = 0; __host.frames(); "ok"')
@@ -89,12 +106,12 @@ def measure(seconds, panel):
     if len(shown) < 40 or len(finger) < 40: return {'n': len(shown), 'touch': len(finger), 'submitted': sum(f[2] > 0 for f in fr)}
     # second by second: the game puts the bat back between batters, which fits no lag
     parts = [shown[i:i+60] for i in range(0, len(shown) - 40, 60)]
-    fits = [x for x in (fit([(f[4], p[1]) for f, p in part], finger) for part in parts) if x[1] < 1.5]
+    fits = [x for x in (fit([(f[4], p[1]) for f, p in part], finger) for part in parts) if x[1] < 4]
     if not fits: return {'n': len(shown), 'nofit': len(parts)}
-    lag = st.median(x[0] for x in fits); rms = st.median(x[1] for x in fits)
+    lag = st.median(x[0] for x in fits); rms = st.median(x[1] for x in fits); off = st.median(x[2] for x in fits)
     span = [f[4] - f[1] for f, p in shown]
     gaps = [b[0][4] - a[0][4] for a, b in zip(shown, shown[1:])]
-    return {'n': len(shown), 'lag': lag, 'rms': rms,
+    return {'n': len(shown), 'lag': lag, 'rms': rms, 'off': off,
             'age': st.median(f[1] - (p[2] + zero) for f, p in shown),        # finger sample used -> frame start
             'start': st.median(f[1] - f[0] for f, p in shown),               # vsync -> frame start
             'work': st.median(f[2] - f[1] for f, p in shown),                # frame start -> submitted

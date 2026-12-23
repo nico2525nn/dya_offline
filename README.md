@@ -2,9 +2,9 @@
 
 ブラウザゲーム「ダイナマイト野球」（https://dya.jp/d11 ）を、Android でオフラインでも軽く遊べるようにした個人用アプリです。
 
-![ネイティブ実行と WebView の比較（Xperia 1 III、打撃画面）](tools/lab/dya_native_vs_webview.png)
+![ネイティブ実行と WebView の比較（Xperia 5 III、打撃画面）](tools/lab/dya_native_vs_webview.png)
 
-測定条件：Xperia 1 III（SOG05、Android 13、120Hz）、打撃画面を無操作で25秒、ネイティブ実行と WebView を交互に各4回。CPU 使用量の中央値は WebView 1,516ms/秒に対してネイティブ 504ms/秒（-67%）。表示間隔は両方とも p50/p90/p99 = 16.7/16.8/25.1ms で、25ms 超の割合は WebView 5.4% に対してネイティブ 2.3%。生データは `tools/lab/dya_measure_20261218.json`。
+測定条件：Xperia 5 III（SOG05、Android 13、120Hz）、打撃画面を無操作で25秒、ネイティブ実行と WebView を交互に各4回。CPU 使用量の中央値は WebView 1,516ms/秒に対してネイティブ 504ms/秒（-67%）。表示間隔は両方とも p50/p90/p99 = 16.7/16.8/25.1ms で、25ms 超の割合は WebView 5.4% に対してネイティブ 2.3%。生データは `tools/lab/dya_measure_20261218.json`。
 
 ## 概要
 

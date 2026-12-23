@@ -75,8 +75,9 @@ Under `android/app/src/main`:
   are those of its output).
 - `cpp/`: `host.cc` (life cycle, JNI entry points), `host_fns.cc` (the `__host` functions),
   `host_diag.cc` (measurements), `js_util.cc` (conversions, calls into the prelude), `present.cc`
-  (frames, pacing, composition), `latestart.cc` (when frames start), `framelog.cc`
-  (measurement), shared through `runtime.h`. WebGL: `gl_binding.cc` and
+  (frames, pacing, composition), `latestart.cc` (when frames start), `finger.cc`
+  over `finger.h` (where the finger will be), `framelog.cc` (when frames are shown), shared through
+  `runtime.h`. WebGL: `gl_binding.cc` and
   `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`). Canvas 2D: `canvas2d.cc`
   (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`). `glq.h` is generated
   (`tools/glqgen.py`); the rest is formatted with `clang-format` (`cpp/.clang-format`).
@@ -87,8 +88,8 @@ Under `android/app/src/main`:
   the engines together; `NetPolicy` and `StoredFiles` are used by both engines.
 
 `tools/test.sh` runs what can be tested without a device: the patches, the prelude's networking,
-cookies and input in Node, and the network policy, path checks, HTTP, WebSocket frames and touch
-order on the JVM. Run it, and the pixel comparison below, before a release.
+cookies and input in Node, the finger's prediction with the host's C++ compiler, and the network
+policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, and the pixel comparison below, before a release.
 
 ### Threads and frames
 
@@ -125,6 +126,14 @@ order on the JVM. Run it, and the pixel comparison below, before a release.
 - With SurfaceControl on displays up to about 75 Hz a frame starts as late as it can afford
   (`latestart.cc`): a frame that just misses SurfaceFlinger's pick-up would lie around for most of a
   vsync period, and that time is spent before the frame instead, which then has newer touches.
+- The bat cursor is drawn where the finger will be when the frame is shown (`finger.cc`, `72-finger.js`).
+  Every sample of the panel goes straight to native code, also those that come while the frame is being
+  made; a parabola through the last 52 ms is carried on to the time frames were measured to reach the
+  display, plus 5 ms for what no clock in the phone sees (the panel's scan, the display's way down to
+  the bat). A resting finger is not predicted, and one that stops dead is not carried on past its latest
+  speed. Only the drawing moves: the prelude puts the position in around the game's drawing code
+  (three edits of dya.js while it is loaded; if they do not match, nothing is predicted) and takes it back
+  right after, so a swing is judged by where the finger really was.
 - ADPF hint session (API 31+) for both threads with the display's frame time as target.
 
 ### Canvas 2D details that follow Chrome
@@ -215,15 +224,20 @@ per frame. Nothing of it goes into the APK; outputs go to `build/lab`.
 `hid` command, so touches take the real way through the kernel) moves up and down, the runtime logs
 each touch with its hardware time and each frame with the time the display showed it, and the lag is
 the shift that fits both curves best (it repeats within about 0.5 ms). What the panel and the screen's
-pixels add themselves is not in it. Measured on an Xperia 5 III, version 1.0.1 against the version
-after it, median ms:
+pixels add themselves is not in it. Measured on an Xperia 5 III, median ms:
 
-| | 1.0.1 | after |
-|---|---|---|
-| 120 Hz | 39 | 26 |
-| 60 Hz | 43-60 | 34 |
-| slow cores only, 120 Hz | 48 | 35 |
-| slow cores only, 60 Hz | 70 | 40 (51 without the late start) |
+| | 1.0.1 | 1.0.2 | with the prediction |
+|---|---|---|---|
+| 120 Hz | 39 | 26 | -2 |
+| 60 Hz | 43-60 | 34 | -4 |
+| slow cores only, 120 Hz | 48 | 35 | -3 |
+| slow cores only, 60 Hz | 70 | 40 (51 without the late start) | -3 |
+
+Below zero: the 5 ms for the panel and the display, which this measurement does not see. A prediction can
+be wrong, so `off` tells how far the bat is from the finger's place at that moment (rms in game px, the screen
+is 640 wide; 1.0.2 and with the prediction): one swing a second 3.0 and 0.4, two 6.0 and 1.7, quick
+strokes with stops (`SWING=strokes`) 4.9 and 0.9; on slow cores at 60 Hz two swings 11.3 and 2.2, strokes 8.8
+and 2.4. What a finger does next cannot be predicted at all: letting go (the swing) still takes 1.0.2's time.
 
 The slow cores (`"affinity":2`) stand in for a cheap phone: about 10 ms of CPU a frame. Tried there
 without effect on the lag: GL on its own thread, no frame timeline, swapping instead of

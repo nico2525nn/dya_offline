@@ -24,13 +24,20 @@ void applyFrameRate() {
   if (gDebugLog) LOGI("frame rate request %s: %d", gDiag.pacing == 2 ? "60" : "none", r);
 }
 
+// Another window or way to show frames: what was measured about frames no longer holds.
+static void forgetTimes() {
+  lateReset();
+  fingerReset();
+  flogReset();
+}
+
 // gDiag.sc: show buffers become hardware buffers (or plain textures again) and the window gets
 // (or loses) its SurfaceControl layers. WebGL drawing buffers start again cleared (the page draws
 // every frame); 2D canvases keep their contents (only their presentation copies change).
 static bool gFastDisplay = false;  // vsync under 9.5 ms
 
 void applySc() {
-  lateReset();
+  forgetTimes();
   bool want = gDiag.sc == 1 && (!gFastDisplay || gDiag.scFast) && scSupported() && gfxRgbxOpaque();
   scSetWindow(nullptr);
   releaseDone(compTakeDone(false));
@@ -52,7 +59,7 @@ void applySc() {
 DisplayInfo displayInfo() { return {gVsyncMs, gFastDisplay}; }
 
 void presentSetWindow(ANativeWindow* win) {
-  lateReset();
+  forgetTimes();
   if (scActive()) {
     scSetWindow(nullptr);
     releaseDone(compTakeDone(false));
@@ -68,7 +75,7 @@ void presentSetWindow(ANativeWindow* win) {
 }
 
 void presentReset() {
-  lateReset();
+  forgetTimes();
   scSetWindow(nullptr);
   if (gWindow) {
     ANativeWindow_release(gWindow);
@@ -231,6 +238,7 @@ int runFrame(double ts) {
   double t0 = monoMs(), c0 = cpuMs();
   flogBegin(ts, t0);
   lateBegin(ts, t0);
+  fingerFrame(ts);
   v8::Local<v8::Value> a[] = {v8::Number::New(gRt->iso, ts - gRt->t0)};
   diagQueryBegin(0);
   auto r = callRt("frame", 1, a);

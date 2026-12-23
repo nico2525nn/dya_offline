@@ -261,7 +261,10 @@ void markDirty();  // something visible changed; composite at the end of this ta
 // Switches for measuring on a device (set by __host.diag() in debuggable builds; release builds
 // keep the defaults). The first group only measures; the second group are candidate changes.
 struct Diag {
-  bool earlyFlush = true;      // the GPU starts on the 3D scene while the page goes on with 2D (batchFor)
+  bool earlyFlush = true;  // the GPU starts on the 3D scene while the page goes on with 2D (batchFor)
+  bool finger = true;      // the cursor is drawn where the finger will be (finger.cc)
+  double fingerLead =
+      5;  // ms no clock here sees: the panel's own (before its time stamp), and the display's way down to the bat
   bool lateStart = true;       // frames wait for newer touches while there is time (latestart.cc)
   bool frameLog = false;       // when frames start, are submitted and are shown (framelog.cc)
   bool finish = false;         // glFinish after each stage of a frame and time it (CPU wall)
@@ -324,9 +327,17 @@ void diagQueryEnd();
 void flogBegin(double vsync, double start);
 int flogSubmit();                                           // the frame's id for what follows (0: not logging)
 void flogReady(int id, double ms);                          // the GPU was done with it
-void flogPresentFence(int id, int fd);                      // takes the fd over; waits for it
+void flogPresentFence(int id, int fd);                      // takes the fd over
+void flogReset();                                           // another window
 void flogSwap(EGLDisplay dpy, EGLSurface surface, int id);  // before eglSwapBuffers
 extern DiagStats gDiagStats;
+
+// finger.cc
+bool fingerDown();
+void fingerFrame(double vsync);       // a frame starts
+void fingerShown(double afterVsync);  // a frame was on the display that long after its vsync
+void fingerReset();
+void H_fingerAhead(const v8::FunctionCallbackInfo<v8::Value>& a);
 
 // latestart.cc
 double fenceSignalMs(int fd, int timeoutMs);  // when the sync fence signalled (CLOCK_MONOTONIC), 0: not yet

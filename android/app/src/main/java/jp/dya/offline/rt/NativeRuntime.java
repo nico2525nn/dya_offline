@@ -295,6 +295,7 @@ public final class NativeRuntime {
             case MotionEvent.ACTION_CANCEL: type = TouchQueue.CANCEL; break;
             default: return;
         }
+        followFinger(e, type);
         int n = e.getPointerCount();
         final int[] ids = new int[n];
         final float[] xs = new float[n], ys = new float[n];
@@ -320,6 +321,25 @@ public final class NativeRuntime {
         } else {
             post(() -> touches.deliverThrough(seq, touchSink));   // a move that came before goes first
         }
+    }
+
+    /** Every sample of the first pointer, as soon as it is here: the cursor is drawn from them (finger.cc). */
+    private void followFinger(MotionEvent e, int type) {
+        if (type == TouchQueue.CANCEL || type == TouchQueue.END && e.getActionIndex() == 0) {
+            nFinger(-1, null);
+            return;
+        }
+        int past = e.getHistorySize();
+        double[] samples = new double[(past + 1) * 3];
+        for (int i = 0; i <= past; i++) {
+            boolean now = i == past;
+            samples[i * 3] = Build.VERSION.SDK_INT >= 34
+                    ? (now ? e.getEventTimeNanos() : e.getHistoricalEventTimeNanos(i)) / 1e6
+                    : now ? e.getEventTime() : e.getHistoricalEventTime(i);
+            samples[i * 3 + 1] = (now ? e.getX(0) : e.getHistoricalX(0, i)) / density;
+            samples[i * 3 + 2] = (now ? e.getY(0) : e.getHistoricalY(0, i)) / density;
+        }
+        nFinger(e.getPointerId(0), samples);
     }
 
     private final TouchQueue touches = new TouchQueue();
@@ -363,6 +383,7 @@ public final class NativeRuntime {
     static native double nLateWait();
     static native double nTimers();
     static native void nTouch(int type, int[] ids, float[] xs, float[] ys, int changed, double timeMs);
+    static native void nFinger(int pointer, double[] samples);
     static native void nFileDone(int id, int status, String headers, byte[] body);
     static native void nImageDone(int id, android.graphics.Bitmap bitmap);
     static native void nWsEvent(int id, int type, String data);

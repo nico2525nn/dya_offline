@@ -4,6 +4,7 @@
 const assert = require('assert');
 const vm = require('vm');
 const { execFileSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 
 const source = execFileSync(path.join(__dirname, '../../prelude.sh'), { encoding: 'utf8' });
@@ -78,6 +79,32 @@ const tests = {
     assert.strictEqual(p.run('err'), 4);
     assert.strictEqual(p.run('load.join()'), '204,200,200');
   },
+  'the cursor is drawn ahead, the game keeps its position'() {
+    const ahead = [];
+    const p = page({}, { fingerAhead: (x, y) => { ahead.push([x, y]); return p.ctx.eval('[8, -20]'); } });
+    p.run(`document._body=document.createElement('body');document.appendChild(document._body);
+      var run_mode=10,dmd=1,lt=.5,ltl=1.25,qwx=0,bat_x=100,bat_y=200,bat_stx=-1,bat_sty=-1,str_y1=185;
+      function bat_area(){if(bat_y<str_y1)bat_y=str_y1}
+      function told(e){bat_stx=(e.touches[0].pageX/lt|0)/ltl;bat_sty=(e.touches[0].pageY/lt|0)/ltl}
+      document.addEventListener('touchstart',told);document.addEventListener('touchmove',told);
+      var seen=[];function draw(){__cursor(true);seen.push([bat_x,bat_y]);__cursor(false);seen.push([bat_x,bat_y])}`);
+    const seen = () => { p.run('seen=[];draw()'); return JSON.parse(p.run('JSON.stringify(seen)')); };
+    assert.deepStrictEqual(seen(), [[100, 200], [100, 200]]);   // no finger
+    p.ctx.__rt.touch(0, [3, 10.3, 20.7], 3);
+    p.ctx.__rt.touch(1, [3, 11.3, 21.7], -1);
+    assert.deepStrictEqual(seen(), [[106.4, 185], [100, 200]]);   // half of (8, -20) / .5 / 1.25, inside the zone
+    assert.deepStrictEqual(ahead, [[11.3, 21.7]]);
+    p.run('bat_x=-1');
+    assert.deepStrictEqual(seen(), [[-1, 200], [-1, 200]]);   // hidden between pitches, the finger still down
+    p.run('bat_x=100;bat_stx=0');
+    assert.deepStrictEqual(seen(), [[100, 200], [100, 200]]);   // the game follows something else
+    p.ctx.__rt.touch(1, [3, 11.3, 21.7], -1);
+    p.run("requestAnimationFrame(function(){__cursor(true);throw new Error('drawing failed')})");
+    p.ctx.__rt.frame(0);
+    assert.deepStrictEqual(p.run('[bat_x,bat_y].join()'), '100,200');
+    p.ctx.__rt.touch(2, [3, 11.3, 21.7], 3);
+    assert.deepStrictEqual(seen(), [[100, 200], [100, 200]]);
+  },
   'fetch: headers, credentials, abort'() {
     const p = page();
     p.run(`var out=[];var ac=new AbortController();ac.signal.onabort=function(){out.push('onabort')};
@@ -145,6 +172,21 @@ const tests = {
     p.run("ev=[];x.timeout=50;x.open('GET','https://db.dya.jp/e');x.send()");
     p.tick(60); p.ctx.__rt.onHttp(p.http().pop().id, 200, '', bytes('E'));
     assert.strictEqual(p.run('ev.join()'), 'timeout,loadend');
+  },
+  'dya.js: the edits around the cursor match, and a changed script stays as it is'() {
+    const load = (script) => {
+      const ran = [];
+      const p = page({}, { readText: (f) => (f === 'm.html' ? '<html><head><script src="dya.js"></script></head><body></body></html>' : script),
+        storedPath: (u) => u.replace('https://dya.jp/d11/', ''), eval: (code) => { ran.push(code); } });
+      p.ctx.__rt.start();
+      return ran[0];
+    };
+    assert.strictEqual(load('var a;'), 'var a;');
+    const original = path.join(__dirname, '../../../src/original/dya.js');
+    if (!fs.existsSync(original)) return;   // tools/mirror.sh
+    const code = load(fs.readFileSync(original, 'utf8'));
+    assert.strictEqual(code.split('__cursor(true)').length + code.split('__cursor(false)').length, 6);
+    new vm.Script(code);
   },
   'cookies: loaded, and a damaged jar is reported'() {
     assert.strictEqual(page({ cookies: '{"a":{"v":"1","e":0}}' }).run('document.cookie'), 'a=1');

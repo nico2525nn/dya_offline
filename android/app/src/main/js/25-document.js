@@ -89,7 +89,7 @@ function parseHTML(html, parent, top) {
         var code = H.readText(rel);
         if (code === null) { if (BOOT.debug) H.log(2, 'missing script ' + rel); continue; }
         currentScript = s;
-        H.eval(code, abs.replace(/\?.*$/, ''));
+        H.eval(editScript(rel, code), abs.replace(/\?.*$/, ''));
       } else {
         currentScript = s;
         H.eval(m[2], BASE + '#inline');

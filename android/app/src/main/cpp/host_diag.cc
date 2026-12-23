@@ -142,8 +142,14 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
       *dst = (int)num(ctx, v);
       return true;
     };
+    auto real = [&](const char* k, double* dst) {
+      v8::Local<v8::Value> v;
+      if (o->Get(ctx, v8str(iso, k)).ToLocal(&v) && v->IsNumber()) *dst = num(ctx, v);
+    };
     flag("frameLog", &gDiag.frameLog);
     flag("lateStart", &gDiag.lateStart);
+    flag("finger", &gDiag.finger);
+    real("fingerLead", &gDiag.fingerLead);
     flag("earlyFlush", &gDiag.earlyFlush);
     flag("finish", &gDiag.finish);
     flag("query", &gDiag.query);
