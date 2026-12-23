@@ -13,7 +13,7 @@ driven blindly by taps and gives start (ActivityTaskManager's "Fully drawn"/disp
   pss     MB, with its parts"""
 import json, os, re, statistics as st, subprocess, sys, time
 sys.argv, args = sys.argv[:1], sys.argv[1:]
-from latency import adb, js, D, PORT
+from latency import adb, js, only_the_game, D, PORT
 OUT = os.environ.get('LAB_OUT') or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'build', 'lab')
 P = 'jp.dya.offline'
 def sh(c): return subprocess.run(['adb', '-s', D, 'shell', c], capture_output=True, text=True).stdout
@@ -42,6 +42,7 @@ def gpu():
 def debuggable(): return 'DEBUGGABLE' in sh('dumpsys package %s | grep -m1 -i flags=' % P)
 def to_bat(blind=False):
     time.sleep(2)
+    only_the_game()
     for p in os.environ.get('LAB_TAPS', '540,1479;921,2415;921,2415').split(';'):
         adb('shell', 'input', 'tap', *p.split(',')); time.sleep(3)
     if blind: time.sleep(8); return
