@@ -2,7 +2,6 @@
 // The runtime's life: V8 and page setup, teardown, and the JNI entry points Java calls on the JS
 // thread. Everything they lead to is in host_fns, host_diag, js_util and present.
 #include <android/asset_manager_jni.h>
-#include <android/bitmap.h>
 #include <android/native_window_jni.h>
 #include <libplatform/libplatform.h>
 #include <sys/system_properties.h>
@@ -10,6 +9,7 @@
 
 #include <cstring>
 
+#include "early.h"
 #include "runtime.h"
 
 namespace rt {
@@ -61,12 +61,17 @@ extern "C" {
 
 JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
   gVm = vm;
+  bootMark("JNI_OnLoad");
+  picturesInit(env());
+  earlyRun(gfxInitDisplay, true);
   return JNI_VERSION_1_6;
 }
 
 #define RTFN(name) Java_jp_dya_offline_rt_NativeRuntime_##name
 
-// Frees everything nCreate made (also after it failed half way).
+static v8::Global<v8::Script> gPrelude;  // from nPrepare to nCreate
+
+// Frees everything nPrepare and nCreate made (also after it failed half way).
 static void destroyRuntime(JNIEnv* e) {
   if (gDiag.glThread) {
     glq::stop();
@@ -95,6 +100,8 @@ static void destroyRuntime(JNIEnv* e) {
   c2dReset();
   diagReset();
   if (iso) {
+    codeReset();
+    gPrelude.Reset();
     {
       v8::HandleScope hs(iso);
       gRt->rtObj.Reset();
@@ -109,6 +116,7 @@ static void destroyRuntime(JNIEnv* e) {
   gfxDestroy();
   if (gRt->host) e->DeleteGlobalRef(gRt->host);
   hostFnsReset();
+  picturesReset();
   delete gRt;
   gRt = nullptr;
 }
@@ -136,6 +144,9 @@ static bool startV8(AAssetManager* am, int workers) {
   static v8::StartupData blob{snap.data(), (int)snap.size()};
   v8::V8::SetSnapshotDataBlob(&blob);
 #endif
+  // Functions not run for three minutes would lose their code, and with it their place in the code kept for the
+  // next start (codecache.cc): the start's functions during a match, a match's in the menus.
+  v8::V8::SetFlagsFromString("--no-flush-bytecode");
   std::string flags = debugProp("v8flags");
   if (!flags.empty()) {
     LOGI("V8 flags: %s", flags.c_str());
@@ -147,9 +158,10 @@ static bool startV8(AAssetManager* am, int workers) {
   return true;
 }
 
-// boot: the JSON the prelude reads. debug: the app is debuggable. v8Workers: V8's worker pool (0: default).
-JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobject host, jstring siteDir,
-    jfloat density, jstring boot, jboolean debug, jint v8Workers) {
+// What a page needs that does not depend on it: V8, GL, an empty context with the bindings, and what can be
+// done ahead. debug: the app is debuggable. v8Workers: V8's worker pool (0: default).
+JNIEXPORT jboolean JNICALL RTFN(nPrepare)(JNIEnv* e, jclass, jobject assets, jstring siteDir, jstring keepDir,
+    jfloat density, jfloat hz, jboolean debug, jint v8Workers) {
   // One runtime per process: a previous one that is still alive (its thread blocked) is not
   // reused from another thread; the caller falls back to the WebView.
   if (gRt) {
@@ -162,28 +174,29 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobj
     return JNI_FALSE;
   }
   AAssetManager* am = AAssetManager_fromJava(e, assets);
+  bootMark("prepare");
+  earlyBegin(fromJ(e, keepDir));
   if (!startV8(am, v8Workers)) return JNI_FALSE;
-  if (!gfxInitContext()) {
-    gfxDestroy();
-    return JNI_FALSE;
-  }
+  bootMark("V8 ready");
+  thrSet(0, gettid());  // now: V8's own threads, made above, are not to take its place on the fast cores
   gRt = new Runtime();
   gRt->vm = gVm;
-  gRt->host = e->NewGlobalRef(host);
   gRt->density = density;
   gRt->siteDir = fromJ(e, siteDir);
-  gRt->t0 = monoMs();
+  picturesBegin(gRt->siteDir + "/game");
   v8::Isolate::CreateParams p;
   p.array_buffer_allocator = gRt->allocator = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
   gRt->iso = v8::Isolate::New(p);
   gRt->iso->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
   gRt->iso->Enter();
-  v8::HandleScope hs(gRt->iso);
-  auto ctx = v8::Context::New(gRt->iso);
-  gRt->ctx.Reset(gRt->iso, ctx);
-  ctx->Enter();
+  codeBegin(gRt->iso);
+  loopStart();
   auto iso = gRt->iso;
-  std::string bootJson = fromJ(e, boot);
+  v8::HandleScope hs(iso);
+  auto ctx = v8::Context::New(iso);
+  gRt->ctx.Reset(iso, ctx);
+  ctx->Enter();
+  bootMark("isolate, context");
   auto api = v8::Object::New(iso);
   installHostFns(iso, api);
   if (gDebugLog) installDiagFns(iso, api);
@@ -191,24 +204,52 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobj
   installCanvas2D(iso, api);
   installAudio(iso, api);
   ctx->Global()->Set(ctx, v8str(iso, "__host"), api).Check();
-  // boot parameters (JSON) for the prelude
-  ctx->Global()->Set(ctx, v8str(iso, "__boot"), v8str(iso, bootJson)).Check();
+  bootMark("bindings");
   std::string prelude = readAsset(am, "runtime/prelude.js");
+  v8::Local<v8::Script> script;
+  if (prelude.empty() || !codeCompile(ctx, v8str(iso, prelude), "dya-runtime/prelude.js").ToLocal(&script)) {
+    LOGE("prelude failed");
+    destroyRuntime(e);
+    return JNI_FALSE;
+  }
+  gPrelude.Reset(iso, script);
+  bootMark("prelude ready");
+  // last: another thread is loading the driver meanwhile (gfxInitDisplay)
+  if (!gfxInitContext()) {
+    destroyRuntime(e);
+    return JNI_FALSE;
+  }
+  bootMark("GL ready");
+  // SurfaceControl presentation (default): hardware-buffer canvases where the device can show them
+  presentDisplay(hz);
+  gfxSetScBuffers(gDiag.sc == 1 && scSupported() && gfxRgbxOpaque());
+  bootMark("prepared");
+  return JNI_TRUE;
+}
+
+// The page's environment, after nPrepare. boot: the JSON the prelude reads.
+JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject host, jstring boot) {
+  if (!gRt) return JNI_FALSE;
+  bootMark("nCreate");
+  gRt->host = e->NewGlobalRef(host);
+  gRt->t0 = monoMs();
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  auto ctx = iso->GetCurrentContext();
+  ctx->Global()->Set(ctx, v8str(iso, "__boot"), v8str(iso, fromJ(e, boot))).Check();
   v8::Local<v8::Value> rtv;
-  if (prelude.empty() || !runScript(prelude, "dya-runtime/prelude.js") ||
-      !ctx->Global()->Get(ctx, v8str(iso, "__rt")).ToLocal(&rtv) || !rtv->IsObject()) {
+  bool ok = runScript(gPrelude.Get(iso), "dya-runtime/prelude.js") &&
+            ctx->Global()->Get(ctx, v8str(iso, "__rt")).ToLocal(&rtv) && rtv->IsObject();
+  gPrelude.Reset();
+  if (!ok) {
     LOGE("prelude failed");
     destroyRuntime(e);
     return JNI_FALSE;
   }
   gRt->rtObj.Reset(iso, rtv.As<v8::Object>());
-  thrSet(0, gettid());
-  loopStart();
-  // SurfaceControl presentation (default): hardware-buffer canvases where the device can show them
-  gfxSetScBuffers(gDiag.sc == 1 && scSupported() && gfxRgbxOpaque());
   // debuggable builds: switches given at start (boot "diag")
   if (gDebugLog)
-    runScript("{const d=JSON.parse(__boot).diag; if(d) __host.log(0, JSON.stringify(__host.diag(d)));}",
+    runScript(v8str(iso, "{const d=JSON.parse(__boot).diag; if(d) __host.log(0, JSON.stringify(__host.diag(d)));}"),
         "dya-runtime/boot-diag.js");
   // The page cannot reach the host interface: the prelude keeps its own references. (Debuggable
   // builds keep them on the global for the debug channel's measurements.)
@@ -230,6 +271,7 @@ JNIEXPORT void JNICALL RTFN(nStart)(JNIEnv* e, jclass) {
 JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface, jint turn) {
   if (!gRt) return;
   v8::HandleScope hs(gRt->iso);
+  bootMark("surface");
   presentSetWindow(surface ? ANativeWindow_fromSurface(e, surface) : nullptr, turn);
 }
 
@@ -297,28 +339,14 @@ JNIEXPORT void JNICALL RTFN(nFileDone)(JNIEnv* e, jclass, jint id, jint status, 
   if (gRt->dirty) requestComposite();
 }
 
-JNIEXPORT void JNICALL RTFN(nImageDone)(JNIEnv* e, jclass, jint id, jobject bitmap) {
+JNIEXPORT void JNICALL RTFN(nImageDone)(JNIEnv* e, jclass, jint id, jint page) {
   if (!gRt) return;
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
-  bool ok = false;
-  int w = 0, h = 0;
-  if (bitmap) {
-    AndroidBitmapInfo info;
-    void* px = nullptr;
-    if (AndroidBitmap_getInfo(e, bitmap, &info) == 0 && info.format == ANDROID_BITMAP_FORMAT_RGBA_8888 &&
-        AndroidBitmap_lockPixels(e, bitmap, &px) == 0) {
-      auto img = std::make_unique<Image>();
-      img->w = w = (int)info.width;
-      img->h = h = (int)info.height;
-      img->rgba.resize((size_t)w * h * 4);
-      for (int row = 0; row < h; row++)
-        memcpy(&img->rgba[(size_t)row * w * 4], (uint8_t*)px + (size_t)row * info.stride, (size_t)w * 4);
-      AndroidBitmap_unlockPixels(e, bitmap);
-      gRt->images[id] = std::move(img);
-      ok = true;
-    }
-  }
+  auto img = pictureTake(id, page);
+  int w = img ? img->w : 0, h = img ? img->h : 0;
+  bool ok = img != nullptr;
+  if (ok) gRt->images[id] = std::move(img);
   v8::Local<v8::Value> a[] = {
       v8::Integer::New(iso, id), v8::Boolean::New(iso, ok), v8::Integer::New(iso, w), v8::Integer::New(iso, h)};
   callRt("onImage", 4, a);

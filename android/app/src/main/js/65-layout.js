@@ -2,7 +2,7 @@
 // ------------------------------------------------------------------ layout and compositing
 // The page is the canvases plus, rarely, the "da" panel (block boxes with background images and an
 // image link). Canvases become compositor layers; everything else is painted into one overlay canvas.
-var docHeight = VH, layersDirty = true, repaintOverlay = true;
+var docHeight, layersDirty = true, repaintOverlay = true;
 var overlay = null, overlayCtx = null, overlayOps = [];
 var lastLayers = '';
 var bgImages = {};
@@ -119,6 +119,7 @@ function layoutAbs(list, cbx, cby, cbw, cbh) {
 var layoutRunning = false;
 function flushLayout() {
   if (!docDirty || layoutRunning || !document._body) return;
+  needViewport();
   layoutRunning = true;
   docDirty = false;
   var body = document._body;

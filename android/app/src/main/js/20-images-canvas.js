@@ -56,6 +56,7 @@ function loadImage(img) {
   if (!bytes) { setTimeoutInternal(function () { if (img._gen !== gen) return; img._complete = true; img.dispatchEvent(new Event('error')); }); return; }
   var id = imageSeq++;
   images[id] = { img: img, gen: gen };
+  H.mark('image asked ' + id + ' ' + url);
   H.decodeImage(id, bytes);
 }
 function onImage(id, ok, w, h) {
@@ -66,7 +67,9 @@ function onImage(id, ok, w, h) {
   if (img._gen !== rec.gen) { if (ok) H.imageFree(id); return; }
   img._complete = true;
   if (ok) { img.__imgId = id; img._nw = w; img._nh = h; markLayout(); repaintOverlay = true; }
+  H.mark('image in ' + id + ' ' + w + 'x' + h);
   img.dispatchEvent(new Event(ok ? 'load' : 'error'));
+  H.mark('image done ' + id);
 }
 
 // ---- canvases

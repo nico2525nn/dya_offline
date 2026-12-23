@@ -13,7 +13,7 @@ function page(boot, hostToo) {
   const calls = [];
   let now = 0;
   const host = new Proxy({
-    log() {}, now: () => now, wallNow: () => 1e12 + now,
+    log() {}, viewport: () => '400,800', now: () => now, wallNow: () => 1e12 + now,
     utf8Encode: (s) => ctx.eval('Uint8Array').from(Buffer.from(s, 'utf8')),
     utf8Decode: (b) => Buffer.from(b).toString('utf8'),
     canvasCreate: () => 1, readText: () => null, WebGLRenderingContext: function () {}, CanvasRenderingContext2D: function () {},
@@ -21,7 +21,7 @@ function page(boot, hostToo) {
     ...hostToo,
   }, { get: (t, k) => t[k] || ((...a) => { calls.push({ fn: k, a }); }) });
   const ctx = vm.createContext({ __host: host, __boot: JSON.stringify(Object.assign({
-    dpr: 2, width: 400, height: 800, userAgent: 'Mozilla/5.0 test', language: 'ja', online: true, debug: false, cookies: '{}' }, boot)) });
+    dpr: 2, userAgent: 'Mozilla/5.0 test', language: 'ja', online: true, debug: false, cookies: '{}' }, boot)) });
   ctx.eval = (c) => vm.runInContext(c, ctx);
   vm.runInContext(source, ctx, { filename: 'prelude.js' });
   return { ctx, calls, run: (c) => ctx.eval(c), tick: (ms) => { now += ms; return ctx.__rt.timers(); }, http: () => calls.filter((c) => c.method) };

@@ -258,6 +258,7 @@ static void drawImage(const FunctionCallbackInfo<Value>& a) {
   } else if (src->Get(ctx, kCanvasId.Get(iso)).ToLocal(&v) && v->IsNumber()) {
     Canvas* sc = canvasById((int)num(ctx, v));
     if (!sc || sc->kind == CanvasKind::None || sc == c->canvas) return;
+    canvasMake(sc);
     if (sc->kind == CanvasKind::C2D)
       canvasResolve(sc);
     else

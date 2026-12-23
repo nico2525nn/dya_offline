@@ -82,6 +82,8 @@ static void pin(int tid, bool on, bool slow = false) {
   sched_setaffinity(tid, sizeof s, &s);  // a failure leaves the thread as it was
 }
 
+void thrAnyCore() { pin(gettid(), false); }
+
 static void applyLocked() {
   for (size_t i = 0; i < gTids.size(); i++) {
     int tid = gTids[i];

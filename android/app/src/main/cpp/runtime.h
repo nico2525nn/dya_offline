@@ -56,7 +56,8 @@ std::string fromJ(JNIEnv* e, jstring s);
 v8::Local<v8::String> v8str(v8::Isolate* iso, const std::string& s);  // whole string, NULs included
 // Calls __rt[name](args...) and returns the result (empty on exception).
 v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* argv);
-bool runScript(const std::string& src, const std::string& name);
+bool runScript(v8::Local<v8::String> src, const std::string& name);
+bool runScript(v8::Local<v8::Script> script, const std::string& name);
 void afterTask();  // microtasks and V8's own tasks, after each entry into JavaScript
 
 // ---- host_fns.cc: the __host object
@@ -82,10 +83,11 @@ extern Stats gStats;
 void presentSetWindow(ANativeWindow* win, int turn);
 void presentReset();                        // the runtime ends
 void composite();
-void requestComposite();  // something visible changed outside an animation frame
-void applySc();           // after gDiag.sc / scFail changed
-void applyFrameRate();    // after gDiag.pacing changed
-bool runFrame(double ts);  // one vsync's frame at time ts (CLOCK_MONOTONIC ms); true: another is wanted
+void requestComposite();         // something visible changed outside an animation frame
+void presentDisplay(double hz);  // what the system says before the first frames tell
+void applySc();                  // after gDiag.sc / scFail changed
+void applyFrameRate();           // after gDiag.pacing changed
+bool runFrame(double ts);        // one vsync's frame at time ts (CLOCK_MONOTONIC ms); true: another is wanted
 
 // ---- frameloop.cc: vsyncs on the JS thread
 void loopStart();           // on the JS thread, whose looper the vsyncs come to

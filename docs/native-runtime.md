@@ -56,6 +56,13 @@ online lobby). Only the members below were touched.
   Chrome 160) with JIT, built from source by `tools/build_v8.sh` (see "Building V8" below; not
   committed). Without that build, the APK build falls back to the older prebuilt V8 10.0.139.9
   (v8-android-buildscripts, fetched by tools/fetch_v8.sh); the host code builds with both.
+- **The start** begins with the process, not with the window (`Prestart`): `nPrepare` makes everything that
+  does not depend on the page (V8, the context with the prelude, EGL), `nCreate`/`nStart` begin the page as
+  soon as its data is there, and the window joins later. What the next start can use is kept in
+  `code_cache/start/` (`early.cc`): the compiled code of the scripts (`codecache.cc`) and which pictures
+  the page asks for (`pictures.cc`, decoded ahead on other threads). A start that ended before the page
+  had loaded leaves the file `starting` behind; the next one then takes nothing from there.
+  `tools/lab/boot.py` shows the timeline.
 - One JS/GL thread with a Looper; Choreographer drives requestAnimationFrame. Each canvas is a
   GL framebuffer; at the end of a frame the WebGL canvas and the 2D canvas are composited onto
   one SurfaceView surface the way the WebView's compositor stacks them.
@@ -210,7 +217,8 @@ stay).
   did not allocate with it and crashes at start up), no sandbox (see above).
 - It is compiled against the NDK's libc++ (not Chromium's custom libc++). The APK build then
   uses the newest installed NDK, checks that its libc++ is at least the one V8 was built with
-  (`dist/LIBCPP_VERSION`) and packages that NDK's `libc++_shared.so`.
+  (`dist/LIBCPP_VERSION`) and links it into `libdyart.so`. (With the prebuilt V8, a library of its
+  own, both use a packaged `libc++_shared.so`.)
 - `tools/v8.sha256` holds the checksums of the libraries built here; the APK build says so when
   a rebuild (other host or toolchain) gives different bytes. `DYA_V8=source|prebuilt` forces
   one V8.
@@ -241,6 +249,9 @@ per frame. Nothing of it goes into the APK; outputs go to `build/lab`.
 `__host.diag({c2dVerify:true})` draws every 2D canvas that was redrawn in parts again as a whole, and counts the
 pixels that differ (`c2dWrong` in `__host.stats()`, expected 0). `__host.diag({query:true})` times 3D, 2D and
 composition on the GPU where it has timer queries (Adreno; not Mali).
+
+`boot.py` prints where the time of a start goes, also of a release build: the runtime writes its timeline
+to logcat when `log.tag.DYATIME` asks for it (`BootTrace.java`, `boottrace.cc`).
 
 `latency.py` measures how far the bat lags behind the finger: a virtual touch panel (the device's
 `hid` command, so touches take the real way through the kernel) moves up and down, the runtime logs

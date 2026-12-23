@@ -20,7 +20,7 @@ JDK、Android SDK（build-tools 36.0.0、android-36）、NDK、CMake/Ninja が�
 
 ```sh
 ./tools/build_v8.sh    # V8 をソースからビルド（初回のみ。約 25GB・1 時間以上）
-./tools/build_apk.sh   # build/DYAOffline.apk（DYA_DEBUG=1 でデバッグ版）
+./tools/build_apk.sh   # build/DYAOffline.apk（DYA_DEBUG=1 でデバッグ版、DYA_ABIS=arm64-v8a で実機専用の約半分の大きさ）
 adb install -r build/DYAOffline.apk
 ```
 

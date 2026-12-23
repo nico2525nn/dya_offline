@@ -3,7 +3,7 @@
 # Build a signed APK without Gradle.
 #   tools/build_apk.sh          -> release-style, non-debuggable APK
 #   DYA_DEBUG=1 tools/build_apk.sh -> debuggable APK with WebView devtools enabled
-#   DYA_ABIS=arm64-v8a for one kind of processor only (quicker, to measure on a phone)
+#   DYA_ABIS=arm64-v8a   -> for phones and tablets only, half the size (default: also x86_64, for emulators)
 #   DYA_VERSION_CODE / DYA_VERSION_NAME set the version (see AGENTS.md for releases)
 # The APK contains no files from the original site; the app fetches them itself.
 set -euo pipefail
@@ -94,7 +94,7 @@ if [ "$V8_MODE" = source ]; then
   V8_DIR="$V8_DIST"
   echo "   V8 $(cut -d' ' -f1 "$V8_DIST/VERSION") (built from source)"
   # V8 was compiled against the libc++ of Chromium's NDK: use an NDK with the same libc++ (or
-  # newer), so the libc++_shared.so packaged has everything V8 needs.
+  # newer), so the libc++ linked in has everything V8 needs.
   if [ -z "${ANDROID_NDK_ROOT:-}" ]; then
     NDK="$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1)"
     NDK_HOST="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/ 2>/dev/null | head -1)"; NDK_HOST="${NDK_HOST%/}"
@@ -109,21 +109,26 @@ else
   V8_DIR="$ROOT/build/third_party/v8"
   echo "   V8 prebuilt $(cat "$V8_DIR/.version")"
 fi
-mkdir -p "$OUT/native/lib" "$OUT/native/assets/v8"
+# libc++: inside libdyart, unless V8 is a library of its own (both must then use the same one)
+STL=c++_static; [ "$V8_MODE" = source ] || STL=c++_shared
+mkdir -p "$OUT/native/lib"
 for ABI in ${DYA_ABIS:-arm64-v8a x86_64}; do
   case "$ABI" in arm64-v8a) TRIPLE=aarch64-linux-android ;; x86_64) TRIPLE=x86_64-linux-android ;; esac
   BDIR="build/native/$V8_MODE/$ABI"   # per V8 mode: the two use different NDKs and settings
   "$CMAKE" -Wno-deprecated -S "$APP/cpp" -B "$BDIR" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DCMAKE_MAKE_PROGRAM="$NINJA" \
-    -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_shared \
+    -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-26 -DANDROID_STL=$STL \
     -DCMAKE_BUILD_TYPE=Release -DV8_DIR="$V8_DIR" -DV8_MONOLITH=$([ "$V8_MODE" = source ] && echo ON || echo OFF) >/dev/null
   # ninja prints the compiler's errors on stdout
   "$CMAKE" --build "$BDIR" > "$BDIR/build.log" || { cat "$BDIR/build.log" >&2; exit 1; }
-  mkdir -p "$OUT/native/lib/$ABI" "$OUT/native/assets/v8/$ABI"
+  mkdir -p "$OUT/native/lib/$ABI"
   rm -f "$OUT/native/lib/$ABI/"*.so
-  cp "$BDIR/libdyart.so" "$NDK_HOST/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$OUT/native/lib/$ABI/"
-  "$STRIP" --strip-unneeded "$OUT/native/lib/$ABI/libdyart.so" "$OUT/native/lib/$ABI/libc++_shared.so"
+  cp "$BDIR/libdyart.so" "$OUT/native/lib/$ABI/"
+  "$STRIP" --strip-unneeded "$OUT/native/lib/$ABI/libdyart.so"
   if [ "$V8_MODE" = prebuilt ]; then
+    mkdir -p "$OUT/native/assets/v8/$ABI"
+    cp "$NDK_HOST/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$OUT/native/lib/$ABI/"
+    "$STRIP" --strip-unneeded "$OUT/native/lib/$ABI/libc++_shared.so"
     cp "$V8_DIR/lib/$ABI/libv8android.so" "$OUT/native/lib/$ABI/"
     cp "$V8_DIR/snapshot/$ABI/snapshot_blob.bin" "$OUT/native/assets/v8/$ABI/"
   fi
@@ -141,7 +146,7 @@ find "$OUT/classes" -name '*.class' > "$OUT/classes.txt"
 
 echo "== package + align"
 zip -q -j "$OUT/app-unsigned.apk" "$OUT/dex/classes.dex"
-(cd "$OUT/native" && zip -q -r ../app-unsigned.apk lib assets)
+(cd "$OUT/native" && zip -q -9 -r ../app-unsigned.apk *)
 "$BUILD_TOOLS/zipalign" -P 16 -f 4 "$OUT/app-unsigned.apk" "$OUT/app-aligned.apk"
 
 echo "== sign"

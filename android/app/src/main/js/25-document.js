@@ -71,7 +71,8 @@ function parseCSS(text) {
 }
 // Builds DOM from markup into parent; when top is true, also runs scripts and tracks head/body.
 function parseHTML(html, parent, top) {
-  var re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>|<style\b[^>]*>([\s\S]*?)<\/style\s*>|<noscript\b[^>]*>[\s\S]*?<\/noscript\s*>|<!--[\s\S]*?-->|<!doctype[^>]*>|<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s=\/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>/gi;
+  // Both cases spelled out: an /i takes V8 10 ms, for the case tables of the negated classes.
+  var re = /<[sS][cC][rR][iI][pP][tT]\b([^>]*)>([\s\S]*?)<\/[sS][cC][rR][iI][pP][tT]\s*>|<[sS][tT][yY][lL][eE]\b[^>]*>([\s\S]*?)<\/[sS][tT][yY][lL][eE]\s*>|<[nN][oO][sS][cC][rR][iI][pP][tT]\b[^>]*>[\s\S]*?<\/[nN][oO][sS][cC][rR][iI][pP][tT]\s*>|<!--[\s\S]*?-->|<![dD][oO][cC][tT][yY][pP][eE][^>]*>|<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s=\/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>/g;
   var stack = [parent], m;
   function cur() { return stack[stack.length - 1]; }
   while ((m = re.exec(html))) {

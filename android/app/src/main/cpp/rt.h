@@ -62,7 +62,8 @@ namespace rt {
 struct Image {
   int w = 0, h = 0;
   std::vector<uint8_t> rgba;
-  GLuint premulTex = 0;  // premultiplied texture for Canvas2D, made on first use
+  std::vector<uint8_t> premul;  // the same premultiplied, if made ahead; gone once premulTex is made
+  GLuint premulTex = 0;         // premultiplied texture for Canvas2D, made on first use
 };
 
 // ---- canvases: every <canvas> has a GL framebuffer once it has a context
@@ -113,6 +114,7 @@ struct Canvas {
   bool presentDirty = true;  // WebGL: drawn since the last presentation
   bool needClear = false;    // WebGL: the drawing buffer is to be cleared before its next use (done lazily)
   bool dsInvalid = false;    // WebGL: depth/stencil discarded (gDiag.invalidate) since the last clear of them
+  bool unmade = false;       // WebGL: the drawing buffer has no storage yet (canvasMake)
   void* ctx = nullptr;       // Canvas2D* or WebGL*
 };
 
@@ -132,9 +134,11 @@ bool gfxInitContext();           // EGL context with a pbuffer surface
 void gfxDestroy();               // drops the context (and every GL object)
 void canvasAllocate(Canvas* c);  // (re)create GL storage for the current size and kind
 void canvasResolve(Canvas* c);   // 2D: tex and fbo show everything drawn so far
+void canvasMake(Canvas* c);      // before a WebGL drawing buffer is used: its storage
 void canvasFree(Canvas* c);
 void canvasFreeShow(Canvas* c);  // 2D: drops the presentation copies
 GLuint imagePremulTexture(Image* img);
+std::vector<uint8_t> premultiplied(const std::vector<uint8_t>& rgba);
 
 GLuint compileProgram(const char* vs, const char* fs);
 // For c2d_draw.cc: the framebuffer to draw a 2D canvas' texture (buf -1) or presentation buffer through, and
@@ -336,6 +340,7 @@ extern Diag gDiag;
 // threads.cc
 void thrSet(int slot, int tid);  // 0: JS thread, 1: GL thread, 2: compositor (0 tid: gone)
 void thrApply();
+void thrAnyCore();  // for a thread made by a pinned one, which inherits its cores
 void thrRefresh();  // pins again what the system unpinned (affinity)
 std::vector<int> thrTids();
 std::string thrDescribe();
@@ -366,6 +371,10 @@ void fingerFrame(double vsync);       // a frame starts
 void fingerShown(double afterVsync);  // a frame was on the display that long after its vsync
 void fingerReset();
 void H_fingerAhead(const v8::FunctionCallbackInfo<v8::Value>& a);
+
+// boottrace.cc: the timeline of the start (off unless asked for)
+bool bootTraceOn();
+void bootMark(const char* what, const char* arg = "");
 
 // latestart.cc
 double fenceSignalMs(int fd, int timeoutMs);  // when the sync fence signalled (CLOCK_MONOTONIC), 0: not yet

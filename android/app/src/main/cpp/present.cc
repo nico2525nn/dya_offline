@@ -71,6 +71,8 @@ void applySc() {
 
 double vsyncMs() { return gVsyncMs; }
 
+void presentDisplay(double hz) { gVsyncMs = hz > 20 ? 1000 / hz : 0; }
+
 // Where the panel is mounted turned (tablets), the display hardware has to turn the layers too, and it does that
 // for the 3D scene but not for a translucent layer above it: SurfaceFlinger then draws both together with the
 // GPU for every frame. A 2D canvas is turned and scaled here instead, only when it changed.
@@ -78,7 +80,18 @@ static int gPanelTurn = 0;  // the transform of a buffer that reaches the panel 
 
 static int layerTurn() { return gDiag.scTurn >= 0 ? gDiag.scTurn : gPanelTurn; }
 
+static int gWindowSize[3];
+
 void presentSetWindow(ANativeWindow* win, int turn) {
+  // Some devices tell of the same window several times while the app opens
+  int size[3] = {win ? ANativeWindow_getWidth(win) : 0, win ? ANativeWindow_getHeight(win) : 0, turn};
+  if (win && win == gWindow && std::equal(size, size + 3, gWindowSize) && compHasWindow()) {
+    ANativeWindow_release(win);  // gWindow has its own reference
+    gRt->dirty = true;
+    composite();
+    return;
+  }
+  std::copy(size, size + 3, gWindowSize);
   // what the display will do to every layer; ours undo it beforehand
   gPanelTurn = turn == ANATIVEWINDOW_TRANSFORM_ROTATE_90    ? ANATIVEWINDOW_TRANSFORM_ROTATE_270
                : turn == ANATIVEWINDOW_TRANSFORM_ROTATE_270 ? ANATIVEWINDOW_TRANSFORM_ROTATE_90

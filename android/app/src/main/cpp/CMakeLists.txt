@@ -11,7 +11,8 @@ if(NOT V8_DIR)
 endif()
 
 add_library(dyart SHARED
-  host.cc host_fns.cc host_diag.cc framelog.cc latestart.cc finger.cc js_util.cc present.cc frameloop.cc  # runtime, __host, measurements, frames
+  host.cc host_fns.cc host_diag.cc boottrace.cc early.cc codecache.cc pictures.cc js_util.cc                       # runtime, __host, start
+  present.cc frameloop.cc latestart.cc finger.cc framelog.cc                         # frames
   gl_binding.cc gl_state.cc gl_validate.cc gl_texture.cc gl_uniform.cc gl_query.cc gl_replay.cc  # WebGL
   canvas2d.cc c2d_style.cc c2d_path.cc c2d_text.cc c2d_draw.cc                       # Canvas 2D
   gfx.cc compositor.cc sc.cc audio.cc threads.cc glq.cc)
@@ -26,7 +27,10 @@ if(V8_MONOLITH)
   set_target_properties(v8monolith PROPERTIES IMPORTED_LOCATION ${V8_DIR}/${ANDROID_ABI}/libv8_monolith.a)
   file(STRINGS ${V8_DIR}/${ANDROID_ABI}/defines.txt V8_DEFINES)
   target_compile_definitions(dyart PRIVATE ${V8_DEFINES} DYA_V8_BUILTIN_SNAPSHOT)
-  target_link_options(dyart PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,libv8_monolith.a
+  # Smaller, and less to do for the dynamic linker at every start: only JNI's symbols exported, identical
+  # functions once (as Chrome links V8), and 34000 relative relocations packed (Android 6 and later).
+  # hot.order: what a frame runs lies together (tools/lab/order.py)
+  target_link_options(dyart PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--icf=all -Wl,--pack-dyn-relocs=android
     -Wl,--symbol-ordering-file=${CMAKE_CURRENT_SOURCE_DIR}/hot.order -Wl,--no-warn-symbol-ordering)
   target_link_libraries(dyart v8monolith android nativewindow log EGL GLESv3 jnigraphics aaudio)
 else()
