@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ------------------------------------------------------------------ three.js: animation tracks together
 // A player's action has some 70 tracks, and AnimationAction._update has each of them search the same key
-// times and interpolate for itself. Most tracks (sizes, distances between bones) have one value in all their
-// keys. Here an action finds its place among the key times once, and tracks with one value just give it (three.js
-// gives them v * (1 - a) + v * a, which is v but for the last bit of a double). The rest is computed as before,
-// except that a bone's Euler angles, which three.js renews with every change of its quaternion and nobody
-// reads, are computed when somebody does.
+// times and interpolate for itself. Here an action finds its place among the key times once, and a turn that is
+// the same in all keys is just given. Every value is the same as three.js's to the last bit: a size that never
+// changes is computed as v * (1 - a) + v * a all the same, because that is not always v. A bone's Euler angles,
+// which three.js renews with every change of its quaternion and nobody reads, are computed when somebody does.
 function installMixer(THREE) {
   if (!THREE || THREE.REVISION !== '109') return;
   var MP = THREE.AnimationMixer.prototype, clipAction = MP.clipAction;
@@ -22,7 +21,8 @@ function installMixer(THREE) {
     var linear = it.interpolate_ === Linear.interpolate_;
     if (!linear && !(it.interpolate_ === Quat.interpolate_ && it.valueSize === 4)) return OTHER;
     var s = it.sampleValues, n = it.valueSize;
-    for (var i = n; i < s.length; i++) if (!Object.is(s[i], s[i - n])) return linear ? LINEAR : QUATERNION;
+    if (linear) return LINEAR;
+    for (var i = n; i < s.length; i++) if (!Object.is(s[i], s[i - n])) return QUATERNION;
     return ONE;
   }
   // object.rotation of an object whose quaternion is animated

@@ -18,7 +18,7 @@ def rec(label, sec):
     pid = sh('pidof ' + P).split()[0]
     tid = [l.split()[0] for l in sh('for t in /proc/%s/task/*; do echo "$(basename $t) $(cat $t/comm)"; done' % pid).splitlines() if 'dya-js' in l][0]
     js('__host.stats(true); "ok"')
-    sh(f'cd /data/local/tmp; ./simpleperf record --app {P} -t {tid} -e cpu-clock:u -f 3000 --call-graph fp --duration {sec} -o p.data')
+    sh(f'cd /data/local/tmp; ./simpleperf record --app {P} -t {tid} -e {os.environ.get('EV', 'cpu-clock:u')} -f 3000 --call-graph fp --duration {sec} -o p.data')
     n = json.loads(js('JSON.stringify(__host.stats(true))'))['renderFrames']
     os.makedirs(OUT, exist_ok=True); subprocess.run(['adb', '-s', D, 'pull', '/data/local/tmp/p.data', f'{OUT}/{label}.data'], capture_output=True)
     open(f'{OUT}/{label}.map', 'w').write(sh(f'run-as {P} cat cache/perf-{pid}.map')); json.dump({'frames': n, 'sec': sec}, open(f'{OUT}/{label}.json', 'w'))

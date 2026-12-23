@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// node mixer_test.js THREE.MIN.JS: animations with js/73-mixer.js give what three.js alone gives, but for the last
-// bit of a double; random clips, fades, loops and page code that turns bones itself.
+// node mixer_test.js THREE.MIN.JS: animations with js/73-mixer.js give what three.js alone gives, to the last bit;
+// random clips, fades, loops and page code that turns bones itself.
 'use strict';
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const MIXER = path.join(__dirname, '../../../android/app/src/main/js/73-mixer.js');
@@ -70,17 +70,14 @@ function run(T, seed) {
 }
 
 const stock = load(false), patched = load(true);
-let values = 0, bits = 0;
+let values = 0;
 for (let seed = 1; seed <= 40; seed++) {
   const a = run(stock, seed), b = run(patched, seed);
   for (let i = 0; i < a.length; i++) {
     values++;
     if (Object.is(a[i], b[i])) continue;
-    bits++;
-    if (!(Math.abs(a[i] - b[i]) <= 1e-15 * Math.max(1, Math.abs(a[i])))) {
-      console.error(`FAIL seed ${seed}, frame ${Math.floor(i / 144)}, value ${i % 12}: ${a[i]} became ${b[i]}`);
-      process.exit(1);
-    }
+    console.error(`FAIL seed ${seed}, frame ${Math.floor(i / 144)}, value ${i % 12}: ${a[i]} became ${b[i]}`);
+    process.exit(1);
   }
 }
-console.log(`ok   animations: ${values} values, ${bits} differ in their last bit`);
+console.log(`ok   animations: ${values} values, all the same to the last bit`);
