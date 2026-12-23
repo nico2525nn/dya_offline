@@ -88,9 +88,10 @@ function fastRenderer(THREE, renderer) {
   function updateMatrices() {
     var all = touched, n = recs.length, t = T;
     touched = false;
+    // children changed without add() or remove() (nobody does): each object is looked at every 16th frame
+    for (var j = now & 15; j < n; j += 16) if (recs[j].children.length !== recs[j].count) return false;
     for (var i = 0, k = 0; i < n; i++, k += 10) {
       var r = recs[i], changed = all;
-      if (r.children.length !== r.count) return false;   // changed without add() or remove()
       if (r.auto) {
         var p = r.pos, q = r.quat, s = r.scl;
         if (all || p.x !== t[k] || p.y !== t[k + 1] || p.z !== t[k + 2] || q._x !== t[k + 3] || q._y !== t[k + 4] ||

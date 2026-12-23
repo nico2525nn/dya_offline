@@ -90,7 +90,7 @@ function parseHTML(html, parent, top) {
         if (code === null) { if (BOOT.debug) H.log(2, 'missing script ' + rel); continue; }
         currentScript = s;
         H.eval(editScript(rel, code), abs.replace(/\?.*$/, ''));
-        if (rel === 'images/three.min.js') installThree(G.THREE);
+        if (rel === 'images/three.min.js') { installMixer(G.THREE); installThree(G.THREE); }
       } else {
         currentScript = s;
         H.eval(m[2], BASE + '#inline');
