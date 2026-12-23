@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Measurements for debuggable builds: counters (__host.stats), switches (__host.diag), GPU timer
 // queries and the V8 CPU profiler. Release builds do not get these functions.
+#include <malloc.h>
 #include <v8-profiler.h>
 
 #include <algorithm>
@@ -123,6 +124,58 @@ void diagQueryEnd() {
   gActiveQuery = -1;
 }
 
+// 2D canvases get their buffers again (contents are lost: the page redraws)
+static void canvasesAgain() {
+  for (auto& kv : gRt->canvases)
+    if (kv.second->kind == CanvasKind::C2D) {
+      canvasAllocate(kv.second.get());
+      c2dResetGLState();
+    }
+  gRt->dirty = true;
+}
+
+// mem(): what the memory is used for, as text (MB; textures without what the driver adds)
+static void H_mem(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  std::ostringstream o;
+  o.precision(3);
+  for (auto& kv : gRt->images) {
+    const Image& m = *kv.second;
+    double mb = m.w * m.h * 4. / 1048576;
+    o << "image " << kv.first << " " << m.w << "x" << m.h << " " << m.file << (m.bitmap ? " decoded " : " -")
+      << (m.bitmap ? mb : 0) << (m.premulTex ? " texture " : " -") << (m.premulTex ? mb : 0) << " encoded "
+      << m.encoded.size() / 1048576. << "\n";
+  }
+  for (auto& kv : gRt->canvases) {
+    const Canvas& c = *kv.second;
+    int shows = 0;
+    for (auto& b : c.show) shows += b.tex != 0;
+    o << "canvas " << c.id
+      << (c.kind == CanvasKind::WebGL    ? " webgl "
+             : c.kind == CanvasKind::C2D ? " 2d "
+                                         : " - ")
+      << c.w << "x" << c.h << " " << c.w * c.h * 4. / 1048576 << " a buffer, " << shows << " to show"
+      << (c.kind == CanvasKind::C2D && c.tex ? ", own" : "") << (c.msStencil ? ", stencil 4x" : "")
+      << (c.msColor ? ", colour 4x" : "") << (c.depthStencil ? ", depth" : "");
+    if (!c.packed.empty()) o << ", asleep in " << c.packed.size() / 1048576.;
+    o << "\n";
+  }
+  o << "audio " << audioBytes() / 1048576 << "\n";
+  for (size_t i = 0; i < iso->NumberOfHeapSpaces(); i++) {
+    v8::HeapSpaceStatistics s;
+    iso->GetHeapSpaceStatistics(&s, i);
+    if (s.physical_space_size())
+      o << "v8 " << s.space_name() << " " << s.space_used_size() / 1048576. << " of "
+        << s.physical_space_size() / 1048576. << "\n";
+  }
+  v8::HeapStatistics hs;
+  iso->GetHeapStatistics(&hs);
+  o << "v8 external " << hs.external_memory() / 1048576. << " malloced " << hs.malloced_memory() / 1048576. << "\n";
+  struct mallinfo mi = mallinfo();
+  o << "malloc used " << mi.uordblks / 1048576. << " mapped " << mi.hblkhd / 1048576. << "\n";
+  a.GetReturnValue().Set(v8str(iso, o.str()));
+}
+
 // __host.diag({finish, query, noMsaa, invalidate, opaqueNoBlend, ring}) (debuggable builds)
 static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
@@ -159,6 +212,8 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
     flag("glCheck", &glq::gCheck);
     flag("scTimeline", &gDiag.scTimeline);
     number("adpf", &gDiag.adpf);
+    number("showBufs", &gDiag.showBufs);
+    if (flag("handOver", &gDiag.handOver)) canvasesAgain();
     number("scUsage", &gDiag.scUsage);  // before sc
     if (number("pacing", &gDiag.pacing)) applyFrameRate();
     if (number("jsNice", &gDiag.jsNice) | number("affinity", &gDiag.affinity)) thrApply();
@@ -172,14 +227,7 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
     }
     if (flag("scDefer", &gDiag.scDefer)) scApplyDeferred();
     if (flag("scFast", &gDiag.scFast) | flag("scFail", &gDiag.scFail) | number("sc", &gDiag.sc)) applySc();
-    if (flag("noMsaa", &gDiag.noMsaa)) {  // 2D canvases get their buffers again (contents are lost: the page redraws)
-      for (auto& kv : gRt->canvases)
-        if (kv.second->kind == CanvasKind::C2D) {
-          canvasAllocate(kv.second.get());
-          c2dResetGLState();
-        }
-      gRt->dirty = true;
-    }
+    if (flag("noMsaa", &gDiag.noMsaa)) canvasesAgain();
   }
   auto r = v8::Object::New(iso);
   setNumbers(iso, r,
@@ -303,6 +351,7 @@ void installDiagFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "profStop", H_profStop);
   setFn(iso, host, "diag", H_diag);
   setFn(iso, host, "frames", H_frames);
+  setFn(iso, host, "mem", H_mem);
   setFn(iso, host, "late",
       [](const v8::FunctionCallbackInfo<v8::Value>& a) { a.GetReturnValue().Set(v8str(a.GetIsolate(), lateState())); });
   iso->AddGCPrologueCallback(gcStart);

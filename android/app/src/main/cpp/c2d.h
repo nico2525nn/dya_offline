@@ -62,12 +62,12 @@ void addArc(std::vector<Sub>& path, const State& s, float x, float y, float r, f
 Polygons strokeOutline(const std::vector<Sub>& path, const State& s);
 
 // ---- c2d_draw.cc: GL. Images, text and rectangles are quads collected into one batch.
-constexpr int kAtlas = 2048;  // text atlas side
+constexpr int kAtlas = 2048;  // text atlas side. No smaller one: samplers round the coordinates differently then
 constexpr float kNoClamp[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
 
 enum QuadMode { QUAD_IMAGE = 0, QUAD_TEXT = 1, QUAD_COLOR = 2 };
 
-void bindTarget(Canvas* cv);
+void bindTarget(Canvas* cv, bool clearing = false);
 void markDrawn(Canvas* cv);
 void batchFor(Canvas2D* c, GLuint tex);  // starts or continues a batch; tex 0: no image texture
 void pushQuad(const float p[4][2], float u0, float v0, float u1, float v1, const float col[4], const float clampR[4],

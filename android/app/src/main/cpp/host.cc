@@ -80,8 +80,9 @@ static void destroyRuntime(JNIEnv* e) {
   }
   auto iso = gRt->iso;
   audioReset();
-  for (auto& kv : gRt->canvases) {  // contexts (GL resources go with the context below)
+  for (auto& kv : gRt->canvases) {
     Canvas* c = kv.second.get();
+    canvasFree(c);  // hardware buffers do not go with the GL context
     if (c->kind == CanvasKind::C2D)
       c2dDestroy(c->ctx);
     else if (c->kind == CanvasKind::WebGL)
@@ -93,6 +94,7 @@ static void destroyRuntime(JNIEnv* e) {
   webglReset();
   c2dReset();
   diagReset();
+  sleepReset();
   if (iso) {
     {
       v8::HandleScope hs(iso);

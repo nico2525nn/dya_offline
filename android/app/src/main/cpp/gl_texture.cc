@@ -84,11 +84,13 @@ static bool sourcePixels(v8::Isolate* iso, Local<Value> src, WebGL* g, int* w, i
   Local<Value> v;
   if (o->Get(ctx, v8str(iso, "__canvasId")).ToLocal(&v) && v->IsNumber()) {
     Canvas* c = canvasById((int)num(ctx, v));
-    if (!c || !c->tex) return false;
+    if (!c) return false;
     if (c->kind == CanvasKind::C2D)
       canvasResolve(c);
     else
       canvasEnsureCleared(c);
+    if (!c->tex) return false;
+    c->copied = true;
     *w = c->w;
     *h = c->h;
     out->resize((size_t)c->w * c->h * 4);
@@ -386,7 +388,10 @@ static void readPixels(const FunctionCallbackInfo<Value>& a) {
     return;
   }
   if (!need) return;
-  lazyClear(g);
+  if (!g->framebuffer && g->canvas->needClear) {
+    canvasEnsureCleared(g->canvas);
+    restore(g);
+  }
   glReadPixels(I(0), I(1), w, h, format, type, viewData(view));
 }
 

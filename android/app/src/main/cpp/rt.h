@@ -91,7 +91,8 @@ enum class CanvasKind { None, C2D, WebGL };
 // EGLImage) that SurfaceFlinger shows directly. serial: unique per allocation (late releases of a
 // freed buffer are ignored).
 struct ShowBuf {
-  GLuint tex = 0, fbo = 0, ds = 0;
+  GLuint tex = 0, fbo = 0;
+  GLuint msFbo = 0;  // 2D canvases drawn right into it: multisampled rendering to tex
   int refs = 0;
   unsigned serial = 0;
   void* ahb = nullptr;
@@ -109,20 +110,29 @@ struct Canvas {
   // 2D: multisampled colour + stencil we draw into; resolved into tex when read
   GLuint msFbo = 0, msColor = 0, msStencil = 0;
   bool msDirty = false;
-  // WebGL drawing buffer depth/stencil
+  bool paths = false;  // paths are filled in it: msStencil is needed (canvasStencil)
+  // WebGL: depth/stencil, one for all drawing buffers (only the one being drawn needs it)
   GLuint depthStencil = 0;
   bool changed = false;   // drawn since the last composite
   bool opaque = false;    // WebGL with alpha:false
   bool inLayers = false;  // shown by the compositor (drawing into it needs a new composite)
-  // Presentation. WebGL: drawing buffers (tex/fbo/depthStencil above are show[back]); the
+  // Presentation. WebGL: drawing buffers (tex/fbo above are show[back]); the
   // presented one is handed to the compositor and a free one becomes the new, cleared, back
   // buffer (preserveDrawingBuffer: false). 2D: copies of tex taken when the canvas changed.
   ShowBuf show[kShowBufs];
   int back = 0, shown = -1;
+  bool handOver = false;     // 2D: like WebGL, tex/fbo/msFbo are show[back], which is shown itself
+  bool handedOver = false;   // 2D: show[back] is on screen, drawing goes on in another buffer (canvasContinue)
   bool presentDirty = true;  // drawn since the last presentation
   bool needClear = false;    // WebGL: the drawing buffer is to be cleared before its next use (done lazily)
   bool dsInvalid = false;    // WebGL: depth/stencil discarded (gDiag.invalidate) since the last clear of them
   void* ctx = nullptr;       // Canvas2D* or WebGL*
+  // 2D canvases nobody uses (canvas_sleep.cc)
+  unsigned uses = 0;            // counts everything done with the canvas
+  int idle = 0;                 // ticks since the last use
+  int pathIdle = 0;             // ticks since the last path was filled
+  bool copied = false;          // a WebGL texture has been filled from it since it was last drawn
+  std::vector<uint8_t> packed;  // not empty: it has no GL objects, this is its picture
 };
 
 struct Runtime;
@@ -140,10 +150,15 @@ extern int gWebglRestores;
 bool gfxInitContext();           // EGL context with a pbuffer surface
 void gfxDestroy();               // drops the context (and every GL object)
 void canvasAllocate(Canvas* c);  // (re)create GL storage for the current size and kind
+void canvasStencil(Canvas* c);   // 2D: from now on the canvas has a stencil buffer
 void canvasResolve(Canvas* c);   // MSAA -> tex for 2D canvases
 void canvasFree(Canvas* c);
-void canvasFreeShow(Canvas* c);  // 2D: drops the presentation copies
-GLuint imagePremulTexture(Image* img);
+void canvasDropStencil(Canvas* c);  // until the next path
+bool canvasCanSleep();
+void canvasWake(Canvas* c);                     // before a 2D canvas is used in any way: it has its buffers and picture
+void canvasContinue(Canvas* c, bool clearing);  // 2D, before drawing. clearing: the first thing is to clear it all
+void canvasFreeShow(Canvas* c);                 // 2D: drops the presentation copies
+GLuint imagePremulTexture(Image* img);          // images.cc
 
 // Draw a texture into the bound framebuffer: dst rect in framebuffer pixels (y down), src in texels.
 struct Quad {
@@ -232,8 +247,8 @@ struct ScStats {
 };
 
 ScStats scStats(bool reset);
-void scForceOldest();  // a completion that does not come: its buffers are taken back
-void canvasEnsureCleared(Canvas* c);
+void scForceOldest();                 // a completion that does not come: its buffers are taken back
+void canvasEnsureCleared(Canvas* c);  // before a WebGL canvas is read
 
 // gl_binding.cc, gl_state.cc
 void installWebGL(v8::Isolate* iso, v8::Local<v8::Object> host);
@@ -320,6 +335,9 @@ struct Diag {
   int jsNice = 99;
   int affinity = 1;  // default since 0.3.1 (nothing is pinned where fast cores cannot be told)
   int adpf = 0;
+  int showBufs = 4;      // SurfaceControl: buffers a canvas may have
+  bool sleep = true;     // unused 2D canvases are compressed (canvas_sleep.cc)
+  bool handOver = true;  // SurfaceControl: a 2D canvas' own buffer is shown, not a copy
   // GL on its own thread: the JS thread records GL calls into a command buffer (glq.cc)
   bool glThread = false;
 };

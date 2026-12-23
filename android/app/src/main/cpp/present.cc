@@ -170,7 +170,7 @@ void composite() {
     // same context: the canvases' own textures are drawn as they are, in order
     for (auto& l : gRt->layers) {
       Canvas* c = canvasById(l.canvas);
-      if (!c || c->kind == CanvasKind::None || !c->tex || l.w <= 0 || l.h <= 0) continue;
+      if (!c || c->kind == CanvasKind::None || !(c->tex || !c->packed.empty()) || l.w <= 0 || l.h <= 0) continue;
       GLuint tex;
       if (c->kind == CanvasKind::C2D) {
         canvasResolve(c);
@@ -309,6 +309,9 @@ int runFrame(double ts) {
   gStats.frameMs += monoMs() - t0;
   adpfFrame(drew, wall, gVsyncMs);
   if (((int)gStats.frames & 255) == 0) thrRefresh();
+  if (((int)gStats.frames & 31) == 0) {
+    sleepTick();
+  }
   // 4: the native side reports the work to ADPF (or nothing is reported): Java does not
   return (!r.IsEmpty() && r->BooleanValue(gRt->iso) ? 1 : 0) | (drew ? 2 : 0) | (gDiag.adpf != 0 ? 4 : 0);
 }

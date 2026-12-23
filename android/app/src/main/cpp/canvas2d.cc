@@ -252,12 +252,13 @@ static void drawImage(const FunctionCallbackInfo<Value>& a) {
     th = im->h;
   } else if (src->Get(ctx, kCanvasId.Get(iso)).ToLocal(&v) && v->IsNumber()) {
     Canvas* sc = canvasById((int)num(ctx, v));
-    if (!sc || !sc->tex || sc == c->canvas) return;
+    if (!sc || sc == c->canvas) return;
     if (sc->kind == CanvasKind::C2D)
       canvasResolve(sc);
     else
       canvasEnsureCleared(sc);
     tex = sc->tex;
+    if (!tex) return;
     tw = sc->w;
     th = sc->h;
     flip = true;

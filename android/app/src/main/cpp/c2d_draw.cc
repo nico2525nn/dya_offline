@@ -102,7 +102,9 @@ static void ensurePrograms() {
 }
 
 // Our GL state for drawing into cv (only re-sent when someone else used GL in between).
-void bindTarget(Canvas* cv) {
+// clearing: the whole canvas is cleared next.
+void bindTarget(Canvas* cv, bool clearing) {
+  canvasContinue(cv, clearing);
   if (gGLOwner == GL_OWNER_C2D && gBound == cv) return;
   if (gGLOwner == GL_OWNER_WEBGL) webglLeaving();
   ensurePrograms();
@@ -279,6 +281,8 @@ void fillPolygons(Canvas2D* c, const Polygons& polys, const Color& col, bool eve
   if (v.empty()) return;
   flushBatch();
   bindTarget(c->canvas);
+  if (!c->canvas->msStencil) canvasStencil(c->canvas);
+  c->canvas->pathIdle = 0;
   markDrawn(c->canvas);
   glEnable(GL_STENCIL_TEST);
   glStencilMask(0xff);
@@ -310,7 +314,7 @@ void fillPolygons(Canvas2D* c, const Polygons& polys, const Color& col, bool eve
   drawSolid(c, q, GL_TRIANGLE_STRIP, pc);
   glDisable(GL_STENCIL_TEST);
   if (gDiag.invalidate) {  // the stencil is cleared before every path: its contents are not needed
-    GLenum att = GL_DEPTH_STENCIL_ATTACHMENT;
+    GLenum att = GL_STENCIL_ATTACHMENT;
     glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
   }
 }
@@ -318,20 +322,22 @@ void fillPolygons(Canvas2D* c, const Polygons& polys, const Color& col, bool eve
 void clearRectGL(Canvas2D* c, float x, float y, float w, float h) {
   Canvas* cv = c->canvas;
   flushBatch();
-  bindTarget(cv);
-  markDrawn(cv);
   const float* m = c->s.m;
+  bool all = false;
   if (m[1] == 0 && m[2] == 0) {
     float x0 = m[0] * x + m[4], x1 = m[0] * (x + w) + m[4], y0 = m[3] * y + m[5], y1 = m[3] * (y + h) + m[5];
     if (x0 > x1) std::swap(x0, x1);
     if (y0 > y1) std::swap(y0, y1);
-    if (x0 <= 0 && y0 <= 0 && x1 >= cv->w && y1 >= cv->h) {
-      glClearColor(0, 0, 0, 0);
-      glClearStencil(0);
-      glStencilMask(0xff);
-      glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-      return;
-    }
+    all = x0 <= 0 && y0 <= 0 && x1 >= cv->w && y1 >= cv->h;
+  }
+  bindTarget(cv, all);
+  markDrawn(cv);
+  if (all) {
+    glClearColor(0, 0, 0, 0);
+    glClearStencil(0);
+    glStencilMask(0xff);
+    glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    return;
   }
   glDisable(GL_BLEND);
   std::vector<float> v;
