@@ -2,40 +2,32 @@
 package jp.dya.offline.rt;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.util.Log;
-import android.webkit.CookieManager;
+import android.webkit.WebView;
 import android.webkit.WebSettings;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.Iterator;
 import java.util.Locale;
 
-import jp.dya.offline.StoredFiles;
-
 /**
- * What the page sees of the device (viewport, user agent, language, network) and the cookie jar.
- * The cookies live in the WebView's CookieManager, as in the WebView build, so save data is the
- * same in both engines; a side file keeps the expiry times the CookieManager does not expose.
+ * What the page sees of the device (user agent, language, network, cookies). The viewport comes later, when
+ * the view has been laid out (NativeRuntime.layout).
  */
 public final class Boot {
 
     private static final String TAG = "DYART";
-    private static final String COOKIE_URL = "https://dya.jp/d11/m.html";
 
     final String userAgent;
     /** For the prelude. */
     final String json;
     /** V8's worker threads (the "v8workers" switch); 0: V8 decides. */
     final int v8Workers;
-    private final File cookieFile;
+    private final Context ctx;
 
     static String acceptLanguage() {
         Locale l = Locale.getDefault();
@@ -44,22 +36,18 @@ public final class Boot {
     }
 
     /**
-     * widthPx/heightPx: the view size in device pixels. url: the m.html URL to open (with its query and
-     * fragment); null for the plain page. diagJson: measurement switches (am start --es dyart_diag '{...}',
+     * url: the m.html URL to open (with its query and fragment); null for the plain page. diagJson: measurement switches (am start --es dyart_diag '{...}',
      * debuggable builds), or null.
      */
-    public Boot(Context ctx, int widthPx, int heightPx, boolean online, boolean debug, String url, String diagJson) {
+    public Boot(Context ctx, boolean online, boolean debug, String url, String diagJson) {
         float density = ctx.getResources().getDisplayMetrics().density;
-        userAgent = WebSettings.getDefaultUserAgent(ctx);
-        cookieFile = new File(ctx.getFilesDir(), "rt_cookies.json");
+        this.ctx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        userAgent = userAgent(ctx);
         JSONObject diag = debug && diagJson != null ? switches(diagJson) : null;
         v8Workers = diag != null ? diag.optInt("v8workers", 0) : 0;
         JSONObject o = new JSONObject();
         try {
             o.put("dpr", (double) density);
-            // The WebView's layout viewport in CSS px (width=device-width): floor(px / dpr)
-            o.put("width", (int) Math.floor(widthPx / density + 1e-4));
-            o.put("height", (int) Math.floor(heightPx / density + 1e-4));
             o.put("userAgent", userAgent);
             o.put("language", Locale.getDefault().toLanguageTag());
             o.put("online", online);
@@ -68,12 +56,43 @@ public final class Boot {
             if (diag != null) o.put("diag", diag);
             o.put("cpus", Runtime.getRuntime().availableProcessors());
             o.put("platform", Build.SUPPORTED_ABIS.length > 0 && Build.SUPPORTED_ABIS[0].startsWith("x86") ? "Linux x86_64" : "Linux armv8l");
-            o.put("cookies", loadCookies().toString());
+            o.put("cookies", CookieStore.load(ctx).toString());
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
         json = o.toString();
     }
+
+    /**
+     * The WebView's user agent, which the page must see in both engines. Asking for it loads the WebView, so
+     * the answer is kept until the installed WebView or the system changes.
+     */
+    private static String userAgent(Context ctx) {
+        String key = webViewKey(), ua = keptUserAgent(ctx, key);
+        if (ua != null) return ua;
+        ua = WebSettings.getDefaultUserAgent(ctx);
+        prefs(ctx).edit().putString("userAgentOf", key).putString("userAgent", ua).apply();
+        return ua;
+    }
+
+    private static String keptUserAgent(Context ctx, String key) {
+        SharedPreferences prefs = prefs(ctx);
+        return key != null && key.equals(prefs.getString("userAgentOf", null)) ? prefs.getString("userAgent", null) : null;
+    }
+
+    private static String webViewKey() {
+        PackageInfo p = WebView.getCurrentWebViewPackage();
+        return p == null ? null : p.packageName + " " + p.versionName + " " + p.lastUpdateTime + " " + Build.FINGERPRINT;
+    }
+
+    private static SharedPreferences prefs(Context ctx) { return ctx.getSharedPreferences("boot", Context.MODE_PRIVATE); }
+
+    /** False: a Boot loads the WebView, which works only while the UI thread is not waiting for it. */
+    public static boolean withoutWebView(Context ctx) {
+        return CookieStore.isOwn(ctx) && keptUserAgent(ctx, webViewKey()) != null;
+    }
+
+    void saveCookies(String json) { CookieStore.save(ctx, json); }
 
     private static JSONObject switches(String json) {
         try {
@@ -83,78 +102,5 @@ public final class Boot {
             Log.e(TAG, "dyart_diag is not a JSON object, ignored: " + e.getMessage());
             return null;
         }
-    }
-
-    /** Cookies from the CookieManager, with expiry times from the side file when they still match. */
-    private JSONObject loadCookies() throws JSONException {
-        JSONObject meta = new JSONObject();
-        if (cookieFile.isFile()) {
-            try (FileInputStream in = new FileInputStream(cookieFile)) {
-                meta = new JSONObject(new String(StoredFiles.readAll(in), StandardCharsets.UTF_8));
-            } catch (IOException | JSONException e) {
-                // the values are in the CookieManager; only the expiry times shown to the page are lost
-                Log.w(TAG, "cookie expiry times not read: " + e.getClass().getSimpleName());
-            }
-        }
-        JSONObject out = new JSONObject();
-        String jar = CookieManager.getInstance().getCookie(COOKIE_URL);
-        if (jar == null) return out;
-        for (String part : jar.split(";")) {
-            String kv = part.trim();
-            if (kv.isEmpty()) continue;
-            int i = kv.indexOf('=');
-            String name = i < 0 ? "" : kv.substring(0, i), value = i < 0 ? kv : kv.substring(i + 1);
-            JSONObject c = new JSONObject();
-            c.put("v", value);
-            JSONObject m = meta.optJSONObject(name);
-            c.put("e", m != null && value.equals(m.optString("v")) ? m.optDouble("e", 0) : 0);
-            if (m != null && m.has("p")) c.put("p", m.optString("p"));
-            out.put(name, c);
-        }
-        return out;
-    }
-
-    /** Called with the prelude's whole jar after document.cookie changed. */
-    void saveCookies(String json) {
-        try {
-            JSONObject jar = new JSONObject(json);
-            CookieManager cm = CookieManager.getInstance();
-            JSONObject old = new JSONObject();
-            String current = cm.getCookie(COOKIE_URL);
-            if (current != null) {
-                for (String part : current.split(";")) {
-                    String kv = part.trim();
-                    int i = kv.indexOf('=');
-                    if (!kv.isEmpty()) old.put(i < 0 ? "" : kv.substring(0, i), true);
-                }
-            }
-            // removed cookies expire; others are written with their expiry
-            Iterator<String> it = old.keys();
-            while (it.hasNext()) {
-                String name = it.next();
-                if (!jar.has(name)) cm.setCookie(COOKIE_URL, name + "=; Max-Age=0; Path=" + pathOf(null));
-            }
-            it = jar.keys();
-            while (it.hasNext()) {
-                String name = it.next();
-                JSONObject c = jar.getJSONObject(name);
-                StringBuilder sb = new StringBuilder();
-                sb.append(name.isEmpty() ? "" : name + "=").append(c.optString("v"));
-                sb.append("; Path=").append(pathOf(c.optString("p", null)));
-                double e = c.optDouble("e", 0);
-                if (e > 0) sb.append("; Max-Age=").append(Math.max(0, (long) ((e - System.currentTimeMillis()) / 1000)));
-                cm.setCookie(COOKIE_URL, sb.toString());
-            }
-            cm.flush();
-            File tmp = new File(cookieFile.getPath() + ".tmp");
-            try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(json.getBytes(StandardCharsets.UTF_8)); }
-            if (!tmp.renameTo(cookieFile)) Log.w(TAG, "cookie file not saved");
-        } catch (JSONException | IOException e) {
-            Log.w(TAG, "cookies not saved: " + e.getClass().getSimpleName());
-        }
-    }
-
-    private static String pathOf(String p) {
-        return p != null && p.startsWith("/") ? p : "/d11";
     }
 }

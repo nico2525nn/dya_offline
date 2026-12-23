@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Conversions between C++, V8 and JNI, and calls into the prelude's __rt object.
+#include "early.h"
 #include "runtime.h"
 
 namespace rt {
@@ -126,27 +127,19 @@ v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* ar
   return hs.Escape(r);
 }
 
-bool runScript(const std::string& src, const std::string& name) {
+bool runScript(v8::Local<v8::String> src, const std::string& name) {
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
   auto ctx = iso->GetCurrentContext();
   v8::TryCatch tc(iso);
-  v8::ScriptOrigin origin = DYA_SCRIPT_ORIGIN(iso, v8str(iso, name.c_str()));
-  v8::Local<v8::String> s;
-  if (!v8::String::NewFromUtf8(iso, src.data(), v8::NewStringType::kNormal, (int)src.size()).ToLocal(&s)) return false;
   v8::Local<v8::Script> script;
-  if (!v8::Script::Compile(ctx, s, &origin).ToLocal(&script)) {
-    reportException(iso, tc);
-    return false;
-  }
-  bootMark("compiled", name.c_str());
   v8::Local<v8::Value> r;
-  if (!script->Run(ctx).ToLocal(&r)) {
-    reportException(iso, tc);
-    return false;
-  }
+  bool ok = codeCompile(ctx, src, name).ToLocal(&script);
+  bootMark("compiled", name.c_str());
+  ok = ok && script->Run(ctx).ToLocal(&r);
   bootMark("ran", name.c_str());
-  return true;
+  if (!ok) reportException(iso, tc);
+  return ok;
 }
 
 }  // namespace rt

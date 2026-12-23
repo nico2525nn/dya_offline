@@ -8,6 +8,7 @@ function parsePx(v, ref) {
   v = String(v).trim();
   if (/px$/.test(v)) return parseFloat(v);
   if (/%$/.test(v)) return ref == null ? null : parseFloat(v) * ref / 100;
+  if (/v[hw]$/.test(v)) needViewport();
   if (/vh$/.test(v)) return parseFloat(v) * VH / 100;
   if (/vw$/.test(v)) return parseFloat(v) * VW / 100;
   if (/^-?[\d.]+$/.test(v)) return parseFloat(v);

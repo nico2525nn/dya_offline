@@ -103,6 +103,11 @@ final class SiteSync {
         return ready != null && ready.optInt("patchVersion", -1) == wanted;
     }
 
+    /** Nothing to fetch, patch or repair (a swap cut short): the game can start. Read-only. */
+    static boolean isInstalled(Context c) throws IOException, JSONException {
+        return !previousDir(c).exists() && isReady(c);
+    }
+
     /** Some complete copy exists, whatever its patch version. Read-only. */
     static boolean hasData(Context c) {
         return hasCompleteCopy(siteDir(c)) || hasCompleteCopy(previousDir(c));

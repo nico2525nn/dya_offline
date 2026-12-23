@@ -78,6 +78,12 @@ public final class Host {
 
     // ------------------------------------------------------------ files and network
 
+    /** The title is there with everything it needs. */
+    void loaded() { rt.postUi(() -> rt.activity.reportFullyDrawn()); }
+
+    /** "width,height" in CSS px; the first call may wait for the layout. */
+    String viewport() { return rt.viewport(); }
+
     /** The stored game file behind a URL (scripts, images: read at once by native code), or null. */
     String storedPath(String url) {
         NetPolicy.Route route = NetPolicy.decide(url).route;
@@ -135,20 +141,14 @@ public final class Host {
 
     // ------------------------------------------------------------ images
 
-    /** Decodes with the platform's Skia decoders, unpremultiplied RGBA in sRGB (like the browser). */
-    void decodeImage(int id, byte[] data) {
-        run(decode, () -> {
-            BootTrace.mark("decode image " + id);
-            Bitmap b = data != null ? decodeRgba(data) : null;
-            BootTrace.mark("decoded image " + id);
-            rt.post(() -> {
-                NativeRuntime.nImageDone(id, b);   // null: the image is broken
-                if (b != null) b.recycle();
-            });
-        });
-    }
+    /** Any thread: native code has decoded an image (or could not). */
+    void imageReady(int id, int page) { rt.post(() -> NativeRuntime.nImageDone(id, page)); }
 
-    private static Bitmap decodeRgba(byte[] data) {
+    /**
+     * Unpremultiplied RGBA in sRGB with the platform's Skia decoders, like the browser: for native code before
+     * Android 11, which has them itself since.
+     */
+    static Bitmap decodeRgba(byte[] data) {
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inPremultiplied = false;
         o.inPreferredConfig = Bitmap.Config.ARGB_8888;

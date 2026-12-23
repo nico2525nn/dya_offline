@@ -9,6 +9,7 @@
 
 #include <cstring>
 
+#include "early.h"
 #include "runtime.h"
 
 namespace rt {
@@ -126,6 +127,11 @@ static void H_wallNow(const v8::FunctionCallbackInfo<v8::Value>& a) {
   a.GetReturnValue().Set(t.tv_sec * 1000.0 + t.tv_nsec / 1e6);
 }
 
+// viewport(): "width,height" in CSS px; waits until the view has been laid out
+static void H_viewport(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  a.GetReturnValue().Set(callHostString(a.GetIsolate(), "viewport", "()Ljava/lang/String;"));
+}
+
 // Script loading: synchronous read of a stored game file (relative to the game directory).
 static void H_readText(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
@@ -152,7 +158,21 @@ static void H_readBinary(const v8::FunctionCallbackInfo<v8::Value>& a) {
 
 static void H_eval(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
-  a.GetReturnValue().Set(runScript(str(iso, a[0]), str(iso, a[1])));
+  if (a[0]->IsString()) a.GetReturnValue().Set(runScript(a[0].As<v8::String>(), str(iso, a[1])));
+}
+
+// loaded(): the title is there with everything it needs
+static void H_loaded(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  bootMark("loaded");
+  earlyDone();
+  picturesKeep();
+  callHost("loaded", "()V");
+}
+
+// keepCode(stage) -> true while there is more to keep (codecache.cc)
+static void H_keepCode(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  a.GetReturnValue().Set(codeKeep(iso, (int)num(iso->GetCurrentContext(), a[0], 1)));
 }
 
 static void H_requestFrame(const v8::FunctionCallbackInfo<v8::Value>& a) { callHost("requestFrame", "()V"); }
@@ -216,10 +236,14 @@ static void H_request(const v8::FunctionCallbackInfo<v8::Value>& a) {
 
 static void H_decodeImage(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
-  JNIEnv* e = env();
-  jbyteArray b = bytesOf(e, iso, a[1]);
-  callHost("decodeImage", "(I[B)V", (jint)num(iso->GetCurrentContext(), a[0]), b);
-  if (b) e->DeleteLocalRef(b);
+  int id = (int)num(iso->GetCurrentContext(), a[0]);
+  if (a[1]->IsArrayBuffer()) {
+    auto b = a[1].As<v8::ArrayBuffer>();
+    pictureAsk(id, abData(b), b->ByteLength());
+  } else if (a[1]->IsArrayBufferView()) {
+    auto v = a[1].As<v8::ArrayBufferView>();
+    pictureAsk(id, viewData(v), v->ByteLength());
+  }
 }
 
 static void H_wsOpen(const v8::FunctionCallbackInfo<v8::Value>& a) {
@@ -459,7 +483,10 @@ void installHostFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "wallNow", H_wallNow);
   setFn(iso, host, "readText", H_readText);
   setFn(iso, host, "readBinary", H_readBinary);
+  setFn(iso, host, "viewport", H_viewport);
   setFn(iso, host, "eval", H_eval);
+  setFn(iso, host, "loaded", H_loaded);
+  setFn(iso, host, "keepCode", H_keepCode);
   setFn(iso, host, "requestFrame", H_requestFrame);
   setFn(iso, host, "fingerAhead", H_fingerAhead);
   setFn(iso, host, "setWake", H_setWake);

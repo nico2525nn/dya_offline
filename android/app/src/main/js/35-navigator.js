@@ -9,11 +9,17 @@ G.navigator = {
   getGamepads: function () { return []; },
   vibrate: function () { return false; }
 };
-G.screen = { width: VW, height: VH, availWidth: VW, availHeight: VH, colorDepth: 24, pixelDepth: 24, orientation: { angle: 0, type: 'portrait-primary' } };
-Object.defineProperty(G, 'innerWidth', { get: function () { return VW; } });
-Object.defineProperty(G, 'innerHeight', { get: function () { return VH; } });
-Object.defineProperty(G, 'outerWidth', { get: function () { return VW; } });
-Object.defineProperty(G, 'outerHeight', { get: function () { return VH; } });
+function viewWidth() { needViewport(); return VW; }
+function viewHeight() { needViewport(); return VH; }
+G.screen = {   // the first viewport: a resize does not change the screen
+  get width() { needViewport(); return screenW; }, get height() { needViewport(); return screenH; },
+  get availWidth() { return this.width; }, get availHeight() { return this.height; },
+  colorDepth: 24, pixelDepth: 24, orientation: { angle: 0, type: 'portrait-primary' }
+};
+Object.defineProperty(G, 'innerWidth', { get: viewWidth });
+Object.defineProperty(G, 'innerHeight', { get: viewHeight });
+Object.defineProperty(G, 'outerWidth', { get: viewWidth });
+Object.defineProperty(G, 'outerHeight', { get: viewHeight });
 Object.defineProperty(G, 'devicePixelRatio', { get: function () { return DPR; } });
 var scrollY = 0;
 Object.defineProperty(G, 'scrollY', { get: function () { return scrollY; } });
@@ -21,6 +27,7 @@ Object.defineProperty(G, 'pageYOffset', { get: function () { return scrollY; } }
 G.scrollX = G.pageXOffset = 0;
 G.scrollTo = G.scroll = function (x, y) {
   if (typeof x === 'object' && x) y = x.top;
+  needViewport();
   flushLayout();
   var max = Math.max(0, docHeight - VH);
   var ny = Math.max(0, Math.min(max, +y || 0));

@@ -53,7 +53,7 @@ std::string fromJ(JNIEnv* e, jstring s);
 v8::Local<v8::String> v8str(v8::Isolate* iso, const std::string& s);  // whole string, NULs included
 // Calls __rt[name](args...) and returns the result (empty on exception).
 v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* argv);
-bool runScript(const std::string& src, const std::string& name);
+bool runScript(v8::Local<v8::String> src, const std::string& name);
 void afterTask();  // microtasks and V8's own tasks, after each entry into JavaScript
 
 // ---- host_fns.cc: the __host object
