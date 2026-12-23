@@ -25,12 +25,35 @@ struct Api {
 
 static Api gApi = {};
 static AChoreographer* gChoreographer = nullptr;
-static bool gPosted = false, gPaused = false;
-static bool gWants = false;      // the last frame asked for another
-static bool gJavaHints = false;  // Java holds an ADPF session (API 31 and 32)
-static bool gTouches = false;    // Java's queue has touches for the next frame
+static std::atomic<bool> gPosted{false};
+static bool gPaused = false;
+static bool gWants = false;                // the last frame asked for another
+static bool gJavaHints = false;            // Java holds an ADPF session (API 31 and 32)
+static std::atomic<bool> gTouches{false};  // Java's queue has touches for the next frame
 // Which runtime a callback belongs to: one that is still due when its page ends must not run the next page's.
 static std::atomic<intptr_t> gGeneration{0};
+
+// When the next frame will look where the finger is, as the last one lets expect (CLOCK_MONOTONIC ms; 0: no
+// frames), and the frames' interval.
+static std::atomic<double> gNextLook{0}, gInterval{0};
+static double gLastVsync = 0, gWait = 0;  // of the last frame the page ran
+static constexpr double kSlowest = 40;    // ms: frames further apart are not a steady animation
+
+// A frame runs the page: the touches so far are for it. (Not on a vsync that is left out, see gDiag.pacing.)
+void loopLook(double vsync) {
+  double interval = vsync - gLastVsync;
+  gLastVsync = vsync;
+  bool steady = interval > 0 && interval < kSlowest;
+  gInterval = steady ? interval : 0;
+  gNextLook = steady ? vsync + gWait + interval : 0;
+  if (gTouches.exchange(false)) callHost("deliverTouches", "()V");
+}
+
+static void sleepUntil(double ms) {
+  int64_t until = (int64_t)(ms * 1e6);
+  timespec t{(time_t)(until / 1000000000), (long)(until % 1000000000)};
+  while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) == EINTR) {}
+}
 
 static void frame(int64_t frameTimeNanos, int64_t vsyncId, void* generation) {
   if ((intptr_t)generation != gGeneration || !gRt) return;
@@ -47,20 +70,14 @@ static void frame(int64_t frameTimeNanos, int64_t vsyncId, void* generation) {
     vsync += late - std::fmod(late, period);
     vsyncId = 0;
   }
-  double wait = scActive() ? lateWait(period) : 0;
+  double wait = gWait = scActive() ? lateWait(period) : 0;
   if (wait > 0) {
     if (gWants) loopRequest();  // now: this frame may still be at work at the next vsync
-    int64_t until = (int64_t)((vsync + wait) * 1e6);
-    timespec t{(time_t)(until / 1000000000), (long)(until % 1000000000)};
-    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) == EINTR) {}
+    sleepUntil(vsync + wait);
   }
   JNIEnv* e = env();
   if (e->PushLocalFrame(16) != 0) e->ExceptionClear();  // (out of memory: goes on in the outer frame)
   double t0 = monoMs();
-  if (gTouches) {
-    gTouches = false;
-    callHost("deliverTouches", "()V");
-  }
   scSetVsync(vsyncId, vsync);
   gWants = runFrame(vsync);
   if (gJavaHints && gDiag.adpf == 0) callHost("reportWork", "(J)V", (jlong)((monoMs() - t0) * 1e6));
@@ -89,6 +106,7 @@ void loopStart() {
   gChoreographer = AChoreographer_getInstance();
   gPosted = gPaused = gWants = false;
   gTouches = gJavaHints = false;
+  gNextLook = gLastVsync = 0;
 }
 
 void loopStop() {
@@ -115,7 +133,23 @@ void loopPause(bool paused) {
   loopRequest();
 }
 
-void loopTouches() { gTouches = true; }
+// Any thread. False: no frame is to come, it has to be asked for (loopRequest, on the JS thread).
+bool loopTouches() {
+  gTouches = true;
+  return gPosted;  // a frame that is due clears this before it looks at gTouches
+}
+
+// UI thread, after a move of the finger. A panel reports 120 to 240 times a second, and Android takes each report
+// through all of its Java for windows and views (0.3 to 0.6 million cycles, together more than the game's scripts).
+// The page hears of moves once per frame. So the thread sleeps until shortly before the next frame looks, and what
+// came until then is one event with a history. Never longer than one interval, and not when frames do not come
+// regularly; a finger that is lifted meanwhile is still heard before that frame.
+void loopNap() {
+  double look = gNextLook, interval = gInterval, now = monoMs(), lead = gDiag.napLead;
+  if (lead < 0 || look <= 0 || interval <= 0 || now > look + interval) return;
+  while (look - lead <= now) look += interval;
+  sleepUntil(look - lead);
+}
 
 void loopReportWork(bool on) { gJavaHints = on; }
 

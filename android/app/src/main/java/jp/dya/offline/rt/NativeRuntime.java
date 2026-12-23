@@ -359,7 +359,8 @@ public final class NativeRuntime {
         if (type == TouchQueue.MOVE) {
             // Like Chrome's rAF-aligned input: moves are delivered once per frame, right before the
             // animation frame callbacks, with the latest positions.
-            if (seq >= 0) post(NativeRuntime::nTouches);
+            if (seq >= 0 && !nTouches()) post(NativeRuntime::nFrame);
+            if (batchedMoves == null) nNap();
         } else {
             post(() -> touches.deliverThrough(seq, touchSink));   // a move that came before goes first
         }
@@ -420,8 +421,11 @@ public final class NativeRuntime {
     static native boolean nCreate(Host host, String bootJson);
     static native void nStart();
     static native void nSurface(Surface surface, Surface layers, int turn);
-    /** Touches wait in the queue: a frame is to come and fetch them. */
-    static native void nTouches();
+    /** Touches wait in the queue for the next frame. False: none is to come, {@link #nFrame} asks for one. */
+    static native boolean nTouches();
+    static native void nFrame();
+    /** UI thread, after a move: sleeps until the next frame is about to look where the finger is. */
+    static native void nNap();
     /** Whether Java holds an ADPF session that wants each frame's work. */
     static native void nHints(boolean on);
     static native double nTimers();

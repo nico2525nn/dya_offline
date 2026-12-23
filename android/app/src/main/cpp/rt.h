@@ -337,6 +337,7 @@ struct Diag {
   bool finger = true;      // the cursor is drawn where the finger will be (finger.cc)
   double fingerLead =
       5;  // ms no clock here sees: the panel's own (before its time stamp), and the display's way down to the bat
+  double napLead = 2;  // ms before a frame looks for touches that the UI thread wakes (loopNap); < 0: it does not sleep
   bool lateStart = true;       // frames wait for newer touches while there is time (latestart.cc)
   bool frameLog = false;       // when frames start, are submitted and are shown (framelog.cc)
   bool finish = false;         // glFinish after each stage of a frame and time it (CPU wall)

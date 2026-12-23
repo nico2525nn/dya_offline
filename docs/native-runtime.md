@@ -111,7 +111,10 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   `gl_replay.cc`, which repeats the recorded draws and gives GL what differs from one to the next. Whatever it
   does not know (an effect, a new object, a changed material) goes through three.js' renderer, and is recorded for the
   next frame. `73-mixer.js` does the same for animations: an action finds its place among the key times once for
-  all its 70 tracks. Both give the same matrices as three.js, bit for bit.
+  all its 70 tracks. Players out of the picture (10 of 13 at bat) get their bones turned only when somebody looks: the
+  camera sees where they could reach, the page asks for an object by name, a ray is cast. Which animations may wait and
+  what is made good afterwards is decided in `73-mixer.js`, who is in the picture in `74-three.js`. Everything drawn or
+  read has the same matrices as in three.js, bit for bit.
 - Composition depends on the GPU (chosen from `GL_RENDERER` at start):
   - **SurfaceControl layers (`sc.cc`)**: Android 10 and later. Each canvas' buffer goes to SurfaceFlinger as
     a layer of its own; nothing is composed or swapped here. Where the panel is mounted turned against
@@ -147,6 +150,10 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
 - From the finger to the display: moves are asked for unbuffered (`requestUnbufferedDispatch`).
   Android otherwise keeps them until the UI thread's next vsync callback, which runs just after
   this thread's frame of that vsync has begun, so every move was shown a frame late.
+  Unbuffered, each of the panel's 120 to 240 reports a second went through all of Android's Java for windows and
+  views, on the tablet nearly as much work as the game's scripts. So after a move the UI thread sleeps until 2 ms before
+  the next frame looks at the touches (`loopNap`): what came until then is one event with a history. 0.4 instead of 1.2
+  million cycles a frame on the Xperia, 0.8 instead of 2.7 on the tablet, for samples up to 2 ms older.
 - With SurfaceControl the GPU gets the 3D scene as soon as the page goes on to 2D (`drew` in `c2d_draw.cc`), not at the
   frame's end.
 - What did not change is not shown again: a page that draws the same picture in every frame (the menus do) costs
@@ -260,6 +267,10 @@ stay).
   uses the newest installed NDK, checks that its libc++ is at least the one V8 was built with
   (`dist/LIBCPP_VERSION`) and links it into `libdyart.so`. (With the prebuilt V8, a library of its
   own, both use a packaged `libc++_shared.so`.)
+- `tools/v8-patches` is applied to the checkout before `gen` and `record`. `large-functions.patch`: V8 gives functions
+  with more than 60 KB of bytecode no interrupts, so they never leave the baseline compiler. The game does most of a
+  frame's work in two such functions (115 and 85 KB); with the patch they reach Maglev, but not TurboFan.
+- `tools/v8-profile` (`record`, `profile`) is what V8 is laid out and optimized for: a match recorded on a phone.
 - `tools/v8.sha256` holds the checksums of the libraries built here; the APK build says so when
   a rebuild (other host or toolchain) gives different bytes. `DYA_V8=source|prebuilt` forces
   one V8.
