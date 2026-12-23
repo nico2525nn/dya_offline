@@ -37,34 +37,45 @@ void addArc(std::vector<Sub>& path, const State& s, float x, float y, float r, f
   }
 }
 
-Polygons strokeOutline(const std::vector<Sub>& path, const State& s) {
+void addFan(std::vector<float>& triangles, const Pt* p, size_t n) {
+  for (size_t i = 1; i + 1 < n; i++)
+    triangles.insert(triangles.end(), {p[0].x, p[0].y, p[i].x, p[i].y, p[i + 1].x, p[i + 1].y});
+}
+
+// ... with a consistent winding, so that non-zero fill unions overlapping parts (n <= 4)
+static void addWound(std::vector<float>& triangles, Pt* p, size_t n) {
+  float area = 0;
+  for (size_t i = 0; i < n; i++) {
+    const Pt &u = p[i], &w = p[(i + 1) % n];
+    area += u.x * w.y - w.x * u.y;
+  }
+  if (area < 0) std::reverse(p, p + n);
+  addFan(triangles, p, n);
+}
+
+void addStroke(std::vector<float>& triangles, const std::vector<Sub>& path, const State& s) {
   float sc = sqrtf(fabsf(s.m[0] * s.m[3] - s.m[1] * s.m[2]));
   float hw = s.lineWidth * sc * 0.5f;
-  if (hw <= 0) return {};
-  Polygons polys;
+  if (hw <= 0) return;
   auto addQuad = [&](Pt p, Pt q) {
     float dx = q.x - p.x, dy = q.y - p.y, l = sqrtf(dx * dx + dy * dy);
     if (l < 1e-6f) return;
     float nx = -dy / l * hw, ny = dx / l * hw;
-    std::vector<Pt> poly = {{p.x + nx, p.y + ny}, {q.x + nx, q.y + ny}, {q.x - nx, q.y - ny}, {p.x - nx, p.y - ny}};
-    // keep a consistent winding so non-zero fill unions overlapping parts
-    float area = 0;
-    for (size_t i = 0; i < 4; i++) {
-      auto& u = poly[i];
-      auto& w = poly[(i + 1) % 4];
-      area += u.x * w.y - w.x * u.y;
-    }
-    if (area < 0) std::reverse(poly.begin(), poly.end());
-    polys.push_back(poly);
+    Pt quad[] = {{p.x + nx, p.y + ny}, {q.x + nx, q.y + ny}, {q.x - nx, q.y - ny}, {p.x - nx, p.y - ny}};
+    addWound(triangles, quad, 4);
   };
   auto addDisc = [&](Pt p) {
-    std::vector<Pt> poly;
     int n = std::max(8, (int)(hw * 2));
-    for (int i = 0; i < n; i++) {
+    auto corner = [&](int i) {
       float t = 6.2831853f * i / n;
-      poly.push_back({p.x + hw * cosf(t), p.y + hw * sinf(t)});
+      return Pt{p.x + hw * cosf(t), p.y + hw * sinf(t)};
+    };
+    Pt tri[3] = {corner(0), {}, corner(1)};
+    for (int i = 2; i < n; i++) {
+      tri[1] = tri[2];
+      tri[2] = corner(i);
+      addFan(triangles, tri, 3);
     }
-    polys.push_back(poly);
   };
   for (auto& sub : path) {
     auto& p = sub.pts;
@@ -91,7 +102,8 @@ Polygons strokeOutline(const std::vector<Sub>& path, const State& s) {
       float side = cross > 0 ? -1.f : 1.f;  // outer side of the turn
       Pt a1 = {cur.x - d1y * hw * side, cur.y + d1x * hw * side},
          a2 = {cur.x - d2y * hw * side, cur.y + d2x * hw * side};
-      std::vector<Pt> join = {cur, a1, a2};
+      Pt join[4] = {cur, a1, a2};
+      size_t corners = 3;
       if (s.lineJoin == JOIN_MITER) {
         float cosT = d1x * d2x + d1y * d2y;
         float miterLen = 1.0f / sqrtf(std::max(1e-6f, (1 - cosT) / 2));  // 1/sin(theta/2)
@@ -101,18 +113,13 @@ Polygons strokeOutline(const std::vector<Sub>& path, const State& s) {
           if (ml > 1e-6f) {
             mx /= ml;
             my /= ml;
-            join = {cur, a1, {cur.x + mx * hw * miterLen, cur.y + my * hw * miterLen}, a2};
+            join[2] = {cur.x + mx * hw * miterLen, cur.y + my * hw * miterLen};
+            join[3] = a2;
+            corners = 4;
           }
         }
       }
-      float area = 0;
-      for (size_t k = 0; k < join.size(); k++) {
-        auto& u = join[k];
-        auto& w = join[(k + 1) % join.size()];
-        area += u.x * w.y - w.x * u.y;
-      }
-      if (area < 0) std::reverse(join.begin(), join.end());
-      polys.push_back(join);
+      addWound(triangles, join, corners);
     }
     if (!closed && s.lineCap != CAP_BUTT) {
       Pt ends[2][2] = {{p[0], p[1]}, {p[n - 1], p[n - 2]}};
@@ -130,7 +137,6 @@ Polygons strokeOutline(const std::vector<Sub>& path, const State& s) {
       }
     }
   }
-  return polys;
 }
 
 }  // namespace rt::c2d

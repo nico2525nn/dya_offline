@@ -189,17 +189,17 @@ static void bezierCurveTo(const FunctionCallbackInfo<Value>& a) {
 
 static void fill(const FunctionCallbackInfo<Value>& a) {
   auto c = C(a);
-  Polygons polys;
-  for (auto& s : c->path)
-    if (s.pts.size() >= 3) polys.push_back(s.pts);
+  const size_t first = c->list.tris.size();
+  for (auto& s : c->path) addFan(c->list.tris, s.pts.data(), s.pts.size());
   bool evenOdd = a.Length() > 0 && a[0]->IsString() && str(a.GetIsolate(), a[0]) == "evenodd";
-  addPolygons(c, polys, c->s.fill, evenOdd);
+  addTriangles(c, first, c->s.fill, evenOdd);
 }
 
 static void stroke(const FunctionCallbackInfo<Value>& a) {
   auto c = C(a);
-  Polygons polys = strokeOutline(c->path, c->s);
-  addPolygons(c, polys, c->s.stroke);
+  const size_t first = c->list.tris.size();
+  addStroke(c->list.tris, c->path, c->s);
+  addTriangles(c, first, c->s.stroke);
 }
 
 static bool gRawText = false;  // tests: text coverage without the gamma step

@@ -117,11 +117,12 @@ inline Pt xf(const State& s, float x, float y) {
 bool parseColor(const std::string& in, Color* c);
 
 // ---- c2d_path.cc: geometry only (no GL)
-using Polygons = std::vector<std::vector<Pt>>;
 void addArc(std::vector<Sub>& path, const State& s, float x, float y, float r, float a0, float a1, bool ccw);
+// Both append triangles (x, y of three corners each). A polygon as a fan around its first corner:
+void addFan(std::vector<float>& triangles, const Pt* p, size_t n);
 // The outline of a stroked path: a quad per segment plus joins and caps, all wound the same way, to
 // be filled with non-zero winding (overlaps are covered once).
-Polygons strokeOutline(const std::vector<Sub>& path, const State& s);
+void addStroke(std::vector<float>& triangles, const std::vector<Sub>& path, const State& s);
 
 // ---- c2d_draw.cc: recording, and drawing what was recorded with GL
 constexpr int kAtlas = 2048;  // text atlas side
@@ -130,7 +131,8 @@ constexpr float kNoClamp[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
 // A quad with corners TL, TR, BL, BR; the rest of op is set by the caller.
 void addQuad(Canvas2D* c, Op& op, const Pt (&corners)[4]);
 void addImage(Canvas2D* c, Op& op, const Pt (&corners)[4], bool ofCanvas);
-void addPolygons(Canvas2D* c, const Polygons& polys, const Color& col, bool evenOdd = false);
+// Fills the triangles appended to list.tris from `first` on.
+void addTriangles(Canvas2D* c, size_t first, const Color& col, bool evenOdd = false);
 void addClear(Canvas2D* c, float x, float y, float w, float h);
 void premulColor(const Color& col, float alpha, float out[4]);
 void atlasUpload(int x, int y, int w, int h, int strideBytes, const void* coverage);

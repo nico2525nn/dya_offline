@@ -452,12 +452,8 @@ void premulColor(const Color& col, float alpha, float out[4]) {
   out[3] = a;
 }
 
-void addPolygons(Canvas2D* c, const Polygons& polys, const Color& col, bool evenOdd) {
-  std::vector<float>& t = c->list.tris;
-  const size_t first = t.size();
-  for (auto& p : polys)
-    for (size_t i = 1; i + 1 < p.size(); i++)
-      t.insert(t.end(), {p[0].x, p[0].y, p[i].x, p[i].y, p[i + 1].x, p[i + 1].y});
+void addTriangles(Canvas2D* c, size_t first, const Color& col, bool evenOdd) {
+  const std::vector<float>& t = c->list.tris;
   if (t.size() == first) return;
   Op o;
   o.kind = OP_FILL;
