@@ -19,7 +19,7 @@ Libraries V8 16 links in
   simdutf-LICENSE.txt             simdutf (MIT / Apache-2.0)
   zlib-LICENSE.txt                zlib (Chromium's copy, Zlib license)
 
-LLVM libc++ and libc++abi (libc++_shared.so from the Android NDK)
+LLVM libc++ and libc++abi (from the Android NDK, part of libdyart.so or libc++_shared.so)
   libc++-LICENSE.txt              Apache-2.0 WITH LLVM-exception (and the legacy NCSA/MIT terms)
   libc++abi-LICENSE.txt           Apache-2.0 WITH LLVM-exception (and the legacy NCSA/MIT terms)
 

@@ -192,7 +192,8 @@ stay).
   did not allocate with it and crashes at start up), no sandbox (see above).
 - It is compiled against the NDK's libc++ (not Chromium's custom libc++). The APK build then
   uses the newest installed NDK, checks that its libc++ is at least the one V8 was built with
-  (`dist/LIBCPP_VERSION`) and packages that NDK's `libc++_shared.so`.
+  (`dist/LIBCPP_VERSION`) and links it into `libdyart.so`. (With the prebuilt V8, a library of its
+  own, both use a packaged `libc++_shared.so`.)
 - `tools/v8.sha256` holds the checksums of the libraries built here; the APK build says so when
   a rebuild (other host or toolchain) gives different bytes. `DYA_V8=source|prebuilt` forces
   one V8.
