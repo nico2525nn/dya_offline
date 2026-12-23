@@ -3,6 +3,7 @@
 # Build a signed APK without Gradle.
 #   tools/build_apk.sh          -> release-style, non-debuggable APK
 #   DYA_DEBUG=1 tools/build_apk.sh -> debuggable APK with WebView devtools enabled
+#   DYA_ABIS=arm64-v8a for one kind of processor only (quicker, to measure on a phone)
 #   DYA_VERSION_CODE / DYA_VERSION_NAME set the version (see AGENTS.md for releases)
 # The APK contains no files from the original site; the app fetches them itself.
 set -euo pipefail
@@ -109,7 +110,7 @@ else
   echo "   V8 prebuilt $(cat "$V8_DIR/.version")"
 fi
 mkdir -p "$OUT/native/lib" "$OUT/native/assets/v8"
-for ABI in arm64-v8a x86_64; do
+for ABI in ${DYA_ABIS:-arm64-v8a x86_64}; do
   case "$ABI" in arm64-v8a) TRIPLE=aarch64-linux-android ;; x86_64) TRIPLE=x86_64-linux-android ;; esac
   BDIR="build/native/$V8_MODE/$ABI"   # per V8 mode: the two use different NDKs and settings
   "$CMAKE" -Wno-deprecated -S "$APP/cpp" -B "$BDIR" -G Ninja \

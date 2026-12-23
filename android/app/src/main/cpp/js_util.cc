@@ -109,6 +109,17 @@ static void reportException(v8::Isolate* iso, v8::TryCatch& tc) {
 }
 
 // Calls __rt[name](args...) and returns the result (empty on exception).
+// __rt[name], looked up once: name is a literal, and the prelude does not change its functions.
+static v8::Local<v8::Function> rtFn(v8::Local<v8::Context> ctx, v8::Local<v8::Object> rt, const char* name) {
+  auto iso = gRt->iso;
+  for (auto& f : gRt->rtFns)
+    if (f.first == name) return f.second.Get(iso);
+  v8::Local<v8::Value> fn;
+  if (!rt->Get(ctx, v8str(iso, name)).ToLocal(&fn) || !fn->IsFunction()) return {};
+  gRt->rtFns.emplace_back(name, v8::Global<v8::Function>(iso, fn.As<v8::Function>()));
+  return fn.As<v8::Function>();
+}
+
 v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* argv) {
   auto iso = gRt->iso;
   v8::EscapableHandleScope hs(iso);
@@ -116,10 +127,10 @@ v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* ar
   if (gRt->rtObj.IsEmpty()) return {};
   auto rt = v8::Local<v8::Object>::New(iso, gRt->rtObj);
   v8::TryCatch tc(iso);
-  v8::Local<v8::Value> fn;
-  if (!rt->Get(ctx, v8str(iso, name)).ToLocal(&fn) || !fn->IsFunction()) return {};
+  auto fn = rtFn(ctx, rt, name);
+  if (fn.IsEmpty()) return {};
   v8::Local<v8::Value> r;
-  if (!fn.As<v8::Function>()->Call(ctx, rt, argc, argv).ToLocal(&r)) {
+  if (!fn->Call(ctx, rt, argc, argv).ToLocal(&r)) {
     reportException(iso, tc);
     return {};
   }

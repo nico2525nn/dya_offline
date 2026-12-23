@@ -19,6 +19,7 @@ struct Runtime {
   v8::Isolate* iso = nullptr;
   v8::Global<v8::Context> ctx;
   v8::Global<v8::Object> rtObj;  // globalThis.__rt (prelude entry points)
+  std::vector<std::pair<const char*, v8::Global<v8::Function>>> rtFns;  // those of its functions called so far
   std::map<int, std::unique_ptr<Canvas>> canvases;
   std::map<int, std::unique_ptr<Image>> images;
   int nextCanvas = 1;
@@ -42,7 +43,9 @@ inline double monoMs() {
   return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
 }
 
+// Of this thread, for the measurements of debuggable builds: it costs a system call, a clock read does not.
 inline double cpuMs() {
+  if (!gDebugLog) return 0;
   timespec t;
   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
   return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;

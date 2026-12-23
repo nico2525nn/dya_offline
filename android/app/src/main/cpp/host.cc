@@ -98,6 +98,7 @@ static void destroyRuntime(JNIEnv* e) {
     {
       v8::HandleScope hs(iso);
       gRt->rtObj.Reset();
+      gRt->rtFns.clear();
       if (!gRt->ctx.IsEmpty()) v8::Local<v8::Context>::New(iso, gRt->ctx)->Exit();
     }
     gRt->ctx.Reset();
