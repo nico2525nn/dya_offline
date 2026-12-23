@@ -202,7 +202,7 @@ struct ProgramValues {
   std::vector<uint32_t> now;               // what GL holds
 };
 
-ProgramValues* programValues(GLuint program);             // null: not linked
+ProgramValues* programValues(GLuint program);  // null: not linked
 // programs.cc: shaders and programs as the page makes them, compiled and linked when they have to be
 void shaderMade(GLuint shader, GLenum type);
 void shaderSource(GLuint shader, std::string source);
