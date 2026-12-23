@@ -68,7 +68,7 @@ final class UpdateCheck {
         conn.setReadTimeout(15000);
         conn.setUseCaches(false);
         conn.setInstanceFollowRedirects(false);
-        conn.setRequestProperty("User-Agent", SiteSync.USER_AGENT);
+        conn.setRequestProperty("User-Agent", Downloads.USER_AGENT);
         return conn;
     }
 

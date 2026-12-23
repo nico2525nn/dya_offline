@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Everything that can be tested without a device: patches (if src/original is there), the prelude
+# Everything that can be tested without a device: patches and animations (if src/original is there), the prelude
 # (Node), and the Java parts that do not touch Android (plain JVM).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,19 +8,22 @@ OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 
 node tools/test/js/prelude_test.js
-for t in finger_test pixels_test; do
-  g++ -std=c++17 -Wall -O1 -o "$OUT/$t" "tools/test/cpp/$t.cc"
+for t in finger_test c2d_list_test pixels_test; do
+  g++ -std=c++17 -Wall -O1 -o "$OUT/$t" tools/test/cpp/$t.cc
   "$OUT/$t"
 done
 
 J=android/app/src/main/java/jp/dya/offline
 javac --release 11 -encoding UTF-8 -Xlint:-options -d "$OUT" \
-  $J/NetPolicy.java $J/StoredFiles.java $J/rt/HttpRequest.java $J/rt/WsFrames.java $J/rt/WsClient.java \
+  $J/NetPolicy.java $J/StoredFiles.java $J/Downloads.java $J/rt/HttpRequest.java $J/rt/WsFrames.java $J/rt/WsClient.java \
   $J/rt/TouchQueue.java tools/test/java/*.java tools/test/java/android/util/Log.java
+java -cp "$OUT" jp.dya.offline.DownloadsTest
 for t in PolicyTest HttpRequestTest WsFramesTest TouchQueueTest; do java -Xmx512m -cp "$OUT" "jp.dya.offline.rt.$t"; done
 keytool -genkeypair -alias server -keyalg EC -dname CN=sv2.splaxserver.net -ext san=dns:sv2.splaxserver.net -validity 2 \
   -storetype PKCS12 -keystore "$OUT/test.p12" -storepass dyatest 2>/dev/null
 java -cp "$OUT" jp.dya.offline.rt.WsClientTest "$OUT/test.p12"
 
+if [ -f src/original/images/three.min.js ]; then node tools/test/js/mixer_test.js src/original/images/three.min.js
+else echo "animations not checked: no src/original (tools/mirror.sh)"; fi
 if [ -f src/original/dya.js ]; then node tools/check_patches.js | tail -1
 else echo "patches not checked: no src/original (tools/mirror.sh)"; fi

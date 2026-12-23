@@ -9,6 +9,7 @@
 
 #include <cstring>
 
+#include "early.h"
 #include "runtime.h"
 
 namespace rt {
@@ -60,18 +61,34 @@ extern "C" {
 
 JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
   gVm = vm;
+  bootMark("JNI_OnLoad");
+  picturesInit(env());
+  earlyRun(gfxInitDisplay, true);
   return JNI_VERSION_1_6;
 }
 
 #define RTFN(name) Java_jp_dya_offline_rt_NativeRuntime_##name
 
-// Frees everything nCreate made (also after it failed half way).
+static v8::Global<v8::Script> gPrelude;  // from nPrepare to nCreate
+
+#ifdef DYA_V8_RECORD  // a V8 of tools/build_v8.sh record: what ran, for the build that is optimized for it
+extern "C" void __llvm_profile_set_filename(const char*);
+extern "C" int __llvm_profile_write_file(void);
+
+static void recordWrite() {
+  static std::string path = earlyDir() + "/../v8.profraw";
+  __llvm_profile_set_filename(path.c_str());
+  LOGI("V8 recording %s: %d", path.c_str(), __llvm_profile_write_file());
+}
+#endif
+
+// Frees everything nPrepare and nCreate made (also after it failed half way).
 static void destroyRuntime(JNIEnv* e) {
   if (gDiag.glThread) {
-    c2dFlush();
     glq::stop();
     gDiag.glThread = false;
   }
+  loopStop();
   presentReset();
   adpfClose();
   if (!gRt) {
@@ -90,26 +107,33 @@ static void destroyRuntime(JNIEnv* e) {
     c->ctx = nullptr;
   }
   gRt->canvases.clear();
-  imagesReset();
+  gRt->images.clear();
   webglReset();
   c2dReset();
   diagReset();
   settleReset();
   sleepReset();
   if (iso) {
+    codeReset();
+    gPrelude.Reset();
     {
       v8::HandleScope hs(iso);
       gRt->rtObj.Reset();
+      gRt->rtFns.clear();
       if (!gRt->ctx.IsEmpty()) v8::Local<v8::Context>::New(iso, gRt->ctx)->Exit();
     }
     gRt->ctx.Reset();
     iso->Exit();
     iso->Dispose();
+#ifdef DYA_V8_RECORD
+    recordWrite();
+#endif
   }
   delete gRt->allocator;
   gfxDestroy();
   if (gRt->host) e->DeleteGlobalRef(gRt->host);
   hostFnsReset();
+  picturesReset();
   delete gRt;
   gRt = nullptr;
 }
@@ -137,6 +161,9 @@ static bool startV8(AAssetManager* am, int workers) {
   static v8::StartupData blob{snap.data(), (int)snap.size()};
   v8::V8::SetSnapshotDataBlob(&blob);
 #endif
+  // Functions not run for three minutes would lose their code, and with it their place in the code kept for the
+  // next start (codecache.cc): the start's functions during a match, a match's in the menus.
+  v8::V8::SetFlagsFromString("--no-flush-bytecode");
   // A frame's garbage is little and dead at once: 1 MB of young generation (instead of up to 16) stays in the
   // CPU's cache and is collected just as quickly.
   v8::V8::SetFlagsFromString("--min-semi-space-size=1 --max-semi-space-size=1");
@@ -151,9 +178,10 @@ static bool startV8(AAssetManager* am, int workers) {
   return true;
 }
 
-// boot: the JSON the prelude reads. debug: the app is debuggable. v8Workers: V8's worker pool (0: default).
-JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobject host, jstring siteDir,
-    jfloat density, jstring boot, jboolean debug, jint v8Workers) {
+// What a page needs that does not depend on it: V8, GL, an empty context with the bindings, and what can be
+// done ahead. debug: the app is debuggable. v8Workers: V8's worker pool (0: default).
+JNIEXPORT jboolean JNICALL RTFN(nPrepare)(JNIEnv* e, jclass, jobject assets, jstring siteDir, jstring keepDir,
+    jfloat density, jfloat hz, jboolean debug, jint v8Workers) {
   // One runtime per process: a previous one that is still alive (its thread blocked) is not
   // reused from another thread; the caller falls back to the WebView.
   if (gRt) {
@@ -166,28 +194,29 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobj
     return JNI_FALSE;
   }
   AAssetManager* am = AAssetManager_fromJava(e, assets);
+  bootMark("prepare");
+  earlyBegin(fromJ(e, keepDir));
   if (!startV8(am, v8Workers)) return JNI_FALSE;
-  if (!gfxInitContext()) {
-    gfxDestroy();
-    return JNI_FALSE;
-  }
+  bootMark("V8 ready");
+  thrSet(0, gettid());  // now: V8's own threads, made above, are not to take its place on the fast cores
   gRt = new Runtime();
   gRt->vm = gVm;
-  gRt->host = e->NewGlobalRef(host);
   gRt->density = density;
   gRt->siteDir = fromJ(e, siteDir);
-  gRt->t0 = monoMs();
+  picturesBegin(gRt->siteDir + "/game");
   v8::Isolate::CreateParams p;
   p.array_buffer_allocator = gRt->allocator = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
   gRt->iso = v8::Isolate::New(p);
   gRt->iso->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
   gRt->iso->Enter();
-  v8::HandleScope hs(gRt->iso);
-  auto ctx = v8::Context::New(gRt->iso);
-  gRt->ctx.Reset(gRt->iso, ctx);
-  ctx->Enter();
+  codeBegin(gRt->iso);
+  loopStart();
   auto iso = gRt->iso;
-  std::string bootJson = fromJ(e, boot);
+  v8::HandleScope hs(iso);
+  auto ctx = v8::Context::New(iso);
+  gRt->ctx.Reset(iso, ctx);
+  ctx->Enter();
+  bootMark("isolate, context");
   auto api = v8::Object::New(iso);
   installHostFns(iso, api);
   if (gDebugLog) installDiagFns(iso, api);
@@ -195,23 +224,52 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobj
   installCanvas2D(iso, api);
   installAudio(iso, api);
   ctx->Global()->Set(ctx, v8str(iso, "__host"), api).Check();
-  // boot parameters (JSON) for the prelude
-  ctx->Global()->Set(ctx, v8str(iso, "__boot"), v8str(iso, bootJson)).Check();
+  bootMark("bindings");
   std::string prelude = readAsset(am, "runtime/prelude.js");
+  v8::Local<v8::Script> script;
+  if (prelude.empty() || !codeCompile(ctx, v8str(iso, prelude), "dya-runtime/prelude.js").ToLocal(&script)) {
+    LOGE("prelude failed");
+    destroyRuntime(e);
+    return JNI_FALSE;
+  }
+  gPrelude.Reset(iso, script);
+  bootMark("prelude ready");
+  // last: another thread is loading the driver meanwhile (gfxInitDisplay)
+  if (!gfxInitContext()) {
+    destroyRuntime(e);
+    return JNI_FALSE;
+  }
+  bootMark("GL ready");
+  // SurfaceControl presentation (default): hardware-buffer canvases where the device can show them
+  presentDisplay(hz);
+  gfxSetScBuffers(gDiag.sc == 1 && scSupported() && gfxRgbxOpaque());
+  bootMark("prepared");
+  return JNI_TRUE;
+}
+
+// The page's environment, after nPrepare. boot: the JSON the prelude reads.
+JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject host, jstring boot) {
+  if (!gRt) return JNI_FALSE;
+  bootMark("nCreate");
+  gRt->host = e->NewGlobalRef(host);
+  gRt->t0 = monoMs();
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  auto ctx = iso->GetCurrentContext();
+  ctx->Global()->Set(ctx, v8str(iso, "__boot"), v8str(iso, fromJ(e, boot))).Check();
   v8::Local<v8::Value> rtv;
-  if (prelude.empty() || !runScript(prelude, "dya-runtime/prelude.js") ||
-      !ctx->Global()->Get(ctx, v8str(iso, "__rt")).ToLocal(&rtv) || !rtv->IsObject()) {
+  bool ok = runScript(gPrelude.Get(iso), "dya-runtime/prelude.js") &&
+            ctx->Global()->Get(ctx, v8str(iso, "__rt")).ToLocal(&rtv) && rtv->IsObject();
+  gPrelude.Reset();
+  if (!ok) {
     LOGE("prelude failed");
     destroyRuntime(e);
     return JNI_FALSE;
   }
   gRt->rtObj.Reset(iso, rtv.As<v8::Object>());
-  thrSet(0, gettid());
-  // SurfaceControl presentation (default): hardware-buffer canvases where the device can show them
-  gfxSetScBuffers(gDiag.sc == 1 && scSupported() && gfxRgbxOpaque());
   // debuggable builds: switches given at start (boot "diag")
   if (gDebugLog)
-    runScript("{const d=JSON.parse(__boot).diag; if(d) __host.log(0, JSON.stringify(__host.diag(d)));}",
+    runScript(v8str(iso, "{const d=JSON.parse(__boot).diag; if(d) __host.log(0, JSON.stringify(__host.diag(d)));}"),
         "dya-runtime/boot-diag.js");
   // The page cannot reach the host interface: the prelude keeps its own references. (Debuggable
   // builds keep them on the global for the debug channel's measurements.)
@@ -230,23 +288,22 @@ JNIEXPORT void JNICALL RTFN(nStart)(JNIEnv* e, jclass) {
   if (gRt->dirty) requestComposite();
 }
 
-JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface, jobject layers) {
+JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface, jobject layers, jint turn) {
   if (!gRt) return;
   v8::HandleScope hs(gRt->iso);
+  bootMark("surface");
   presentSetWindow(surface ? ANativeWindow_fromSurface(e, surface) : nullptr,
-      layers ? ANativeWindow_fromSurface(e, layers) : nullptr);
+      layers ? ANativeWindow_fromSurface(e, layers) : nullptr, turn);
 }
 
-// The coming frame's vsync id (API 33+, 0 otherwise): SurfaceControl transactions carry it.
-JNIEXPORT void JNICALL RTFN(nVsync)(JNIEnv* e, jclass, jlong vsyncId, jdouble frameMs) { scSetVsync(vsyncId, frameMs); }
-
-// How long the frame that is due can wait after its vsync (ms).
-JNIEXPORT jdouble JNICALL RTFN(nLateWait)(JNIEnv* e, jclass) {
-  return gRt && scActive() ? lateWait(displayInfo().vsyncMs) : 0;
+// Touches wait in Java's queue: the next frame fetches them.
+JNIEXPORT void JNICALL RTFN(nTouches)(JNIEnv* e, jclass) {
+  loopTouches();
+  loopRequest();
 }
 
-// One Choreographer frame (see runFrame).
-JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) { return gRt ? runFrame(ts) : 0; }
+// Whether Java holds an ADPF session that wants each frame's work.
+JNIEXPORT void JNICALL RTFN(nHints)(JNIEnv* e, jclass, jboolean on) { loopReportWork(on); }
 
 // Timers: returns the delay to the next timer in ms (or -1).
 JNIEXPORT jdouble JNICALL RTFN(nTimers)(JNIEnv* e, jclass) {
@@ -304,13 +361,14 @@ JNIEXPORT void JNICALL RTFN(nFileDone)(JNIEnv* e, jclass, jint id, jint status, 
   if (gRt->dirty) requestComposite();
 }
 
-JNIEXPORT void JNICALL RTFN(nImageDone)(JNIEnv* e, jclass, jint id, jobject bitmap) {
+JNIEXPORT void JNICALL RTFN(nImageDone)(JNIEnv* e, jclass, jint id, jint page) {
   if (!gRt) return;
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
-  Image* img = imageDecoded(id, bitmap);
+  auto img = pictureTake(id, page);
+  int w = img ? img->w : 0, h = img ? img->h : 0;
   bool ok = img != nullptr;
-  int w = ok ? img->w : 0, h = ok ? img->h : 0;
+  if (ok) gRt->images[id] = std::move(img);
   v8::Local<v8::Value> a[] = {
       v8::Integer::New(iso, id), v8::Boolean::New(iso, ok), v8::Integer::New(iso, w), v8::Integer::New(iso, h)};
   callRt("onImage", 4, a);
@@ -343,7 +401,10 @@ JNIEXPORT void JNICALL RTFN(nEvent)(JNIEnv* e, jclass, jstring name, jstring pay
 
 JNIEXPORT jint JNICALL RTFN(nCompositorTid)(JNIEnv* e, jclass) { return compTid(); }
 
-JNIEXPORT void JNICALL RTFN(nPause)(JNIEnv* e, jclass, jboolean paused) { audioPause(paused); }
+JNIEXPORT void JNICALL RTFN(nPause)(JNIEnv* e, jclass, jboolean paused) {
+  audioPause(paused);
+  loopPause(paused);
+}
 
 // Tears the page down: V8 isolate, GL context (with every object the page made), audio.
 JNIEXPORT void JNICALL RTFN(nDestroy)(JNIEnv* e, jclass) { destroyRuntime(e); }

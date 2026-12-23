@@ -57,7 +57,19 @@ G.cancelAnimationFrame = G.webkitCancelAnimationFrame = function (id) {
   for (var i = 0; i < rafList.length; i++) if (rafList[i].id === id) { rafList[i].fn = null; }
 };
 var lastFrameTs = 0;
+var frameNo = 0, loaded = false;
+// The game counts what it loads (gldt of gldt_mx): this frame is the first of the title with everything there.
+function pageLoaded() {
+  loaded = true;
+  H.mark("frame loaded " + frameNo);
+  setTimeoutInternal(H.loaded);   // when the frame is out
+  // what the next start can use of this one, once the title has settled
+  var keep = function () { if (H.keepCode(false)) addTimer(keep, 100, [], false); };
+  addTimer(keep, 2000, [], false);
+}
 function runFrame(ts) {
+  if (++frameNo <= 3) H.mark("frame " + frameNo);
+  if (!loaded && G.gldt_mx > 0 && G.gldt >= G.gldt_mx) pageLoaded();
   rafPending = false;
   lastFrameTs = ts;
   var list = rafList;

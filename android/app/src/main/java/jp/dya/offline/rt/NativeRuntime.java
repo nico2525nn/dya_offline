@@ -2,30 +2,33 @@
 package jp.dya.offline.rt;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.res.AssetManager;
 import android.os.Build;
+import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
-import android.view.Choreographer;
+import android.view.AttachedSurfaceControl;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.Display;
 import android.view.Surface;
 import android.view.View;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 
 /**
  * The native runtime: runs the stored game's JavaScript on V8 (libdyart) and draws its WebGL and
  * 2D canvases with GLES into one surface. All JavaScript runs on one thread ("dya-js"), which
- * also owns the GL context; Choreographer on that thread drives requestAnimationFrame.
+ * also owns the GL context; the display's vsyncs drive requestAnimationFrame there (frameloop.cc).
  */
 public final class NativeRuntime {
 
@@ -36,24 +39,26 @@ public final class NativeRuntime {
     public interface Shell {
         /** The page navigated (location.href = ..., window.open, link). */
         void onNavigate(String url);
+        /** The page is on the screen for the first time. */
+        void onFirstFrame();
         /** The runtime could not start (no GLES 3, a previous runtime still alive, ...). */
         void onRuntimeFailed();
-        /** The page has drawn for the first time. */
-        void onFirstFrame();
     }
 
-    final Activity activity;
-    final Shell shell;
-    final String siteDir;
-    private final View view;   // whose touches these are
+    private final Context app;
+    // attach() sets these (UI thread): a page starts before there is a window for it
+    Activity activity;
+    Shell shell;
+    private View view;        // whose touches these are
     private volatile boolean drawn;
-    private Host host;   // UI thread; null until start()
+    private final ArrayList<Runnable> untilAttached = new ArrayList<>();
+    private boolean failed;   // UI thread: the start failed before attach()
+    final String siteDir;
+    /** The viewport in CSS px, "width,height"; the JS thread waits for it when the page first asks. */
+    private final CompletableFuture<String> viewport = new CompletableFuture<>();
     private final HandlerThread thread;
     final Handler js;
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private Choreographer choreographer;
-    private boolean framePosted;
-    private boolean wantsFrames;   // the last frame asked for another
     private boolean paused;
     private boolean destroyed;
     /** Set (UI thread) when destroy() starts; dialogs then return at once. */
@@ -66,13 +71,10 @@ public final class NativeRuntime {
     private int viewW = -1, viewH = -1;   // viewport in CSS px last given to the page (UI thread)
     private final Runnable timerTask = this::runTimers;
 
-    static synchronized boolean load() {
+    public static synchronized boolean load() {
         if (!loaded) {
             try {
-                System.loadLibrary("c++_shared");
-                // V8 is linked into libdyart when built from source; the prebuilt is a library of its own
-                try { System.loadLibrary("v8android"); } catch (UnsatisfiedLinkError absent) { Log.d(TAG, "V8 is part of libdyart"); }
-                System.loadLibrary("dyart");
+                System.loadLibrary("dyart");   // and what it needs: a prebuilt V8 is a library of its own
                 loaded = true;
             } catch (UnsatisfiedLinkError e) {
                 Log.e(TAG, "native runtime not available", e);
@@ -85,24 +87,39 @@ public final class NativeRuntime {
         return load();
     }
 
-    public NativeRuntime(Activity activity, View view, String siteDir, Shell shell) {
-        this.activity = activity;
-        this.shell = shell;
+    /** Any thread. start() can follow at once, attach() when there is an Activity. */
+    public NativeRuntime(Context context, String siteDir) {
+        this.app = context.getApplicationContext();
         this.siteDir = siteDir;
-        this.density = activity.getResources().getDisplayMetrics().density;
-        this.view = view;
+        this.density = context.getResources().getDisplayMetrics().density;
         this.thread = new HandlerThread("dya-js", Process.THREAD_PRIORITY_DISPLAY);
         thread.start();
         this.js = new Handler(thread.getLooper());
     }
 
+    /** Gives the page its window (UI thread); layout() must follow, the page waits for it. */
+    public void attach(Activity activity, View view, Shell shell) {
+        this.activity = activity;
+        this.view = view;
+        this.shell = shell;
+        for (Runnable r : untilAttached) ui.post(r);
+        untilAttached.clear();
+        if (failed) ui.post(shell::onRuntimeFailed);
+        js.post(() -> {
+            if (destroyed) return;
+            int comp = nCompositorTid();
+            hints = FrameHints.start(activity, comp > 0 ? new int[] {Process.myTid(), comp} : new int[] {Process.myTid()});
+            nHints(hints != null);
+        });
+    }
+
     /** The surface to draw into, or its new size (UI thread). layers: where layers can be added over it, or null. */
     public void surfaceChanged(Surface s, Surface layers, int w, int h) {
-        js.post(() -> setSurface(s, layers));
+        final int turn = panelTurn();
+        js.post(() -> { if (!destroyed) nSurface(s, layers, turn); });
         // the viewport follows the window (split screen, folding): a resize event like the WebView's
         int cw = (int) Math.floor(w / density + 1e-4), ch = (int) Math.floor(h / density + 1e-4);
-        if (viewW < 0) { viewW = cw; viewH = ch; }
-        else if (cw != viewW || ch != viewH) { viewW = cw; viewH = ch; event("resize", cw + "," + ch); }
+        if (viewport.isDone() && (cw != viewW || ch != viewH)) { viewW = cw; viewH = ch; event("resize", cw + "," + ch); }
     }
 
     /**
@@ -111,43 +128,78 @@ public final class NativeRuntime {
      */
     public void surfaceDestroyed() {
         final CountDownLatch done = new CountDownLatch(1);
-        if (!js.postAtFrontOfQueue(() -> { setSurface(null, null); done.countDown(); })) return;
+        if (!js.postAtFrontOfQueue(() -> { if (!destroyed) nSurface(null, null, 0); done.countDown(); })) return;
         if (closing || dialogWait != null) return;
         await(done, 1);
     }
 
-    private Surface surface, layers;   // JS thread
-    private boolean created;
-
-    /** The window's surface is usually there before the runtime is. */
-    private void setSurface(Surface s, Surface l) {
-        surface = s;
-        layers = l;
-        if (created && !destroyed) nSurface(s, l);
+    /** How the display's panel is turned against the picture (0: not, or not known): present.cc's layerTurn. */
+    private int panelTurn() {
+        AttachedSurfaceControl root = Build.VERSION.SDK_INT >= 32 ? view.getRootSurfaceControl() : null;
+        return root != null ? root.getBufferTransformHint() : 0;
     }
 
-    /** Whether the page has drawn anything yet. */
-    public boolean hasDrawn() { return drawn; }
+    public float density() { return density; }
 
-    /** Starts the page (UI thread). */
-    public void start(Boot boot, boolean debug) {
-        final Host h = host = new Host(this, boot, new File(siteDir));
+    /** The view's size in device pixels (UI thread), as the WebView makes its layout viewport of it. */
+    public void layout(int widthPx, int heightPx) {
+        if (viewport.isDone()) return;
+        viewW = (int) Math.floor(widthPx / density + 1e-4);
+        viewH = (int) Math.floor(heightPx / density + 1e-4);
+        viewport.complete(viewW + "," + viewH);
+    }
+
+    /** JS thread: blocks until the view has been laid out. */
+    String viewport() {
+        if (!viewport.isDone()) BootTrace.mark("waiting for the layout");
+        return viewport.join();
+    }
+
+    /** From start(); null: it ends without one. */
+    private final CompletableFuture<Host> page = new CompletableFuture<>();
+    private String bootJson;   // set before page is complete
+
+    /**
+     * Begins with everything that can be made before the page is known, then waits for start() or destroy().
+     * One task, so that whatever else is posted to the JS thread finds the page there.
+     */
+    public void prepare(boolean debug, int v8Workers) {
         js.post(() -> {
-            choreographer = Choreographer.getInstance();
-            AssetManager am = activity.getAssets();
-            if (!nCreate(am, h, siteDir, density, boot.json, debug, boot.v8Workers)) {
+            boolean ok = !closing && load()
+                    && nPrepare(app.getAssets(), siteDir, new File(app.getCodeCacheDir(), "start").getPath(), density, displayHz(), debug, v8Workers);
+            Host h = page.join();
+            if (h == null) {   // destroy() came first
+                destroyed = true;
+                if (ok) nDestroy();
+            } else if (!ok || !nCreate(h, bootJson)) {
                 Log.e(TAG, "runtime failed to start");
                 destroyed = true;
-                ui.post(shell::onRuntimeFailed);
-                return;
+                ui.post(() -> {
+                    failed = true;
+                    if (shell != null) shell.onRuntimeFailed();
+                });
+            } else {
+                nStart();
             }
-            created = true;
-            if (surface != null) nSurface(surface, layers);
-            int comp = nCompositorTid();
-            int[] tids = comp > 0 ? new int[] {Process.myTid(), comp} : new int[] {Process.myTid()};
-            hints = FrameHints.start(activity, tids);
-            nStart();
         });
+    }
+
+    private float displayHz() {
+        Display d = app.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        return d != null ? d.getRefreshRate() : 0;
+    }
+
+    /** Starts the page, after prepare(); any thread. */
+    public void start(Boot boot) {
+        Host h = new Host(this, boot, new File(siteDir));
+        bootJson = boot.json;
+        if (!page.complete(h)) h.close();
+    }
+
+    /** Any thread: nobody will start() this one, and no more is made of it than has been. destroy() must follow. */
+    public void abandon() {
+        closing = true;
+        page.complete(null);
     }
 
     /** Waits for the latch (seconds 0: without limit). An interrupt ends the wait and stays set. */
@@ -181,7 +233,6 @@ public final class NativeRuntime {
             ArrayList<Runnable> held = new ArrayList<>(heldWhilePaused);
             heldWhilePaused.clear();
             for (Runnable r : held) r.run();
-            if (framePosted) { framePosted = false; requestFrame(); }
             runTimers();
         });
     }
@@ -189,7 +240,8 @@ public final class NativeRuntime {
     /** Ends the page (navigation away or app exit). Blocks until the JS thread is done. */
     public void destroy() {
         // a JS thread blocked in alert/confirm/prompt is released (the dialog counts as cancelled)
-        closing = true;
+        abandon();
+        viewport.complete("1,1");   // a page still waiting for it ends
         CountDownLatch w = dialogWait;
         if (w != null) w.countDown();
         if (dialog != null) {
@@ -199,8 +251,8 @@ public final class NativeRuntime {
         final CountDownLatch done = new CountDownLatch(1);
         js.post(() -> {
             if (!destroyed) {
-                nEvent("unload", "");   // errors of the page stay in the page
                 destroyed = true;
+                nEvent("unload", "");   // errors of the page stay in the page
                 if (hints != null) hints.close();
                 js.removeCallbacks(timerTask);
                 nDestroy();
@@ -208,7 +260,8 @@ public final class NativeRuntime {
             done.countDown();
         });
         if (!await(done, 3)) Log.w(TAG, "the JS thread is still busy; it ends the page when it gets to it");
-        if (host != null) host.close();
+        Host h = page.join();
+        if (h != null) h.close();
         thread.quitSafely();
     }
 
@@ -225,54 +278,31 @@ public final class NativeRuntime {
         });
     }
 
-    void postUi(Runnable r) { ui.post(r); }
+    /** Runs r on the UI thread, when there is an Activity to run it for. */
+    void postUi(Runnable r) {
+        ui.post(() -> { if (activity != null) r.run(); else untilAttached.add(r); });
+    }
 
     // ------------------------------------------------------------ frames and timers (JS thread)
 
-    private final Choreographer.FrameCallback frameCallback = new Choreographer.FrameCallback() {
-        @Override public void doFrame(long frameTimeNanos) { frame(frameTimeNanos, 0); }
-    };
-    // API 33+: the frame's vsync id goes with it (SurfaceControl transactions carry it, as the
-    // system's own buffer queues do, so SurfaceFlinger shows each frame on the vsync it was made for)
-    private Object vsyncCallback;
-
-    private void frame(long frameTimeNanos, long vsyncId) {
-        framePosted = false;
-        if (destroyed) return;
-        if (paused) { framePosted = true; return; }   // re-posted on resume
-        double wait = nLateWait();
-        if (wait > 0) {
-            if (wantsFrames) requestFrame();   // now: this frame may still be at work at the next vsync
-            long until = frameTimeNanos + (long) (wait * 1e6);
-            for (long left; (left = until - System.nanoTime()) > 100_000; ) LockSupport.parkNanos(left);
-        }
-        long t0 = System.nanoTime();
-        touches.deliverAll(touchSink);
-        nVsync(vsyncId, frameTimeNanos / 1e6);
-        int r = nFrame(frameTimeNanos / 1e6);
-        if (hints != null && (r & 4) == 0) hints.report(System.nanoTime() - t0);   // 4: native ADPF switch (debuggable builds)
-        if (!drawn && (r & 2) != 0) { drawn = true; ui.post(shell::onFirstFrame); }
-        wantsFrames = (r & 1) != 0;
-        if (wantsFrames) requestFrame();
-    }
+    // Frames are driven by native code (frameloop.cc) on this thread's looper, without Java.
 
     private FrameHints hints;
 
-    void requestFrame() {
-        if (framePosted || choreographer == null) return;
-        framePosted = true;
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (vsyncCallback == null) {
-                vsyncCallback = (Choreographer.VsyncCallback) data -> {
-                    Choreographer.FrameTimeline ft = data.getPreferredFrameTimeline();
-                    frame(data.getFrameTimeNanos(), ft.getVsyncId());
-                };
-            }
-            choreographer.postVsyncCallback((Choreographer.VsyncCallback) vsyncCallback);
-        } else {
-            choreographer.postFrameCallback(frameCallback);
-        }
+    /** Called by native code. */
+    void firstFrame() {
+        drawn = true;
+        postUi(() -> shell.onFirstFrame());
     }
+
+    /** Whether the page has drawn anything yet. */
+    public boolean hasDrawn() { return drawn; }
+
+    /** What the frame about to be drawn finds in the queue (called by native code). */
+    void deliverTouches() { touches.deliverAll(touchSink); }
+
+    /** How long a frame's work took (called by native code after nHints(true)). */
+    void reportWork(long nanos) { hints.report(nanos); }
 
     void setWake(double delayMs) {
         js.removeCallbacks(timerTask);
@@ -334,7 +364,7 @@ public final class NativeRuntime {
         if (type == TouchQueue.MOVE) {
             // Like Chrome's rAF-aligned input: moves are delivered once per frame, right before the
             // animation frame callbacks, with the latest positions.
-            if (seq >= 0) post(this::requestFrame);
+            if (seq >= 0) post(NativeRuntime::nTouches);
         } else {
             post(() -> touches.deliverThrough(seq, touchSink));   // a move that came before goes first
         }
@@ -391,18 +421,19 @@ public final class NativeRuntime {
 
     // ------------------------------------------------------------ natives (libdyart)
 
-    static native boolean nCreate(AssetManager assets, Host host, String siteDir, float density, String bootJson, boolean debug, int v8Workers);
+    static native boolean nPrepare(AssetManager assets, String siteDir, String keepDir, float density, float hz, boolean debug, int v8Workers);
+    static native boolean nCreate(Host host, String bootJson);
     static native void nStart();
-    static native void nSurface(Surface surface, Surface layers);
-    /** Bit 0: more frames wanted; bit 1: something was drawn (composited). */
-    static native int nFrame(double frameTimeMs);
-    static native void nVsync(long vsyncId, double frameMs);
-    static native double nLateWait();
+    static native void nSurface(Surface surface, Surface layers, int turn);
+    /** Touches wait in the queue: a frame is to come and fetch them. */
+    static native void nTouches();
+    /** Whether Java holds an ADPF session that wants each frame's work. */
+    static native void nHints(boolean on);
     static native double nTimers();
     static native void nTouch(int type, int[] ids, float[] xs, float[] ys, int changed, double timeMs);
     static native void nFinger(int pointer, double[] samples);
     static native void nFileDone(int id, int status, String headers, byte[] body);
-    static native void nImageDone(int id, android.graphics.Bitmap bitmap);
+    static native void nImageDone(int id, int page);
     static native void nWsEvent(int id, int type, String data);
     static native void nEvent(String name, String payload);
     static native String nEval(String code);

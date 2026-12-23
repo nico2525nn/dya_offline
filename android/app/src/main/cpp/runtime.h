@@ -18,7 +18,8 @@ struct Runtime {
   jobject host = nullptr;  // the page's jp.dya.offline.rt.Host
   v8::Isolate* iso = nullptr;
   v8::Global<v8::Context> ctx;
-  v8::Global<v8::Object> rtObj;  // globalThis.__rt (prelude entry points)
+  v8::Global<v8::Object> rtObj;                                         // globalThis.__rt (prelude entry points)
+  std::vector<std::pair<const char*, v8::Global<v8::Function>>> rtFns;  // those of its functions called so far
   std::map<int, std::unique_ptr<Canvas>> canvases;
   std::map<int, std::unique_ptr<Image>> images;
   int nextCanvas = 1;
@@ -42,7 +43,9 @@ inline double monoMs() {
   return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
 }
 
+// Of this thread, for the measurements of debuggable builds: it costs a system call, a clock read does not.
 inline double cpuMs() {
+  if (!gDebugLog) return 0;
   timespec t;
   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
   return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
@@ -53,19 +56,19 @@ std::string fromJ(JNIEnv* e, jstring s);
 v8::Local<v8::String> v8str(v8::Isolate* iso, const std::string& s);  // whole string, NULs included
 // Calls __rt[name](args...) and returns the result (empty on exception).
 v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* argv);
-bool runScript(const std::string& src, const std::string& name);
+bool runScript(v8::Local<v8::String> src, const std::string& name);
+bool runScript(v8::Local<v8::Script> script, const std::string& name);
 void afterTask();  // microtasks and V8's own tasks, after each entry into JavaScript
 
 // ---- host_fns.cc: the __host object
 void installHostFns(v8::Isolate* iso, v8::Local<v8::Object> host);
 void hostFnsReset();
 void callHost(const char* name, const char* sig, ...);  // a void method of Host
-bool readGameFile(const std::string& rel, std::string* out);
-jbyteArray newBytes(JNIEnv* e, const void* data, size_t n);  // null: Java has no memory for them
 
 // ---- canvas_sleep.cc
-void sleepTick();
+void sleepTick();  // now and then
 void sleepReset();
+void sleepUnpack(Canvas* c);  // c->packed goes back into tex
 
 // ---- settle.cc
 void settleLater();  // something is being loaded
@@ -87,22 +90,24 @@ extern Stats gStats;
 
 // ---- present.cc: frames, pacing, compositing
 // Takes over the references; win nullptr: the surface goes. layers: where SurfaceControls go, nullptr: into win.
-void presentSetWindow(ANativeWindow* win, ANativeWindow* layers);
+// turn: the display's buffer transform hint.
+void presentSetWindow(ANativeWindow* win, ANativeWindow* layers, int turn);
 void presentReset();  // the runtime ends
 void composite();
-void requestComposite();     // something visible changed outside an animation frame
-void applySc();              // after gDiag.sc / scFail / scFast or the display's refresh rate changed
-void presentSpareBuffers();  // after loading
-void applyFrameRate();       // after gDiag.pacing changed
-// One Choreographer frame at time ts (CLOCK_MONOTONIC ms). Bits: 1 more frames are wanted, 2
-// something was drawn, 4 the native side reports the work to ADPF (or nothing does).
-int runFrame(double ts);
+void requestComposite();         // something visible changed outside an animation frame
+void presentDisplay(double hz);  // what the system says before the first frames tell
+void applySc();                  // after gDiag.sc / scFail changed
+void applyFrameRate();           // after gDiag.pacing changed
+bool runFrame(double ts);        // one vsync's frame at time ts (CLOCK_MONOTONIC ms); true: another is wanted
 
-struct DisplayInfo {
-  double vsyncMs;
-  bool fast;
-};
+// ---- frameloop.cc: vsyncs on the JS thread
+void loopStart();           // on the JS thread, whose looper the vsyncs come to
+void loopStop();            // the runtime ends
+void loopRequest();         // the next vsync shall bring a frame
+void loopPause(bool);       // the app is in the background: no frames
+void loopTouches();         // the next frame fetches touches from Java
+void loopReportWork(bool);  // Java wants to know how long each frame's work took
 
-DisplayInfo displayInfo();
+double vsyncMs();  // the display's period, 0: not known yet
 
 }  // namespace rt

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Conversions between C++, V8 and JNI, and calls into the prelude's __rt object.
+#include "early.h"
 #include "runtime.h"
 
 namespace rt {
@@ -109,6 +110,17 @@ static void reportException(v8::Isolate* iso, v8::TryCatch& tc) {
 }
 
 // Calls __rt[name](args...) and returns the result (empty on exception).
+// __rt[name], looked up once: name is a literal, and the prelude does not change its functions.
+static v8::Local<v8::Function> rtFn(v8::Local<v8::Context> ctx, v8::Local<v8::Object> rt, const char* name) {
+  auto iso = gRt->iso;
+  for (auto& f : gRt->rtFns)
+    if (f.first == name) return f.second.Get(iso);
+  v8::Local<v8::Value> fn;
+  if (!rt->Get(ctx, v8str(iso, name)).ToLocal(&fn) || !fn->IsFunction()) return {};
+  gRt->rtFns.emplace_back(name, v8::Global<v8::Function>(iso, fn.As<v8::Function>()));
+  return fn.As<v8::Function>();
+}
+
 v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* argv) {
   auto iso = gRt->iso;
   v8::EscapableHandleScope hs(iso);
@@ -116,35 +128,40 @@ v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* ar
   if (gRt->rtObj.IsEmpty()) return {};
   auto rt = v8::Local<v8::Object>::New(iso, gRt->rtObj);
   v8::TryCatch tc(iso);
-  v8::Local<v8::Value> fn;
-  if (!rt->Get(ctx, v8str(iso, name)).ToLocal(&fn) || !fn->IsFunction()) return {};
+  auto fn = rtFn(ctx, rt, name);
+  if (fn.IsEmpty()) return {};
   v8::Local<v8::Value> r;
-  if (!fn.As<v8::Function>()->Call(ctx, rt, argc, argv).ToLocal(&r)) {
+  if (!fn->Call(ctx, rt, argc, argv).ToLocal(&r)) {
     reportException(iso, tc);
     return {};
   }
   return hs.Escape(r);
 }
 
-bool runScript(const std::string& src, const std::string& name) {
+bool runScript(v8::Local<v8::Script> script, const std::string& name) {
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
-  auto ctx = iso->GetCurrentContext();
   v8::TryCatch tc(iso);
-  v8::ScriptOrigin origin = DYA_SCRIPT_ORIGIN(iso, v8str(iso, name.c_str()));
-  v8::Local<v8::String> s;
-  if (!v8::String::NewFromUtf8(iso, src.data(), v8::NewStringType::kNormal, (int)src.size()).ToLocal(&s)) return false;
-  v8::Local<v8::Script> script;
-  if (!v8::Script::Compile(ctx, s, &origin).ToLocal(&script)) {
-    reportException(iso, tc);
-    return false;
-  }
   v8::Local<v8::Value> r;
-  if (!script->Run(ctx).ToLocal(&r)) {
-    reportException(iso, tc);
-    return false;
+  bool ok = script->Run(iso->GetCurrentContext()).ToLocal(&r);
+  bootMark("ran", name.c_str());
+  if (!ok) reportException(iso, tc);
+  return ok;
+}
+
+bool runScript(v8::Local<v8::String> src, const std::string& name) {
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  v8::Local<v8::Script> script;
+  {
+    v8::TryCatch tc(iso);
+    if (!codeCompile(iso->GetCurrentContext(), src, name).ToLocal(&script)) {
+      reportException(iso, tc);
+      return false;
+    }
   }
-  return true;
+  bootMark("compiled", name.c_str());
+  return runScript(script, name);
 }
 
 }  // namespace rt

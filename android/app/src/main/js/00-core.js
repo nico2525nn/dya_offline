@@ -11,7 +11,15 @@ var BOOT = JSON.parse(__boot);
 var BASE = typeof BOOT.url === 'string' && /^https:\/\/dya\.jp\/d11\/m\.html(?:[?#].*)?$/.test(BOOT.url) ? BOOT.url : 'https://dya.jp/d11/m.html';
 function noHash(u) { return u.replace(/#.*$/, ''); }
 var DPR = BOOT.dpr;
-var VW = BOOT.width, VH = BOOT.height;        // viewport in CSS px
+// The viewport in CSS px. Scripts are loaded before the view has been laid out: whoever needs the size
+// calls needViewport first, which waits for it.
+var VW, VH, screenW, screenH;
+function needViewport() {
+  if (VW !== undefined) return;
+  var s = H.viewport().split(',');
+  screenH = docHeight = VH = +s[1];
+  screenW = VW = +s[0];
+}
 
 // ------------------------------------------------------------------ console
 function fmt(args) {

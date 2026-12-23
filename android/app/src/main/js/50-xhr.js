@@ -107,6 +107,7 @@ XMLHttpRequest.prototype.send = function (body) {
     return;
   }
   var id = this._id = xhrSeq++;
+  H.mark('xhr asked ' + id + ' ' + this._url.slice(-20));
   xhrs[id] = this;
   var data = null, type = null, headers = this._headers.slice();
   if (body !== undefined && body !== null && this._method !== 'GET' && this._method !== 'HEAD') {
@@ -133,9 +134,11 @@ XMLHttpRequest.prototype.send = function (body) {
     }
   }
   if (type && !headers.some(function (h) { return h[0].toLowerCase() === 'content-type'; })) headers.push(['Content-Type', type]);
+  var stored;
   try {
-    H.request(id, this._method, this._url, headers.map(function (h) { return h[0] + ': ' + h[1]; }).join('\n'), data, !!this.withCredentials);
+    stored = H.request(id, this._method, this._url, headers.map(function (h) { return h[0] + ': ' + h[1]; }).join('\n'), data, !!this.withCredentials);
   } catch (e) { this._drop(); throw e; }   // no memory for the body
+  if (stored) setTimeoutInternal(function () { onHttp(id, stored[0], stored[1], stored[2]); });
   if (this.timeout > 0) {
     var to = this.timeout;
     G.setTimeout(function () { if (self._id === id) { self._drop(); self._end('timeout'); } }, to);
@@ -176,7 +179,9 @@ function onHttp(id, status, headers, body) {
   if (!x) return;
   delete xhrs[id];
   x._id = 0;
+  H.mark('xhr in ' + id);
   if (status <= 0) x._end('error'); else x._done(status, headers, body);
+  H.mark('xhr done ' + id);
 }
 G.XMLHttpRequest = XMLHttpRequest;
 // The game aborts its database requests with an AbortController timeout; without these the

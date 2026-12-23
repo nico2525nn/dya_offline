@@ -19,9 +19,9 @@ final class FrameHints {
 
     private FrameHints(PerformanceHintManager.Session session) { this.session = session; }
 
-    /** Null where the system does not take hints (before API 31, or no support on the device). */
+    /** Null where the system does not take hints (before API 31, or no support on the device); from API 33 native code gives them. */
     static FrameHints start(Activity activity, int[] tids) {
-        if (Build.VERSION.SDK_INT < 31) return null;
+        if (Build.VERSION.SDK_INT < 31 || Build.VERSION.SDK_INT >= 33) return null;
         PerformanceHintManager manager = activity.getSystemService(PerformanceHintManager.class);
         if (manager == null) return null;
         Display display = activity.getDisplay();

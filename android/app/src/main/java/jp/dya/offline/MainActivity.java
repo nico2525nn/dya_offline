@@ -8,7 +8,6 @@ import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.net.ConnectivityManager;
 import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,7 +24,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import jp.dya.offline.rt.Boot;
-import jp.dya.offline.rt.CookieJar;
+import jp.dya.offline.rt.BootTrace;
+import jp.dya.offline.rt.CookieStore;
 import jp.dya.offline.rt.NativeRuntime;
 
 /**
@@ -59,8 +59,8 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
 
     private GameSurface game;    // this Activity's window
     private PageWindow pages;    // over it, when needed: the setup panel or the WebView
-    private SetupPanel setup;
-    private GameWebView web;     // null until something is opened in it: a WebView costs 20 to 30 MB
+    private SetupPanel setup;    // null until there is something to show
+    private GameWebView web;     // null when nothing is open in it: it takes longer than the rest of a start, and 20 to 30 MB
     private volatile NativeRuntime runtime;   // also read by the debug server's threads
     /** The WebView shows the manual while the native runtime is the engine. */
     private boolean manualInWebView = false;
@@ -72,6 +72,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        BootTrace.mark("onCreate");
         super.onCreate(savedInstanceState);
         debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -88,9 +89,19 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
 
-        // Shows the panel only while something is actually being fetched or patched.
-        startSync(false);
+        NativeRuntime early = Prestart.take();
+        if (early != null && (runtimeDiag != null || !nativeEngine() || early.density() != getResources().getDisplayMetrics().density)) {
+            early.destroy();   // started before the intent and this window were known
+            early = null;
+        }
+        if (early != null) {
+            show(early);
+            checkForUpdate();
+        } else {
+            startSync(false);
+        }
         watchNetwork();
+        BootTrace.mark("onCreate done");
         if (debuggable) {
             debugServer = DebugServer.start(code -> {
                 NativeRuntime rt = runtime;
@@ -117,6 +128,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     protected void onPause() {
         if (runtime != null) runtime.pause();
         if (web != null) web.pause();
+        CookieStore.flush();   // the process may be killed from here on
         super.onPause();
     }
 
@@ -164,8 +176,11 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
                     ui.removeCallbacks(preparing);
                     if (!alive) return;
                     busy = false;
+                    BootTrace.mark("files ready");
                     startGame();
+                    BootTrace.mark("startGame done");
                     checkForUpdate();
+                    BootTrace.mark("update check begun");
                 });
             } catch (Exception e) {
                 Log.w(TAG, "site sync failed", e);
@@ -186,7 +201,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
             return;
         }
         // a changed site (a patch anchor gone, a file renamed) needs a new app version; retrying will not help
-        boolean siteChanged = e instanceof PatchEngine.PatchException || e instanceof SiteSync.FatalDownloadException;
+        boolean siteChanged = e instanceof PatchEngine.PatchException || e instanceof Downloads.FatalDownloadException;
         panel().showFetchError(siteChanged, SiteSync.hasData(this), reason);
     }
 
@@ -256,35 +271,12 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
             startNative(null);
         } else {
             stopNative();
-            openWeb(GameWebView.START_URL);
+            openInWebView(GameWebView.START_URL);
         }
     }
 
-    /** url: the m.html URL to open (keeps its ?query and #fragment); null for the plain page. */
-    private void startNative(String url) {
-        stopNative();
-        manualInWebView = false;
-        closeWeb();
-        NativeRuntime rt = new NativeRuntime(this, game.view, SiteSync.siteDir(this).getPath(), this);
-        runtime = rt;
-        game.attach(rt);
-        if (game.view.getWidth() > 0) open(rt, url);
-        else game.view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-            @Override
-            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
-                if (r - l <= 0 || b - t <= 0) return;
-                v.removeOnLayoutChangeListener(this);
-                if (runtime == rt) open(rt, url);
-            }
-        });
-    }
-
-    private void open(NativeRuntime rt, String url) {
-        rt.start(new Boot(this, game.view.getWidth(), game.view.getHeight(), isOnline(), debuggable, url, runtimeDiag), debuggable);
-    }
-
-    private void openWeb(String url) {
-        CookieJar.giveToWebView(this);
+    private void openInWebView(String url) {
+        CookieStore.handOver(this);
         if (web == null) web = new GameWebView(this, debuggable, this);
         pages.show(web.view);
         game.shown();
@@ -302,6 +294,49 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
         if (!alive || runtime == null) return;
         game.shown();
         pages.hide();
+    }
+
+    /** url: the m.html URL to open (keeps its ?query and #fragment); null for the plain page. */
+    private void startNative(String url) {
+        stopNative();
+        manualInWebView = false;
+        closeWeb();
+        NativeRuntime rt = new NativeRuntime(this, SiteSync.siteDir(this).getPath());
+        Boot boot = new Boot(this, isOnline(), debuggable, url, runtimeDiag);
+        rt.prepare(debuggable, boot.v8Workers);
+        rt.start(boot);
+        show(rt);
+    }
+
+    /** A page that is starting gets its place in the window. */
+    private void show(NativeRuntime rt) {
+        runtime = rt;
+        rt.attach(this, game.view, this);
+        game.attach(rt);
+        if (game.view.getWidth() > 0) {
+            rt.layout(game.view.getWidth(), game.view.getHeight());
+            return;
+        }
+        String window = windowKey();
+        int[] last = window != null ? Boot.lastLayout(this, window) : null;
+        if (last != null) rt.layout(last[0], last[1]);   // it will be the same; if not, the page gets a resize event
+        game.view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (r - l <= 0 || b - t <= 0) return;
+                v.removeOnLayoutChangeListener(this);
+                BootTrace.mark("laid out");
+                rt.layout(r - l, b - t);
+                if (window != null && (last == null || last[0] != r - l || last[1] != b - t)) Boot.keepLayout(MainActivity.this, window, r - l, b - t);
+            }
+        });
+    }
+
+    /** All that the game view's size depends on, known before the layout; null before Android 11. */
+    private String windowKey() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null;
+        return getWindowManager().getCurrentWindowMetrics().getBounds() + " " + isInMultiWindowMode() + " "
+                + getResources().getDisplayMetrics().densityDpi + " " + Build.FINGERPRINT;
     }
 
     private void stopNative() {
@@ -339,7 +374,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
             // the manual (or another stored page) opens in the WebView, leaving the game
             stopNative();
             manualInWebView = true;
-            openWeb(url);
+            openInWebView(url);
         } else {
             openOutside(uri);
         }
@@ -368,12 +403,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
 
     // ------------------------------------------------------------ network state
 
-    private boolean isOnline() {
-        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-        Network network = cm.getActiveNetwork();
-        NetworkCapabilities caps = network != null ? cm.getNetworkCapabilities(network) : null;
-        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
-    }
+    private boolean isOnline() { return Prestart.isOnline(this); }
 
     private void watchNetwork() {
         ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {

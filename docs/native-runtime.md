@@ -56,7 +56,14 @@ online lobby). Only the members below were touched.
   Chrome 160) with JIT, built from source by `tools/build_v8.sh` (see "Building V8" below; not
   committed). Without that build, the APK build falls back to the older prebuilt V8 10.0.139.9
   (v8-android-buildscripts, fetched by tools/fetch_v8.sh); the host code builds with both.
-- One JS/GL thread with a Looper; Choreographer drives requestAnimationFrame. Each canvas is a
+- **The start** begins with the process, not with the window (`Prestart`): `nPrepare` makes everything that
+  does not depend on the page (V8, the context with the prelude, EGL), `nCreate`/`nStart` begin the page as
+  soon as its data is there, and the window joins later. What the next start can use is kept in
+  `code_cache/start/` (`early.cc`): the compiled code of the scripts (`codecache.cc`) and which pictures
+  the page asks for (`pictures.cc`, decoded ahead on other threads). A start that ended before the page
+  had loaded leaves the file `starting` behind; the next one then takes nothing from there.
+  `tools/lab/boot.py` shows the timeline.
+- One JS/GL thread with a Looper; Android's native Choreographer drives requestAnimationFrame. Each canvas is a
   GL framebuffer; at the end of a frame the WebGL canvas and the 2D canvas are composited onto
   the Activity's window the way the WebView's compositor stacks them.
 - DOM/BOM objects are a small JavaScript prelude (`js/`, one asset in the APK) over native functions;
@@ -75,45 +82,56 @@ Under `android/app/src/main`:
   are those of its output).
 - `cpp/`: `host.cc` (life cycle, JNI entry points), `host_fns.cc` (the `__host` functions),
   `host_diag.cc` (measurements), `js_util.cc` (conversions, calls into the prelude), `present.cc`
-  (frames, pacing, composition), `latestart.cc` (when frames start), `finger.cc`
+  (frames, pacing, composition), `frameloop.cc` (vsyncs), `latestart.cc` (when frames start), `finger.cc`
   over `finger.h` (where the finger will be), `framelog.cc` (when frames are shown), shared through
   `runtime.h`. WebGL: `gl_binding.cc` and
-  `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`). Canvas 2D: `canvas2d.cc`
-  (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`). Memory: `images.cc` (decoded images) over
-  `pixels.h`, `canvas_sleep.cc`, `settle.cc`; see "Memory" below. `glq.h` is generated
+  `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`), `gl_replay.cc` (draws repeated). Canvas 2D: `canvas2d.cc`
+  (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`) and `c2d_list.h` (what a canvas shows, and
+  what of it changed). Memory: `images.cc` over `pixels.h`, `canvas_sleep.cc`, `settle.cc`; see "Memory" below. `glq.h` is generated
   (`tools/glqgen.py`); the rest is formatted with `clang-format` (`cpp/.clang-format`).
 - `java/.../rt/`: `NativeRuntime` (threads, frames, input), `Host` (what native code calls; one per
   page, its threads and sockets end with it),
-  `HttpRequest`, `WsClient` over `WsFrames`, `AudioDecoder`, `TextRenderer`, `Boot`, `TouchQueue`,
-  `CookieJar`.
+  `HttpRequest`, `WsClient` over `WsFrames`, `AudioDecoder`, `TextRenderer`, `Boot`, `TouchQueue`.
 - `java/.../`: `GameSurface` is the Activity's window as the game's surface, `PageWindow` the window over it
   for the setup panel and the WebView (made when needed). `MainActivity` puts `SetupPanel`, `GameWebView`, `UpdatePrompt`, `ShareLinks` and
   the engines together; `NetPolicy` and `StoredFiles` are used by both engines.
 
 `tools/test.sh` runs what can be tested without a device: the patches, the prelude's networking,
-cookies and input in Node, the finger's prediction and the image rows with the host's C++ compiler, and the network
+cookies and input in Node, the finger's prediction, what 2D canvases draw again and image rows with the host's C++ compiler, and the network
 policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, and the pixel comparison below, before a release.
 
 ### Threads and frames
 
 - **dya-js** (Java HandlerThread, Looper): V8, the prelude, all WebGL/Canvas2D GL calls (its own
-  EGL context on a pbuffer), timers, input. Choreographer on this thread runs
-  requestAnimationFrame callbacks with the vsync time.
+  EGL context on a pbuffer), timers, input. The thread's looper also serves AChoreographer (`frameloop.cc`), so a
+  frame runs without a line of Java; Java's Choreographer cost a message, locks and interpreted calls for each vsync.
+- three.js as the game has it asks for some 360 WebGL calls to draw 25 objects of which only matrices differ from
+  the frame before. `74-three.js` keeps what each object's draw was made of (materials, geometry, lights, render
+  state) and while nothing of it changed only computes the matrices, in three.js' own arithmetic, and hands them to
+  `gl_replay.cc`, which repeats the recorded draws and gives GL what differs from one to the next. Whatever it
+  does not know (an effect, a new object, a changed material) goes through three.js' renderer, and is recorded for the
+  next frame. `73-mixer.js` does the same for animations: an action finds its place among the key times once for
+  all its 70 tracks. Both give the same matrices as three.js, bit for bit.
 - Composition depends on the GPU (chosen from `GL_RENDERER` at start):
-  - **SurfaceControl layers (`sc.cc`)**: Android 10 and later on displays under about 105 Hz. Each
-    canvas' buffer goes to SurfaceFlinger as a layer of its own; nothing is composed or swapped here.
-    A 2D canvas is drawn right into the buffer that is shown; after that it goes on in a free one, with a
-    copy of the picture unless the page begins by clearing it (`canvasContinue`; the game always does).
-  - **Other real GPUs and faster displays (inline)**: the JS thread draws the canvases into the window itself and
+  - **SurfaceControl layers (`sc.cc`)**: Android 10 and later. Each canvas' buffer goes to SurfaceFlinger as
+    a layer of its own; nothing is composed or swapped here. Where the panel is mounted turned against
+    the picture (many tablets), display hardware may turn the 3D scene but not a translucent layer over it, and
+    SurfaceFlinger then draws both with the GPU for every frame. On Android 12L and later the 2D canvas is
+    therefore turned and scaled to the panel's own pixels here, when it changed.
+  - **Other real GPUs (inline)**: the JS thread draws the canvases into the window itself and
     swaps, right after the frame's callbacks. Swapping costs about 1 ms there, so a second thread
     would only add work: no second context, no copies, no fences. 2D canvases are drawn from
-    their own textures; the WebGL drawing buffer is free again once it is drawn, so there is only one
-    (cleared at its next use, like `preserveDrawingBuffer: false`).
+    their own textures; the WebGL drawing buffer still alternates between two buffers like
+    `preserveDrawingBuffer: false`.
   - **Emulator / SwiftShader (dya-compositor thread)**: a second EGL context in the same share
     group draws the presented canvas textures and swaps, because there a swap waits for the host
     renderer. The JS thread hands over a frame (textures + a GL fence); a newer frame replaces
     one not yet drawn. WebGL drawing buffers rotate (up to three); a 2D canvas is copied when it
     changed.
+  - One vsync, at most one submission to the GPU where the 2D canvas did not change: the 3D scene goes when the
+    page turns to 2D, and the fence made then is the frame's.
+  - The depth buffer is discarded when the 3D scene is done, so tiles of it are never written to memory; there is
+    one for all drawing buffers. (Should a page ever draw on without clearing it, it is kept from then on.)
   - Either way, a WebGL buffer that becomes the drawing buffer after presentation is cleared
     lazily, at its next use; three.js's full `clear()` at the start of a frame replaces that
     clear, so there is no extra render pass.
@@ -127,7 +145,13 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
 - From the finger to the display: moves are asked for unbuffered (`requestUnbufferedDispatch`).
   Android otherwise keeps them until the UI thread's next vsync callback, which runs just after
   this thread's frame of that vsync has begun, so every move was shown a frame late.
-- With SurfaceControl the GPU gets the 3D scene as soon as the page goes on to 2D (`batchFor`), not at the frame's end.
+- With SurfaceControl the GPU gets the 3D scene as soon as the page goes on to 2D (`drew` in `c2d_draw.cc`), not at the
+  frame's end.
+- What did not change is not shown again: a page that draws the same picture in every frame (the menus do) costs
+  neither GPU nor display work.
+- three.js' physical material computes a light probe and environment reflections in every pixel, also without either.
+  `21-shaders.js` takes both out of the shader source while it goes to GL. Checked on Adreno 660, Mali-G57 and
+  SwiftShader: the same pixels, bit for bit.
 - With SurfaceControl on displays up to about 75 Hz a frame starts as late as it can afford
   (`latestart.cc`): a frame that just misses SurfaceFlinger's pick-up would lie around for most of a
   vsync period, and that time is spent before the frame instead, which then has newer touches.
@@ -151,28 +175,31 @@ images. The rules:
   (the largest power of two that divides it). SurfaceFlinger stretches them, and the layers in them, so the
   layers' parent has the inverse scale. Without any buffer the window would get no touches. Since Android 12 a
   window's surface cannot be the parent of native layers: `GameSurface` makes one that can.
-- **The WebView and the setup panel exist only when they are shown** (`PageWindow`); a WebView that was only
-  created costs 20 to 30 MB. What it was asked for at every start, the user agent and the cookies, is kept:
-  the user agent as long as the WebView's version is the same, the cookies in `rt_cookies.json`. `CookieJar`
-  says who has the newest ones, the file or the WebView, and hands them over when the engine changes.
-- **Images** (`images.cc`) are decoded once, uploaded a megabyte at a time and then recycled. What they were
-  decoded from is known, so a second use decodes them again (debuggable builds log it; the game never does).
-- **Audio** stays 16-bit, and mono when both channels are the same.
-- **Canvases**: the WebGL canvas has one depth/stencil buffer for all its colour buffers; a 2D canvas gets its
-  4x stencil with the first path, shares it with canvases of the same size and gives it back when no paths come
-  for some seconds. 2D canvases that only filled a texture are compressed (`canvas_sleep.cc`) and come back,
-  bit for bit, if anybody touches them.
+- **The WebView and the setup panel exist only while they are shown** (`PageWindow`); a WebView that was only
+  created costs 20 to 30 MB. `CookieStore` and `Boot` keep what it was asked for at every start.
+- **Images** (`images.cc`) are decoded once, ahead of the page where the last start asked for them, uploaded a
+  megabyte at a time and then dropped. What they were decoded from is known (`Image::from`), so a second use
+  decodes them again (debuggable builds log it; the game never does). One that only 2D canvases drew the last
+  time is premultiplied in place on the decoder's thread.
+- **Sound** stays 16-bit, and mono when both channels are the same.
+- **Canvases** (`canvas_sleep.cc`): a 2D canvas whose texture nobody used for some seconds gives it back. Where
+  the recorded list gives the same pixels again, that is all (every canvas of the game at bat); otherwise the
+  pixels are kept compressed. The 4x stencil for paths is made with the first path, one for all canvases of a
+  size, and goes when no path has come for as long.
 - **After loading** (`settle.cc`, 2.5 s without any): garbage collections in V8 (concurrent) and Java, the
-  allocator's free lists; right after the last file the window gives back the buffer it needed only while frames
-  were slow. V8's young generation is 1 MB (`startV8`).
+  allocator's free lists. V8's young generation is 1 MB (`startV8`).
 
 `__host.mem()` (debuggable builds) lists it. Tried and not kept: three instead of four SurfaceControl buffers
 (three frames of four wait for one), a smaller text atlas (samplers round other coordinates: other pixels),
-dropping the library's code pages after the start (`madvise`), also with the functions in use side by side
-(the kernel maps so much around every page that 12 of 15 MB are back within a second).
+dropping the library's code pages after the start (`madvise`; the kernel maps so much around every page that
+12 of 15 MB are back within a second).
 
 ### Canvas 2D details that follow Chrome
 
+- Drawing is recorded, not done: a canvas is the list of steps since it was last cleared (or covered by an opaque
+  rectangle). When it is shown or read, the list is compared with the one the buffer was drawn from, and only up to
+  four rectangles around the differences are drawn again. The game draws its whole overlay for every frame, and
+  mostly the same one. What cannot be drawn again later (a canvas as image, a texture about to go) is drawn at once.
 - Quads (images, rectangles, text) are batched; paths use stencil-then-cover on 4x MSAA
   (`EXT_multisampled_render_to_texture` on tilers, a resolve blit elsewhere).
 - Images: premultiplied like Skia ((c·a+127)/255); sampling clamped to the source rectangle.
@@ -227,7 +254,8 @@ stay).
   did not allocate with it and crashes at start up), no sandbox (see above).
 - It is compiled against the NDK's libc++ (not Chromium's custom libc++). The APK build then
   uses the newest installed NDK, checks that its libc++ is at least the one V8 was built with
-  (`dist/LIBCPP_VERSION`) and packages that NDK's `libc++_shared.so`.
+  (`dist/LIBCPP_VERSION`) and links it into `libdyart.so`. (With the prebuilt V8, a library of its
+  own, both use a packaged `libc++_shared.so`.)
 - `tools/v8.sha256` holds the checksums of the libraries built here; the APK build says so when
   a rebuild (other host or toolchain) gives different bytes. `DYA_V8=source|prebuilt` forces
   one V8.
@@ -254,6 +282,23 @@ through the menus into batting or fielding (`px.py`, compared with `pxcmp.py`), 
 be checked for identical output. `perf.py` measures the same session: JS thread CPU per frame,
 CPU per thread, V8 profile self time by script and function, heap and GC, and WebGL/Canvas2D calls
 per frame. Nothing of it goes into the APK; outputs go to `build/lab`.
+
+`__host.diag({c2dVerify:true})` draws every 2D canvas that was redrawn in parts again as a whole, and counts the
+pixels that differ (`c2dWrong` in `__host.stats()`, expected 0). `__host.diag({query:true})` times 3D, 2D and
+composition on the GPU where it has timer queries (Adreno; not Mali).
+
+`boot.py` prints where the time of a start goes, also of a release build: the runtime writes its timeline
+to logcat when `log.tag.DYATIME` asks for it (`BootTrace.java`, `boottrace.cc`).
+
+`bench.py` compares builds at bat: start, CPU per thread, memory. `cpuprof.py` samples the JS thread and tells
+the time by library, by our function, by JavaScript function and by what those call; `EV=raw-stall-frontend:u` samples
+the waits for instructions instead. They, `latency.py` and `perf.py` tap blindly only when the game is on top: the
+question of Play Protect whether to send the app to Google is answered with no.
+
+About half of the JS thread's cycles are such waits: a frame runs through much code (the GL driver, V8, the page's
+two functions of 180 KB) rather than through long loops. So what counts is fewer calls, and code that lies
+together: `cpp/hot.order` (made by `order.py`) tells the linker which functions a frame runs, and V8 is built
+for what the game uses of it (`tools/v8-profile`).
 
 `latency.py` measures how far the bat lags behind the finger: a virtual touch panel (the device's
 `hid` command, so touches take the real way through the kernel) moves up and down, the runtime logs

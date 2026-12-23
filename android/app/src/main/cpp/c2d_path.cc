@@ -75,7 +75,7 @@ Polygons strokeOutline(const std::vector<Sub>& path, const State& s) {
     // joins
     for (size_t i = 1; i + (closed ? 0 : 1) < n + (closed ? 1 : 0); i++) {
       Pt prev = p[(i - 1) % n], cur = p[i % n], next = p[(i + 1) % n];
-      if (s.lineJoin == "round") {
+      if (s.lineJoin == JOIN_ROUND) {
         addDisc(cur);
         continue;
       }
@@ -92,7 +92,7 @@ Polygons strokeOutline(const std::vector<Sub>& path, const State& s) {
       Pt a1 = {cur.x - d1y * hw * side, cur.y + d1x * hw * side},
          a2 = {cur.x - d2y * hw * side, cur.y + d2x * hw * side};
       std::vector<Pt> join = {cur, a1, a2};
-      if (s.lineJoin == "miter") {
+      if (s.lineJoin == JOIN_MITER) {
         float cosT = d1x * d2x + d1y * d2y;
         float miterLen = 1.0f / sqrtf(std::max(1e-6f, (1 - cosT) / 2));  // 1/sin(theta/2)
         if (miterLen <= s.miterLimit) {
@@ -114,10 +114,10 @@ Polygons strokeOutline(const std::vector<Sub>& path, const State& s) {
       if (area < 0) std::reverse(join.begin(), join.end());
       polys.push_back(join);
     }
-    if (!closed && s.lineCap != "butt") {
+    if (!closed && s.lineCap != CAP_BUTT) {
       Pt ends[2][2] = {{p[0], p[1]}, {p[n - 1], p[n - 2]}};
       for (auto& e : ends) {
-        if (s.lineCap == "round") {
+        if (s.lineCap == CAP_ROUND) {
           addDisc(e[0]);
           continue;
         }

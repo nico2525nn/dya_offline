@@ -23,7 +23,14 @@ static uint64_t specKey(WebGL* g, GLenum target, GLint level) {
   return ((uint64_t)tex << 24) | ((uint64_t)(target & 0xffff) << 8) | (uint64_t)(level & 0xff);
 }
 
-void textureReset() { gTexSpecs.clear(); }
+// For canvasToTexture
+static GLuint gCopyProg = 0, gCopyVao = 0, gCopyFbo = 0;
+static GLint gCopyRows = -1, gCopyDivide = -1;
+
+void textureReset() {
+  gTexSpecs.clear();
+  gCopyProg = gCopyVao = gCopyFbo = 0;  // they went with the GL context
+}
 
 void textureForget(GLuint texture) {
   for (auto it = gTexSpecs.begin(); it != gTexSpecs.end();) {
@@ -84,13 +91,13 @@ static bool sourcePixels(v8::Isolate* iso, Local<Value> src, WebGL* g, int* w, i
   Local<Value> v;
   if (o->Get(ctx, v8str(iso, "__canvasId")).ToLocal(&v) && v->IsNumber()) {
     Canvas* c = canvasById((int)num(ctx, v));
-    if (!c) return false;
-    if (c->kind == CanvasKind::C2D)
+    if (!c || c->kind == CanvasKind::None) return false;
+    canvasMake(c);
+    if (c->kind == CanvasKind::C2D) {
       canvasResolve(c);
-    else
+      c->copied = true;
+    } else
       canvasEnsureCleared(c);
-    if (!c->tex) return false;
-    c->copied = true;
     *w = c->w;
     *h = c->h;
     out->resize((size_t)c->w * c->h * 4);
@@ -133,6 +140,62 @@ static bool sourcePixels(v8::Isolate* iso, Local<Value> src, WebGL* g, int* w, i
     }
   }
   return true;
+}
+
+// A 2D canvas into the bound texture by the GPU, with the same bytes as sourcePixels and an upload give: reading
+// the canvas back would wait for everything drawn so far. False: not done (nothing has changed then).
+static bool canvasToTexture(
+    v8::Isolate* iso, Local<Value> src, WebGL* g, GLenum target, GLint level, GLenum ifmt, GLenum format, GLenum type) {
+  if (target != GL_TEXTURE_2D || level != 0 || ifmt != GL_RGBA || format != GL_RGBA || type != GL_UNSIGNED_BYTE)
+    return false;
+  int unit = (int)(g->activeTexture - GL_TEXTURE0);
+  GLuint to = unit >= 0 && unit < 32 ? g->tex2d[unit] : 0;
+  auto ctx = iso->GetCurrentContext();
+  Local<Value> v;
+  if (!to || !src->IsObject() || !src.As<v8::Object>()->Get(ctx, v8str(iso, "__canvasId")).ToLocal(&v) ||
+      !v->IsNumber())
+    return false;
+  Canvas* c = canvasById((int)num(ctx, v));
+  if (!c || c->kind != CanvasKind::C2D || c->w <= 0 || c->h <= 0) return false;
+  canvasResolve(c);
+  if (!c->tex) return false;
+  c->copied = true;
+  webglRestoreState();
+  if (!gCopyProg) {
+    gCopyProg = compileProgram(
+        "#version 300 es\n"
+        "void main(){ gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n",
+        "#version 300 es\nprecision highp float; precision highp int; uniform highp sampler2D uTex;\n"
+        "uniform int uRows; uniform bool uDivide; out vec4 o;\n"
+        "void main(){ ivec2 at = ivec2(gl_FragCoord.xy); if (uRows > 0) at.y = uRows - 1 - at.y;\n"
+        "uvec4 p = uvec4(texelFetch(uTex, at, 0) * 255.0 + 0.5);\n"
+        "if (uDivide) p.rgb = p.a == 0u ? uvec3(0u) : min((p.rgb * 255u + p.a / 2u) / p.a, uvec3(255u));\n"
+        "o = vec4(p) / 255.0; }\n");
+    gCopyRows = glGetUniformLocation(gCopyProg, "uRows");
+    gCopyDivide = glGetUniformLocation(gCopyProg, "uDivide");
+    glGenVertexArrays(1, &gCopyVao);
+    glGenFramebuffers(1, &gCopyFbo);
+  }
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, to);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, c->w, c->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glBindFramebuffer(GL_FRAMEBUFFER, gCopyFbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, to, 0);
+  bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  if (ok) {
+    for (GLenum cap : kCaps) glDisable(cap);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glViewport(0, 0, c->w, c->h);
+    glUseProgram(gCopyProg);
+    glUniform1i(gCopyRows, g->flipY ? 0 : c->h);  // the canvas has its bottom row first
+    glUniform1i(gCopyDivide, !g->premultiply);
+    glBindVertexArray(gCopyVao);
+    glBindTexture(GL_TEXTURE_2D, c->tex);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+  }
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+  restore(g);
+  return ok;
 }
 
 static void convertRGBA(std::vector<uint8_t>* px, GLenum format, int w, int h) {
@@ -240,7 +303,9 @@ static void texImage2D(const FunctionCallbackInfo<Value>& a) {
     if (key) gTexSpecs.erase(key);
   }
   GLenum format = U(3), type = U(4);
+  if (canvasToTexture(iso, a[5], g, target, level, ifmt, format, type)) return;
   if (Image* im = sourceImage(iso, a[5])) {
+    im->raw = true;
     imageUpload(
         im, target, level, true, internalFormatFor(ifmt, format, type), 0, 0, {g->flipY, g->premultiply, format});
     glPixelStorei(GL_UNPACK_ALIGNMENT, g->unpackAlignment);
@@ -306,6 +371,7 @@ static void texSubImage2D(const FunctionCallbackInfo<Value>& a) {
     return;
   }
   if (Image* im = sourceImage(iso, a[6])) {
+    im->raw = true;
     imageUpload(im, U(0), I(1), false, 0, I(2), I(3), {g->flipY, g->premultiply, U(4)});
     glPixelStorei(GL_UNPACK_ALIGNMENT, g->unpackAlignment);
     return;
@@ -388,10 +454,7 @@ static void readPixels(const FunctionCallbackInfo<Value>& a) {
     return;
   }
   if (!need) return;
-  if (!g->framebuffer && g->canvas->needClear) {
-    canvasEnsureCleared(g->canvas);
-    restore(g);
-  }
+  lazyClear(g);
   glReadPixels(I(0), I(1), w, h, format, type, viewData(view));
 }
 
