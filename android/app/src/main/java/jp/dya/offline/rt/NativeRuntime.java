@@ -50,7 +50,6 @@ public final class NativeRuntime {
     Activity activity;
     Shell shell;
     private View view;        // whose touches these are
-    private volatile boolean drawn;
     private final ArrayList<Runnable> untilAttached = new ArrayList<>();
     private boolean failed;   // UI thread: the start failed before attach()
     final String siteDir;
@@ -289,14 +288,10 @@ public final class NativeRuntime {
 
     private FrameHints hints;
 
-    /** Called by native code. */
+    /** The page has drawn for the first time (called by native code). */
     void firstFrame() {
-        drawn = true;
         postUi(() -> shell.onFirstFrame());
     }
-
-    /** Whether the page has drawn anything yet. */
-    public boolean hasDrawn() { return drawn; }
 
     /** What the frame about to be drawn finds in the queue (called by native code). */
     void deliverTouches() { touches.deliverAll(touchSink); }

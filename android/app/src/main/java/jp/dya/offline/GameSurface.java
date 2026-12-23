@@ -24,6 +24,7 @@ final class GameSurface implements SurfaceHolder.Callback2 {
     private SurfaceControl layers;  // the parent of the canvases' own layers (API 31+)
     private Surface layersSurface;
     private Runnable drawn;         // tells Android that the window has its first picture
+    private boolean seen;           // there is something to see, here or in a window over this one
 
     /** Before the Activity's window is shown (onCreate). */
     GameSurface(Activity activity) {
@@ -40,8 +41,13 @@ final class GameSurface implements SurfaceHolder.Callback2 {
         if (rt != null && holder != null && width > 0) rt.surfaceChanged(holder.getSurface(), layersSurface, width, height);
     }
 
-    /** There is something to see: Android takes the start screen away. */
+    /** There is something to see: Android takes the start screen away (at once if it asks only later). */
     void shown() {
+        seen = true;
+        tellDrawn();
+    }
+
+    private void tellDrawn() {
         Runnable r = drawn;
         drawn = null;
         if (r != null) r.run();
@@ -87,7 +93,7 @@ final class GameSurface implements SurfaceHolder.Callback2 {
     @Override public void surfaceDestroyed(SurfaceHolder h) {
         holder = null;
         width = height = 0;
-        shown();
+        tellDrawn();
         if (runtime != null) runtime.surfaceDestroyed();
         dropLayers();
     }
@@ -95,8 +101,8 @@ final class GameSurface implements SurfaceHolder.Callback2 {
     @Override public void surfaceRedrawNeeded(SurfaceHolder h) { }
 
     @Override public void surfaceRedrawNeededAsync(SurfaceHolder h, Runnable finished) {
-        shown();
-        if (runtime != null && runtime.hasDrawn()) finished.run();   // the surface has a picture or gets one at once
+        tellDrawn();
+        if (seen) finished.run();   // the surface has a picture or gets one at once, or is covered
         else drawn = finished;
     }
 }
