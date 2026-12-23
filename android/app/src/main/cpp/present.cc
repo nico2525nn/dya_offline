@@ -90,7 +90,7 @@ void presentReset() {
 void requestComposite() {
   if (gCompositeRequested) return;
   gCompositeRequested = true;
-  callHost("requestFrame", "()V");
+  loopRequest();
 }
 
 // Hands the visible canvases to the compositor thread (which draws and swaps on its own).
@@ -129,7 +129,7 @@ void composite() {
     diagQueryEnd();
     // pacing 3 on a fast display: the next vsync has no frame, the transaction goes then
     bool defer = gDiag.scDefer && gDiag.pacing == 3 && gVsyncMs > 0 && gVsyncMs < 8.5;
-    if (defer) callHost("requestFrame", "()V");  // a vsync callback comes to apply it
+    if (defer) loopRequest();  // a vsync callback comes to apply it
     for (auto& r : scPresent(sl, defer)) {
       Canvas* rc = canvasById(r.canvas);
       if (rc) canvasRelease(rc, r);
@@ -188,7 +188,7 @@ void composite() {
   gRt->layersChanged = false;
 }
 
-int runFrame(double ts) {
+bool runFrame(double ts) {
   // vsync period: the shortest interval between consecutive frame times seen lately
   if (gLastVsync > 0) {
     double dv = ts - gLastVsync;
@@ -220,7 +220,7 @@ int runFrame(double ts) {
       composite();
     }
     adpfFrame(false, monoMs() - ts0, gVsyncMs);
-    return 1 | (gDiag.adpf != 0 ? 4 : 0);
+    return true;
   }
   scApplyDeferred();
   gLastRun = ts;
@@ -284,8 +284,7 @@ int runFrame(double ts) {
   gStats.frameMs += monoMs() - t0;
   adpfFrame(drew, wall, gVsyncMs);
   if (((int)gStats.frames & 255) == 0) thrRefresh();
-  // 4: the native side reports the work to ADPF (or nothing is reported): Java does not
-  return (!r.IsEmpty() && r->BooleanValue(gRt->iso) ? 1 : 0) | (drew ? 2 : 0) | (gDiag.adpf != 0 ? 4 : 0);
+  return !r.IsEmpty() && r->BooleanValue(gRt->iso);
 }
 
 }  // namespace rt

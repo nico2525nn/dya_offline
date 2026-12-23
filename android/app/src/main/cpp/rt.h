@@ -295,7 +295,7 @@ struct Diag {
   int scUsage = 0;  // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
   // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
   // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's), 2: only the slowest (measurement);
-  // adpf: 0 the Java session (every vsync against one vsync), 1 native session, frames that draw against one vsync, 2
+  // adpf: 0 every vsync's work against one vsync (Java's session before API 33), 1 native session, frames that draw against one vsync, 2
   // the same against the page's frame step, 3 no session
   int jsNice = 99;
   int affinity = 1;  // default since 0.3.1 (nothing is pinned where fast cores cannot be told)

@@ -150,7 +150,7 @@ static void H_eval(const v8::FunctionCallbackInfo<v8::Value>& a) {
   a.GetReturnValue().Set(runScript(str(iso, a[0]), str(iso, a[1])));
 }
 
-static void H_requestFrame(const v8::FunctionCallbackInfo<v8::Value>& a) { callHost("requestFrame", "()V"); }
+static void H_requestFrame(const v8::FunctionCallbackInfo<v8::Value>& a) { loopRequest(); }
 
 static void H_setWake(const v8::FunctionCallbackInfo<v8::Value>& a) {
   callHost("setWake", "(D)V", (jdouble)num(a.GetIsolate()->GetCurrentContext(), a[0], -1));

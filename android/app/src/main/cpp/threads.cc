@@ -204,16 +204,17 @@ void adpfClose() {
 // One Choreographer frame's work on the JS thread (ms). Modes (gDiag.adpf): 1 frames that drew are
 // reported against one vsync (the deadline the frame has to meet); frames without drawing are idle
 // time and their work goes with the next frame that draws. 2 the same against the page's own
-// frame step (16.7 ms). 0 / 3: no native session (0: the Java session as before, 3: none at all).
+// frame step (16.7 ms). 0: every vsync's work against one vsync (where the native API is missing, API 31
+// and 32, Java holds the session: FrameHints). 3: none at all.
 void adpfFrame(bool drew, double workMs, double vsyncMs) {
   int mode = gDiag.adpf;
-  if (mode != 1 && mode != 2) {
+  if (mode > 2) {
     if (gSession) adpfClose();
     return;
   }
   if (!adpfFns() || vsyncMs <= 0) return;
   std::vector<int> tids = thrTids();
-  int64_t target = (int64_t)((mode == 1 ? vsyncMs : std::max(vsyncMs, 1000.0 / 60)) * 1e6);
+  int64_t target = (int64_t)((mode < 2 ? vsyncMs : std::max(vsyncMs, 1000.0 / 60)) * 1e6);
   if (!gSession || tids != gSessionTids) {
     adpfClose();
     std::vector<int32_t> t32(tids.begin(), tids.end());
@@ -222,7 +223,7 @@ void adpfFrame(bool drew, double workMs, double vsyncMs) {
     gSession = pCreate(m, t32.data(), t32.size(), target);
     if (!gSession) {
       LOGW("APerformanceHint_createSession failed");
-      gDiag.adpf = 0;
+      gDiag.adpf = 3;
       return;
     }
     gSessionTids = tids;
@@ -233,7 +234,7 @@ void adpfFrame(bool drew, double workMs, double vsyncMs) {
     gTarget = target;
   }
   gPendingMs += workMs;
-  if (!drew) return;
+  if (!drew && mode != 0) return;
   pReport(gSession, (int64_t)(std::max(0.01, gPendingMs) * 1e6));
   gReports++;
   gPendingMs = 0;

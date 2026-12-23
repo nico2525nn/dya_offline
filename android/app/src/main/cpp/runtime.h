@@ -81,9 +81,15 @@ void composite();
 void requestComposite();  // something visible changed outside an animation frame
 void applySc();           // after gDiag.sc / scFail / scFast or the display's refresh rate changed
 void applyFrameRate();    // after gDiag.pacing changed
-// One Choreographer frame at time ts (CLOCK_MONOTONIC ms). Bits: 1 more frames are wanted, 2
-// something was drawn, 4 the native side reports the work to ADPF (or nothing does).
-int runFrame(double ts);
+bool runFrame(double ts);  // one vsync's frame at time ts (CLOCK_MONOTONIC ms); true: another is wanted
+
+// ---- frameloop.cc: vsyncs on the JS thread
+void loopStart();           // on the JS thread, whose looper the vsyncs come to
+void loopStop();            // the runtime ends
+void loopRequest();         // the next vsync shall bring a frame
+void loopPause(bool);       // the app is in the background: no frames
+void loopTouches();         // the next frame fetches touches from Java
+void loopReportWork(bool);  // Java wants to know how long each frame's work took
 
 struct DisplayInfo {
   double vsyncMs;

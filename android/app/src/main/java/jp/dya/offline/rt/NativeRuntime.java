@@ -10,7 +10,6 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
-import android.view.Choreographer;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -21,12 +20,11 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 
 /**
  * The native runtime: runs the stored game's JavaScript on V8 (libdyart) and draws its WebGL and
  * 2D canvases with GLES into one SurfaceView. All JavaScript runs on one thread ("dya-js"), which
- * also owns the GL context; Choreographer on that thread drives requestAnimationFrame.
+ * also owns the GL context; the display's vsyncs drive requestAnimationFrame there (frameloop.cc).
  */
 public final class NativeRuntime {
 
@@ -49,9 +47,6 @@ public final class NativeRuntime {
     private final HandlerThread thread;
     final Handler js;
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private Choreographer choreographer;
-    private boolean framePosted;
-    private boolean wantsFrames;   // the last frame asked for another
     private boolean paused;
     private boolean destroyed;
     /** Set (UI thread) when destroy() starts; dialogs then return at once. */
@@ -119,7 +114,6 @@ public final class NativeRuntime {
     public void start(Boot boot, boolean debug) {
         final Host h = host = new Host(this, boot, new File(siteDir));
         js.post(() -> {
-            choreographer = Choreographer.getInstance();
             AssetManager am = activity.getAssets();
             if (!nCreate(am, h, siteDir, density, boot.json, debug, boot.v8Workers)) {
                 Log.e(TAG, "runtime failed to start");
@@ -130,6 +124,7 @@ public final class NativeRuntime {
             int comp = nCompositorTid();
             int[] tids = comp > 0 ? new int[] {Process.myTid(), comp} : new int[] {Process.myTid()};
             hints = FrameHints.start(activity, tids);
+            nHints(hints != null);
             nStart();
         });
     }
@@ -165,7 +160,6 @@ public final class NativeRuntime {
             ArrayList<Runnable> held = new ArrayList<>(heldWhilePaused);
             heldWhilePaused.clear();
             for (Runnable r : held) r.run();
-            if (framePosted) { framePosted = false; requestFrame(); }
             runTimers();
         });
     }
@@ -213,49 +207,15 @@ public final class NativeRuntime {
 
     // ------------------------------------------------------------ frames and timers (JS thread)
 
-    private final Choreographer.FrameCallback frameCallback = new Choreographer.FrameCallback() {
-        @Override public void doFrame(long frameTimeNanos) { frame(frameTimeNanos, 0); }
-    };
-    // API 33+: the frame's vsync id goes with it (SurfaceControl transactions carry it, as the
-    // system's own buffer queues do, so SurfaceFlinger shows each frame on the vsync it was made for)
-    private Object vsyncCallback;
-
-    private void frame(long frameTimeNanos, long vsyncId) {
-        framePosted = false;
-        if (destroyed) return;
-        if (paused) { framePosted = true; return; }   // re-posted on resume
-        double wait = nLateWait();
-        if (wait > 0) {
-            if (wantsFrames) requestFrame();   // now: this frame may still be at work at the next vsync
-            long until = frameTimeNanos + (long) (wait * 1e6);
-            for (long left; (left = until - System.nanoTime()) > 100_000; ) LockSupport.parkNanos(left);
-        }
-        long t0 = System.nanoTime();
-        touches.deliverAll(touchSink);
-        nVsync(vsyncId, frameTimeNanos / 1e6);
-        int r = nFrame(frameTimeNanos / 1e6);
-        if (hints != null && (r & 4) == 0) hints.report(System.nanoTime() - t0);   // 4: native ADPF switch (debuggable builds)
-        wantsFrames = (r & 1) != 0;
-        if (wantsFrames) requestFrame();
-    }
+    // Frames are driven by native code (frameloop.cc) on this thread's looper, without Java.
 
     private FrameHints hints;
 
-    void requestFrame() {
-        if (framePosted || choreographer == null) return;
-        framePosted = true;
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (vsyncCallback == null) {
-                vsyncCallback = (Choreographer.VsyncCallback) data -> {
-                    Choreographer.FrameTimeline ft = data.getPreferredFrameTimeline();
-                    frame(data.getFrameTimeNanos(), ft.getVsyncId());
-                };
-            }
-            choreographer.postVsyncCallback((Choreographer.VsyncCallback) vsyncCallback);
-        } else {
-            choreographer.postFrameCallback(frameCallback);
-        }
-    }
+    /** What the frame about to be drawn finds in the queue (called by native code). */
+    void deliverTouches() { touches.deliverAll(touchSink); }
+
+    /** How long a frame's work took (called by native code after nHints(true)). */
+    void reportWork(long nanos) { hints.report(nanos); }
 
     void setWake(double delayMs) {
         js.removeCallbacks(timerTask);
@@ -317,7 +277,7 @@ public final class NativeRuntime {
         if (type == TouchQueue.MOVE) {
             // Like Chrome's rAF-aligned input: moves are delivered once per frame, right before the
             // animation frame callbacks, with the latest positions.
-            if (seq >= 0) post(this::requestFrame);
+            if (seq >= 0) post(NativeRuntime::nTouches);
         } else {
             post(() -> touches.deliverThrough(seq, touchSink));   // a move that came before goes first
         }
@@ -377,10 +337,10 @@ public final class NativeRuntime {
     static native boolean nCreate(AssetManager assets, Host host, String siteDir, float density, String bootJson, boolean debug, int v8Workers);
     static native void nStart();
     static native void nSurface(Surface surface);
-    /** Bit 0: more frames wanted; bit 1: something was drawn (composited). */
-    static native int nFrame(double frameTimeMs);
-    static native void nVsync(long vsyncId, double frameMs);
-    static native double nLateWait();
+    /** Touches wait in the queue: a frame is to come and fetch them. */
+    static native void nTouches();
+    /** Whether Java holds an ADPF session that wants each frame's work. */
+    static native void nHints(boolean on);
     static native double nTimers();
     static native void nTouch(int type, int[] ids, float[] xs, float[] ys, int changed, double timeMs);
     static native void nFinger(int pointer, double[] samples);

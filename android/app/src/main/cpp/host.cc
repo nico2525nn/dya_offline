@@ -73,6 +73,7 @@ static void destroyRuntime(JNIEnv* e) {
     glq::stop();
     gDiag.glThread = false;
   }
+  loopStop();
   presentReset();
   adpfClose();
   if (!gRt) {
@@ -202,6 +203,7 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobj
   }
   gRt->rtObj.Reset(iso, rtv.As<v8::Object>());
   thrSet(0, gettid());
+  loopStart();
   // SurfaceControl presentation (default): hardware-buffer canvases where the device can show them
   gfxSetScBuffers(gDiag.sc == 1 && scSupported() && gfxRgbxOpaque());
   // debuggable builds: switches given at start (boot "diag")
@@ -231,16 +233,14 @@ JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
   presentSetWindow(surface ? ANativeWindow_fromSurface(e, surface) : nullptr);
 }
 
-// The coming frame's vsync id (API 33+, 0 otherwise): SurfaceControl transactions carry it.
-JNIEXPORT void JNICALL RTFN(nVsync)(JNIEnv* e, jclass, jlong vsyncId, jdouble frameMs) { scSetVsync(vsyncId, frameMs); }
-
-// How long the frame that is due can wait after its vsync (ms).
-JNIEXPORT jdouble JNICALL RTFN(nLateWait)(JNIEnv* e, jclass) {
-  return gRt && scActive() ? lateWait(displayInfo().vsyncMs) : 0;
+// Touches wait in Java's queue: the next frame fetches them.
+JNIEXPORT void JNICALL RTFN(nTouches)(JNIEnv* e, jclass) {
+  loopTouches();
+  loopRequest();
 }
 
-// One Choreographer frame (see runFrame).
-JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) { return gRt ? runFrame(ts) : 0; }
+// Whether Java holds an ADPF session that wants each frame's work.
+JNIEXPORT void JNICALL RTFN(nHints)(JNIEnv* e, jclass, jboolean on) { loopReportWork(on); }
 
 // Timers: returns the delay to the next timer in ms (or -1).
 JNIEXPORT jdouble JNICALL RTFN(nTimers)(JNIEnv* e, jclass) {
@@ -351,7 +351,10 @@ JNIEXPORT void JNICALL RTFN(nEvent)(JNIEnv* e, jclass, jstring name, jstring pay
 
 JNIEXPORT jint JNICALL RTFN(nCompositorTid)(JNIEnv* e, jclass) { return compTid(); }
 
-JNIEXPORT void JNICALL RTFN(nPause)(JNIEnv* e, jclass, jboolean paused) { audioPause(paused); }
+JNIEXPORT void JNICALL RTFN(nPause)(JNIEnv* e, jclass, jboolean paused) {
+  audioPause(paused);
+  loopPause(paused);
+}
 
 // Tears the page down: V8 isolate, GL context (with every object the page made), audio.
 JNIEXPORT void JNICALL RTFN(nDestroy)(JNIEnv* e, jclass) { destroyRuntime(e); }

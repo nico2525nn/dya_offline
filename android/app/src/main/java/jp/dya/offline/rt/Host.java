@@ -73,7 +73,8 @@ public final class Host {
 
     // ------------------------------------------------------------ frames, timers
 
-    void requestFrame() { rt.requestFrame(); }
+    void deliverTouches() { rt.deliverTouches(); }
+    void reportWork(long nanos) { rt.reportWork(nanos); }
     void setWake(double delayMs) { rt.setWake(delayMs); }
 
     // ------------------------------------------------------------ files and network
