@@ -337,6 +337,7 @@ struct Diag {
   bool finger = true;      // the cursor is drawn where the finger will be (finger.cc)
   double fingerLead =
       5;  // ms no clock here sees: the panel's own (before its time stamp), and the display's way down to the bat
+  double napLead = 2;  // ms before a frame looks for touches that the UI thread wakes (loopNap); < 0: it does not sleep
   bool lateStart = true;       // frames wait for newer touches while there is time (latestart.cc)
   bool frameLog = false;       // when frames start, are submitted and are shown (framelog.cc)
   bool finish = false;         // glFinish after each stage of a frame and time it (CPU wall)
@@ -423,7 +424,8 @@ void lateVsync(double interval, double period);
 double latePlanned();                                        // when the current frame was to start; < 0: none
 void lateSubmitted(int fenceFd, double planned, int logId);  // its GPU work; takes the fd over
 void lateLatched(double vsync, double latch);                // SurfaceFlinger picked it up
-double lateWait(double period);                              // ms the next frame can wait after its vsync
-std::string lateState();                                     // measurement
+bool lateHurry();                // the GPU should have the 3D scene before the 2D canvases are done
+double lateWait(double period);  // ms the next frame can wait after its vsync
+std::string lateState();         // measurement
 
 }  // namespace rt

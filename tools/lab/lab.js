@@ -34,7 +34,7 @@
     var k = 0, h = 0x811c9dc5 | 0;
     function add(e) { for (var i = 0; i < e.length; i++) { mbuf[k++] = e[i]; if (k === mbuf.length) flushB(); } }
     function flushB() { var u = new Uint32Array(mbuf.buffer, 0, k * 2); for (var i = 0; i < u.length; i++) h = Math.imul(h ^ u[i], 16777619); k = 0; }
-    scene.traverse(function (o) { add(o.matrix.elements); add(o.matrixWorld.elements); if (o.isSkinnedMesh) { add(o.bindMatrixInverse.elements); add(o.skeleton.boneMatrices); } });
+    scene.traverse(function (o) { add(o.matrix.elements); add(o.matrixWorld.elements); if (o.isSkinnedMesh) { add(o.bindMatrixInverse.elements); o.skeleton.update(); add(o.skeleton.boneMatrices); } });
     add(camera.matrixWorld.elements); add(camera.matrixWorldInverse.elements); add(camera.projectionMatrix.elements);
     flushB(); return (h >>> 0).toString(16);
   };

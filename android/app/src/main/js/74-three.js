@@ -23,7 +23,7 @@ function fastRenderer(THREE, renderer) {
   var O3 = THREE.Object3D.prototype, NOTHING = O3.onBeforeRender, NOTHING2 = O3.onAfterRender;
   var DRAW = 57, FRAME = 35;                   // floats, see kDynamic in gl_replay.cc
   var stats = { fast: 0, slow: 0, why: {} };
-  if (BOOT.debug) G.__threeFast = stats;
+  if (BOOT.debug) { G.__threeFast = stats; stats.later = function (on) { everybody(); laterPlayers = on; return players.filter(function (p) { return p.unseen; }).length; }; }
   stats.on = true;
 
   // what the page did behind the records' back: `graph` other objects, `touched` matrices computed

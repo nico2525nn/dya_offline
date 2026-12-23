@@ -54,6 +54,8 @@ static std::deque<double> gLatch;                    // ms from the vsync to the
 static double gPlanned = -1, gStart = 0, gWait = 0;  // gPlanned < 0: not in a frame
 static int gOddVsyncs = 0;
 static int gAim = 0;  // the pick-up aimed for: periods after the first
+static bool gHurry = true;
+static constexpr double kOneGo = 4, kTwoGos = 1.5;  // ms between the GPU's end and the pick-up, see hurryLocked
 
 static void push(std::deque<double>& d, double v) {
   d.push_back(v);
@@ -74,6 +76,7 @@ static void resetLocked() {
   gLatch.clear();
   gWait = 0;
   gAim = 0;
+  gHurry = true;
 }
 
 void lateReset() {
@@ -128,6 +131,20 @@ void lateLatched(double vsync, double latch) {
   push(gLatch, latch - vsync);
 }
 
+// A frame that also draws 2D canvases gives the GPU its work in two goes, so that the 3D scene is drawn meanwhile
+// (scEarlyFlush). The second one costs a tenth of all CPU work. Where frames are ready long before they are
+// picked up, one has to do. (Never while a late start uses that time up.)
+static void hurryLocked() {
+  if (gReady.size() < kEnough || gLatch.size() < kEnough) return;
+  double free = *std::min_element(gLatch.begin(), gLatch.end()) - gWait - quantile(gReady, .97);
+  gHurry = free < (gHurry ? kOneGo : kTwoGos);
+}
+
+bool lateHurry() {
+  std::lock_guard<std::mutex> lk(gMu);
+  return gHurry;
+}
+
 double lateWait(double period) {
   std::lock_guard<std::mutex> lk(gMu);
   while (!gWorking.empty()) {
@@ -139,6 +156,7 @@ double lateWait(double period) {
     close(w.fd);
     gWorking.pop_front();
   }
+  hurryLocked();
   if (!gDiag.lateStart || period < kMinPeriod || gReady.size() < kEnough || gLatch.size() < kEnough) return gWait = 0;
   if (quantile(gBusy, .5) > kBusy) return gWait = 0;
   // The pick-ups are a period apart; the one to aim for is the first that most frames make anyway. Frames
@@ -166,7 +184,8 @@ std::string lateState() {
   };
   char w[32];
   snprintf(w, sizeof w, "%.1f", gWait);
-  return "wait " + std::string(w) + " ready " + range(gReady) + " busy " + range(gBusy) + " latch " + range(gLatch);
+  return "wait " + std::string(w) + " ready " + range(gReady) + " busy " + range(gBusy) + " latch " + range(gLatch) +
+         (gHurry ? " two goes" : " one go");
 }
 
 }  // namespace rt

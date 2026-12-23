@@ -101,12 +101,14 @@ void applyFrameRate();           // after gDiag.pacing changed
 bool runFrame(double ts);        // one vsync's frame at time ts (CLOCK_MONOTONIC ms); true: another is wanted
 
 // ---- frameloop.cc: vsyncs on the JS thread
-void loopStart();           // on the JS thread, whose looper the vsyncs come to
-void loopStop();            // the runtime ends
-void loopRequest();         // the next vsync shall bring a frame
-void loopPause(bool);       // the app is in the background: no frames
-void loopTouches();         // the next frame fetches touches from Java
-void loopReportWork(bool);  // Java wants to know how long each frame's work took
+void loopStart();             // on the JS thread, whose looper the vsyncs come to
+void loopStop();              // the runtime ends
+void loopRequest();           // the next vsync shall bring a frame
+void loopPause(bool);         // the app is in the background: no frames
+bool loopTouches();           // the next frame fetches touches from Java; whether one is to come already
+void loopLook(double vsync);  // a frame that runs the page: here are its touches
+void loopNap();               // UI thread: until the next frame is about to look where the finger is
+void loopReportWork(bool);    // Java wants to know how long each frame's work took
 
 double vsyncMs();  // the display's period, 0: not known yet
 

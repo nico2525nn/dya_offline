@@ -345,7 +345,7 @@ static bool bringUpToDate(Canvas2D* c, Contents& have, unsigned serial, int buf)
       if (const GLuint fbo = patchTarget(cv, hasPaths(c->list))) {
         bindTarget(fbo, cv->w, cv->h);
         drawList(cv, c->list, 0, areas, true, true);
-        patchCopy(cv, buf, (const int(*)[4])areas.data(), areas.size());
+        patchCopy(cv, buf, (const int (*)[4])areas.data(), areas.size());
         patched = true;
       }
     }
@@ -388,7 +388,7 @@ static void drew(Canvas2D* c) {
   // are composed here: no gain was measured, and it costs about 0.5 ms of CPU.) A canvas that is not shown
   // may be drawn for a texture in the middle of the scene.
   if (gWebglDrew && cv->inLayers) {
-    if (gDiag.earlyFlush && scActive()) {
+    if (gDiag.earlyFlush && scActive() && lateHurry()) {
       webglLeaving();
       scEarlyFlush();
     }
@@ -452,12 +452,8 @@ void premulColor(const Color& col, float alpha, float out[4]) {
   out[3] = a;
 }
 
-void addPolygons(Canvas2D* c, const Polygons& polys, const Color& col, bool evenOdd) {
-  std::vector<float>& t = c->list.tris;
-  const size_t first = t.size();
-  for (auto& p : polys)
-    for (size_t i = 1; i + 1 < p.size(); i++)
-      t.insert(t.end(), {p[0].x, p[0].y, p[i].x, p[i].y, p[i + 1].x, p[i + 1].y});
+void addTriangles(Canvas2D* c, size_t first, const Color& col, bool evenOdd) {
+  const std::vector<float>& t = c->list.tris;
   if (t.size() == first) return;
   Op o;
   o.kind = OP_FILL;

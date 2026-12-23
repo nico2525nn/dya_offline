@@ -298,11 +298,13 @@ JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface, jobjec
       layers ? ANativeWindow_fromSurface(e, layers) : nullptr, turn);
 }
 
-// Touches wait in Java's queue: the next frame fetches them.
-JNIEXPORT void JNICALL RTFN(nTouches)(JNIEnv* e, jclass) {
-  loopTouches();
-  loopRequest();
-}
+// Any thread. Touches wait in Java's queue: the next frame fetches them. False: none is to come (nFrame).
+JNIEXPORT jboolean JNICALL RTFN(nTouches)(JNIEnv* e, jclass) { return loopTouches(); }
+
+JNIEXPORT void JNICALL RTFN(nFrame)(JNIEnv* e, jclass) { loopRequest(); }
+
+// UI thread: sleeps while no frame wants to know where the finger is.
+JNIEXPORT void JNICALL RTFN(nNap)(JNIEnv* e, jclass) { loopNap(); }
 
 // Whether Java holds an ADPF session that wants each frame's work.
 JNIEXPORT void JNICALL RTFN(nHints)(JNIEnv* e, jclass, jboolean on) { loopReportWork(on); }

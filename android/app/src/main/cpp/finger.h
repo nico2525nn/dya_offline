@@ -87,7 +87,7 @@ class FingerPath {
  private:
   static constexpr double kWindow = 52;  // ms looked back
   static constexpr double kKept = 120;
-  static constexpr double kFarthest = 48;               // ms looked ahead at most
+  static constexpr double kFarthest = 56;               // ms looked ahead at most
   static constexpr double kNoise = 2;                   // CSS px
   static constexpr double kLatest = 14, kFaster = 1.6;  // ms its latest speed is taken from; times that speed at most
   static constexpr double kStill = 0.75;                // CSS px: one step of the panel to and fro is no movement

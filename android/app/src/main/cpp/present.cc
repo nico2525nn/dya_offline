@@ -281,6 +281,7 @@ bool runFrame(double ts) {
   }
   gLastRun = ts;
   gLastDrew = false;
+  loopLook(ts);
   gCompositeRequested = false;
   v8::HandleScope hs(gRt->iso);
   {
