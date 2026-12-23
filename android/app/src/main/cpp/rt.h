@@ -75,7 +75,7 @@ enum class CanvasKind { None, C2D, WebGL };
 // msFbo: 2D canvases drawn straight into this buffer (msrtt), hasStencil: with the canvas' stencil attached.
 // copyOf: 2D canvases copied into it: the Canvas::pixels it shows.
 struct ShowBuf {
-  GLuint tex = 0, fbo = 0, ds = 0, msFbo = 0;
+  GLuint tex = 0, fbo = 0, msFbo = 0;
   bool hasStencil = false;
   uint64_t copyOf = 0;
   int refs = 0;
@@ -99,12 +99,12 @@ struct Canvas {
   bool hasStencil = false;
   unsigned texSerial = 0;  // tex's allocation
   uint64_t pixels = 0;     // changes with the contents of tex
-  // WebGL drawing buffer depth/stencil
+  // WebGL: depth/stencil of the drawing buffer (one for all presentation buffers: it never outlives a frame)
   GLuint depthStencil = 0;
   bool changed = false;   // drawn since the last composite
   bool opaque = false;    // WebGL with alpha:false
   bool inLayers = false;  // shown by the compositor (drawing into it needs a new composite)
-  // Presentation. WebGL: drawing buffers (tex/fbo/depthStencil above are show[back]); the
+  // Presentation. WebGL: drawing buffers (tex/fbo above are show[back]); the
   // presented one is handed to the compositor and a free one becomes the new, cleared, back
   // buffer (preserveDrawingBuffer: false). 2D: what the canvas showed when it last changed.
   ShowBuf show[kShowBufs];
@@ -290,7 +290,7 @@ struct Diag {
   int patch = -1;              // small changes of 2D canvases drawn beside them (patchTarget): -1 where it helps, 0, 1
   bool c2dVerify = false;      // 2D canvases redrawn in parts are drawn again as a whole and compared (c2dWrong)
   bool noMsaa = false;         // 2D canvases without multisampling (diagnosis only: changes pixels)
-  bool invalidate = false;     // depth/stencil of a finished 3D scene is not written to memory (webglLeaving)
+  bool invalidate = true;      // depth/stencil of a finished 3D scene is not written to memory (webglLeaving)
   bool opaqueNoBlend = false;  // composite opaque layers without blending
   // Frame pacing: 0 a frame (requestAnimationFrame) on every vsync; 1 on every second vsync of a
   // display at 100 Hz or more; 2 the window asks for 60 Hz (ANativeWindow_setFrameRate, API 30+);

@@ -235,7 +235,6 @@ static void freeShow(ShowBuf& b) {
   if (b.fbo) glDeleteFramebuffers(1, &b.fbo);
   if (b.msFbo) glDeleteFramebuffers(1, &b.msFbo);
   if (b.tex) glDeleteTextures(1, &b.tex);
-  if (b.ds) glDeleteRenderbuffers(1, &b.ds);
   if (b.img) pDestroyImage(gDisplay, (EGLImageKHR)b.img);
   if (b.ahb) AHardwareBuffer_release((AHardwareBuffer*)b.ahb);
   b = ShowBuf();
@@ -291,14 +290,16 @@ static void allocShow(Canvas* c, ShowBuf& b, bool depthStencil) {
   glBindFramebuffer(GL_FRAMEBUFFER, b.fbo);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b.tex, 0);
   if (!depthStencil) return;  // 2D: whoever asked for it draws all of it
-  {
-    glGenRenderbuffers(1, &b.ds);
-    glBindRenderbuffer(GL_RENDERBUFFER, b.ds);
+  // one for all buffers: only the back buffer is drawn into, and it starts cleared
+  if (!c->depthStencil) {
+    glGenRenderbuffers(1, &c->depthStencil);
+    glBindRenderbuffer(GL_RENDERBUFFER, c->depthStencil);
     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, b.ds);
   }
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, c->depthStencil);
   GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
   if (st != GL_FRAMEBUFFER_COMPLETE) LOGE("canvas %d buffer incomplete 0x%x", c->id, st);
+  c->dsInvalid = false;
   glDisable(GL_SCISSOR_TEST);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glDepthMask(GL_TRUE);
@@ -312,11 +313,11 @@ static void allocShow(Canvas* c, ShowBuf& b, bool depthStencil) {
 void canvasFree(Canvas* c) {
   webglRestoreState();
   for (auto& b : c->show) freeShow(b);
-  if (c->kind != CanvasKind::WebGL) {  // WebGL's tex/fbo/depthStencil are show[back]
+  if (c->kind != CanvasKind::WebGL) {  // WebGL's tex/fbo are show[back]
     if (c->fbo) glDeleteFramebuffers(1, &c->fbo);
     if (c->tex) glDeleteTextures(1, &c->tex);
-    if (c->depthStencil) glDeleteRenderbuffers(1, &c->depthStencil);
   }
+  if (c->depthStencil) glDeleteRenderbuffers(1, &c->depthStencil);
   if (c->msFbo) glDeleteFramebuffers(1, &c->msFbo);
   if (c->msColor) glDeleteRenderbuffers(1, &c->msColor);
   if (c->msStencil) glDeleteRenderbuffers(1, &c->msStencil);
@@ -396,7 +397,6 @@ GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
       c->back = next;
       c->tex = c->show[next].tex;
       c->fbo = c->show[next].fbo;
-      c->depthStencil = c->show[next].ds;
       c->presentDirty = false;
       webglBeginCanvasUse(c);
     }
@@ -455,7 +455,6 @@ void canvasAllocate(Canvas* c) {
   c->back = 0;
   c->tex = c->show[0].tex;
   c->fbo = c->show[0].fbo;
-  c->depthStencil = c->show[0].ds;
   c->presentDirty = true;
 }
 
