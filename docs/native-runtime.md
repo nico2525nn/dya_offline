@@ -127,6 +127,9 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   frame's end.
 - What did not change is not shown again: a page that draws the same picture in every frame (the menus do) costs
   neither GPU nor display work.
+- three.js' physical material computes a light probe and environment reflections in every pixel, also without either.
+  `21-shaders.js` takes both out of the shader source while it goes to GL. Checked on Adreno 660, Mali-G57 and
+  SwiftShader: the same pixels, bit for bit.
 - With SurfaceControl on displays up to about 75 Hz a frame starts as late as it can afford
   (`latestart.cc`): a frame that just misses SurfaceFlinger's pick-up would lie around for most of a
   vsync period, and that time is spent before the frame instead, which then has newer touches.
