@@ -5,24 +5,48 @@
 // native code (cursor.cc) puts it on the screen where the finger is by now, each time the panel reports it. Only
 // places the finger has really been to: nothing is predicted.
 // The game itself keeps its position: swings, bunts and pitches are judged as ever.
-var CURSOR_EDITS = [   // dya.js: [from, to]
-  ['camera.lookAt(cmr_lk_x,cmr_lk_y,cmr_lk_z);ctx.clearRect(0,0,ww,wh);if(ball_mode==0){',
-   'camera.lookAt(cmr_lk_x,cmr_lk_y,cmr_lk_z);ctx.clearRect(0,0,ww,wh);__cursor(0);if(ball_mode==0){'],
-  // choosing where to pitch
-  ['spt_cs1_c(8,bat_x,bat_y,str_s);spt_cs1_c(8,bat_x,bat_y,str_s)}',
-   '__cursor(1);spt_cs1_c(8,bat_x,bat_y,str_s);spt_cs1_c(8,bat_x,bat_y,str_s);__cursor(2)}'],
-  // the bat, and choosing how to pitch: one switch statement
-  ['switch(opr_mode){case 1:if(bat_x!=-1){var a_prm_pw=prm_pw;', '__cursor(1);switch(opr_mode){case 1:if(bat_x!=-1){var a_prm_pw=prm_pw;'],
-  ['spt_cs1_c(106,bat_x,bat_y,str_s)}};break;default:}}}else{', 'spt_cs1_c(106,bat_x,bat_y,str_s)}};break;default:};__cursor(2)}}else{']
-];
-function cursorScript(code) {
-  var out = code;
-  for (var i = 0; i < CURSOR_EDITS.length; i++) {
-    var parts = out.split(CURSOR_EDITS[i][0]);
-    if (parts.length !== 2) { H.log(1, 'dya.js has changed: the cursor is drawn with the frame'); return code; }
-    out = parts.join(CURSOR_EDITS[i][1]);
+//
+// How the drawing is found: the statement that draws the bat begins in a way that is looked for, and ends where its
+// brackets close, so what is in it may change. Where the page moves the cursor in another way than cursor.cc expects,
+// cursorChecked() notices. Either way the cursor is then drawn with the frame, as the game has it, and the player told.
+var CURSOR_BEGIN = /switch\s*\(\s*opr_mode\s*\)\s*\{\s*case\s+1\s*:\s*if\s*\(\s*bat_x\s*!==?\s*-1\s*\)/g;   // the bat, and choosing how to pitch
+var CURSOR_MARK = /(?:spt_cs1_c\s*\(\s*8\s*,\s*bat_x\s*,\s*bat_y\s*,\s*str_s\s*\)\s*;?\s*)+/g;   // where the pitch will go
+function onlyMatch(re, code) {
+  re.lastIndex = 0;
+  var m = re.exec(code);
+  if (!m || re.exec(code) || !/[;{}]\s*$/.test(code.slice(Math.max(0, m.index - 20), m.index))) return null;   // not a statement of its own
+  return m;
+}
+// The end of the block whose bracket opens at or after i; -1 when that cannot be told for sure.
+function blockEnd(code, i) {
+  var depth = 0, last = '', end = Math.min(code.length, i + 60000);
+  for (; i < end; i++) {
+    var c = code[i];
+    if (c === '"' || c === "'") {
+      for (i++; i < end && code[i] !== c; i++) if (code[i] === '\\') i++; else if (code[i] === '\n') return -1;
+    } else if (c === '`') return -1;
+    else if (c === '/') {
+      if (code[i + 1] === '/' || code[i + 1] === '*' || !/[\w$)\]]/.test(last)) return -1;   // a comment, or a regular expression
+    } else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return i + 1;
+    if (c > ' ') last = c;
   }
-  return out;
+  return -1;
+}
+var gameChanged = '';   // which script does not fit, for the notice
+function cursorScript(code) {
+  var m = onlyMatch(CURSOR_BEGIN, code), end = m ? blockEnd(code, m.index) : -1;
+  gameChanged = String(code.length);
+  if (end < 0) {
+    H.log(1, 'dya.js has changed: the cursor is drawn with the frame');
+    H.gameChanged(gameChanged);
+    return code;
+  }
+  var out = code.slice(0, m.index) + '__cursor(1);' + code.slice(m.index, end) + ';__cursor(2);' + code.slice(end);
+  m = onlyMatch(CURSOR_MARK, out);
+  if (!m) { H.log(1, 'dya.js has changed: the mark of a pitch is drawn with the frame'); return out; }
+  end = m.index + m[0].length;
+  return out.slice(0, m.index) + '__cursor(1);' + m[0] + ';__cursor(2);' + out.slice(end);
 }
 
 var fingerTouch = null, fingerDown = 0;   // the touch the game moves the bat with, as it last heard of it, and since when
@@ -30,13 +54,43 @@ var cursorCanvas = null, cursorCtx = null, cursorPage = null, cursorDrawn = fals
 var CTX_STATE = ['globalAlpha', 'lineWidth', 'strokeStyle', 'fillStyle'];
 function ctxState(from, to) { for (var i = 0; i < CTX_STATE.length; i++) to[CTX_STATE[i]] = from[CTX_STATE[i]]; }
 
-// 0: the frame begins, 1: the cursor is drawn now, 2: done
+// The page clears its canvas: a new picture, without a cursor so far.
+var cursorWatched = null;
+function cursorWatch(c) {
+  if (cursorWatched === c) return;
+  cursorWatched = c;
+  var clear = c.clearRect;
+  c.clearRect = function (x, y, w, h) {
+    if (!(x > 0) && !(y > 0) && w >= this.canvas.width * .9 && h >= this.canvas.height * .9) cursorDrawn = false;
+    return clear.call(this, x, y, w, h);
+  };
+}
+
+// The page has the finger at x, y (page px) and the cursor there: is that where cursor.cc would have put it by the picture
+// before? Batters change and the game puts the bat back, so only when it goes on being wrong.
+var cursorBefore = null, cursorWrong = 0;
+function cursorChecked(now) {
+  var b = cursorBefore;
+  cursorBefore = now;
+  if (!now || !b || b.down !== now.down || b.id !== now.id) return;
+  var dx = (now.fx - b.fx) * b.k, dy = (now.fy - b.fy) * b.k, way = Math.hypot(dx, dy);
+  if (way < 1.5) return;
+  var x = Math.max(now.x0, Math.min(now.x1, b.x + dx)), y = Math.max(now.y0, Math.min(now.y1, b.y + dy));
+  if (Math.hypot(now.x - x, now.y - y) <= 1 + way * .25) cursorWrong = 0;
+  else if (++cursorWrong === 20) {
+    H.log(1, 'the game moves its cursor in another way now: it is drawn with the frame');
+    H.gameChanged(gameChanged);
+  }
+}
+
+// 1: the cursor is drawn now, 2: done
 G.__cursor = function (what) {
-  if (what === 0) { cursorDrawn = false; return; }
   if (what === 2) { cursorEnd(); return; }
   var c = G.ctx, main = c && c.canvas;
-  if (cursorPage || !main || !main._box || G.run_mode !== 10 || !(G.bat_x >= 0) || !H.cursor()) return;
+  if (cursorPage || !main || !main._box || G.run_mode !== 10 || !(G.bat_x >= 0) || cursorWrong >= 20 || !H.cursor()) return;
   var half = (G.opr_mode === 2 ? 122 : 60) * G.str_s * G.ltl, size = Math.ceil(half / 16) * 32;   // the largest thing in it
+  if (!(size > 0 && size < 2048)) return;
+  cursorWatch(c);
   if (!cursorCanvas) { cursorCanvas = document.createElement('canvas'); cursorCanvas.width = cursorCanvas.height = size; cursorCtx = cursorCanvas.getContext('2d'); }
   if (cursorCanvas.width < size || cursorCanvas.width > size * 2) cursorCanvas.width = cursorCanvas.height = size;
   size = cursorCanvas.width;
@@ -67,7 +121,11 @@ function cursorEnd() {   // also after a frame that ended in an error
     x0 = x + (left - h - G.bat_x) * px; x1 = x + (right + h - G.bat_x) * px;
     y0 = y + (G.str_y1 - h - G.bat_y) * px; y1 = y + (G.str_y2 + h - G.bat_y) * px;
   }
-  H.cursor(cursorCanvas.__canvasId, x, y, size * s, on ? .5 * s / G.lt : 0, on ? t.pageX : 0, on ? t.pageY : 0, x0, y0, x1, y1, on ? fingerDown : 0, on ? t.identifier : 0);
+  if (!(x1 >= x0 && y1 >= y0)) { on = false; x0 = y0 = -1e6; x1 = y1 = 1e6; }   // no numbers
+  var now = on ? { x: x, y: y, k: .5 * s / G.lt, fx: t.pageX, fy: t.pageY, x0: x0, y0: y0, x1: x1, y1: y1,
+    down: fingerDown, id: t.identifier } : null;
+  cursorChecked(now);
+  H.cursor(cursorCanvas.__canvasId, x, y, size * s, on ? now.k : 0, on ? now.fx : 0, on ? now.fy : 0, x0, y0, x1, y1, on ? now.down : 0, on ? now.id : 0);
 }
 function cursorFrameEnd() {
   cursorEnd();

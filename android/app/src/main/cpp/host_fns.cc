@@ -294,6 +294,13 @@ static void H_saveCookies(const v8::FunctionCallbackInfo<v8::Value>& a) {
   e->DeleteLocalRef(s);
 }
 
+static void H_gameChanged(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  JNIEnv* e = env();
+  jstring s = jstr(e, str(a.GetIsolate(), a[0]));
+  callHost("gameChanged", "(Ljava/lang/String;)V", s);
+  e->DeleteLocalRef(s);
+}
+
 static void H_navigate(const v8::FunctionCallbackInfo<v8::Value>& a) {
   JNIEnv* e = env();
   jstring s = jstr(e, str(a.GetIsolate(), a[0]));
@@ -521,6 +528,7 @@ void installHostFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "wsClose", H_wsClose);
   setFn(iso, host, "saveCookies", H_saveCookies);
   setFn(iso, host, "navigate", H_navigate);
+  setFn(iso, host, "gameChanged", H_gameChanged);
   setFn(iso, host, "dialog", H_dialog);
   setFn(iso, host, "canvasCreate", H_canvasCreate);
   setFn(iso, host, "canvasSize", H_canvasSize);

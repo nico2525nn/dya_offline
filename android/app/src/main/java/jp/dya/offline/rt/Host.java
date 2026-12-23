@@ -244,6 +244,11 @@ public final class Host {
         rt.postUi(() -> rt.shell.onNavigate(url));
     }
 
+    /** Part of what makes the game faster does not fit this version of it. */
+    void gameChanged(String which) {
+        rt.postUi(() -> rt.shell.onGameChanged(which));
+    }
+
     /** alert (0), confirm (1), prompt (2): blocks the JS thread like the WebView does. Null: cancelled. */
     String dialog(int kind, String message, String def) {
         final NativeRuntime r = rt;

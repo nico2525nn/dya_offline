@@ -41,6 +41,8 @@ public final class NativeRuntime {
         void onNavigate(String url);
         /** The page is on the screen for the first time. */
         void onFirstFrame();
+        /** The game was changed in a way some of the speed-ups here cannot follow; which: tells one change from another. */
+        void onGameChanged(String which);
         /** The runtime could not start (no GLES 3, a previous runtime still alive, ...). */
         void onRuntimeFailed();
     }

@@ -182,8 +182,11 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   - While the cursor follows a finger, `loopNap` does not sleep: each report then takes its way through Android's Java
     again. That is the price, twice the CPU cycles of the app at 250 reports a second in a debuggable build (drawing
     the cursor itself hardly shows among them), and only while the finger moves at bat.
-  - Without SurfaceControl layers, or where a buffer cannot be read or written (`cursorCannot`), or when the game's script has
-    changed, the cursor is drawn with the frame, as the game has it.
+  - The game's script is only changed around the drawing: the statement is found by how it begins and ends where its
+    brackets close, so its contents may change. In play `cursorChecked` compares where the page puts the cursor with
+    where `cursor.cc` would have, and gives up when that goes on being wrong.
+  - Then, and without SurfaceControl layers or where a buffer cannot be read or written (`cursorCannot`), the cursor is drawn
+    with the frame, as the game has it. When a new version of the game is the reason, the player is told, once.
 - It is always drawn where the finger has been, never where it might be going. 1.0.3 carried the finger's way on to the
   time of display. It measured well with a machine's smooth movement (`latency.py`), but a hand trembles, and the shake
   came out 3 to 10 times as large. `trace.py` shows such things.

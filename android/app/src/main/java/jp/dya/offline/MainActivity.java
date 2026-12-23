@@ -296,6 +296,15 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
         pages.hide();
     }
 
+    /** The game plays as ever, only not as fast: said once for each version of the game. */
+    @Override
+    public void onGameChanged(String which) {
+        if (!alive) return;
+        if (which.equals(prefs().getString("toldChanged", null))) return;
+        prefs().edit().putString("toldChanged", which).apply();
+        Toast.makeText(this, "ゲームの更新で、一部の高速化が使えません。そのまま遊べます。", Toast.LENGTH_LONG).show();
+    }
+
     /** url: the m.html URL to open (keeps its ?query and #fragment); null for the plain page. */
     private void startNative(String url) {
         stopNative();
