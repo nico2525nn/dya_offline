@@ -65,7 +65,7 @@ online lobby). Only the members below were touched.
   `tools/lab/boot.py` shows the timeline.
 - One JS/GL thread with a Looper; Android's native Choreographer drives requestAnimationFrame. Each canvas is a
   GL framebuffer; at the end of a frame the WebGL canvas and the 2D canvas are composited onto
-  one SurfaceView surface the way the WebView's compositor stacks them.
+  the Activity's window the way the WebView's compositor stacks them.
 - DOM/BOM objects are a small JavaScript prelude (`js/`, one asset in the APK) over native functions;
   WebGL and Canvas2D are native objects.
 - Java does what needs the platform: text rasterization and measurement (Paint), image decoding
@@ -87,16 +87,17 @@ Under `android/app/src/main`:
   `runtime.h`. WebGL: `gl_binding.cc` and
   `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`), `gl_replay.cc` (draws repeated). Canvas 2D: `canvas2d.cc`
   (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`) and `c2d_list.h` (what a canvas shows, and
-  what of it changed). `glq.h` is generated
+  what of it changed). Memory: `images.cc` over `pixels.h`, `canvas_sleep.cc`, `settle.cc`; see "Memory" below. `glq.h` is generated
   (`tools/glqgen.py`); the rest is formatted with `clang-format` (`cpp/.clang-format`).
 - `java/.../rt/`: `NativeRuntime` (threads, frames, input), `Host` (what native code calls; one per
   page, its threads and sockets end with it),
   `HttpRequest`, `WsClient` over `WsFrames`, `AudioDecoder`, `TextRenderer`, `Boot`, `TouchQueue`.
-- `java/.../`: `MainActivity` puts `SetupPanel`, `GameWebView`, `UpdatePrompt`, `ShareLinks` and
+- `java/.../`: `GameSurface` is the Activity's window as the game's surface, `PageWindow` the window over it
+  for the setup panel and the WebView (made when needed). `MainActivity` puts `SetupPanel`, `GameWebView`, `UpdatePrompt`, `ShareLinks` and
   the engines together; `NetPolicy` and `StoredFiles` are used by both engines.
 
 `tools/test.sh` runs what can be tested without a device: the patches, the prelude's networking,
-cookies and input in Node, the finger's prediction and what 2D canvases draw again with the host's C++ compiler, and the network
+cookies and input in Node, the finger's prediction, what 2D canvases draw again and image rows with the host's C++ compiler, and the network
 policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, and the pixel comparison below, before a release.
 
 ### Threads and frames
@@ -117,7 +118,7 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
     the picture (many tablets), display hardware may turn the 3D scene but not a translucent layer over it, and
     SurfaceFlinger then draws both with the GPU for every frame. On Android 12L and later the 2D canvas is
     therefore turned and scaled to the panel's own pixels here, when it changed.
-  - **Other real GPUs (inline)**: the JS thread draws the canvases onto the SurfaceView itself and
+  - **Other real GPUs (inline)**: the JS thread draws the canvases into the window itself and
     swaps, right after the frame's callbacks. Swapping costs about 1 ms there, so a second thread
     would only add work: no second context, no copies, no fences. 2D canvases are drawn from
     their own textures; the WebGL drawing buffer still alternates between two buffers like
@@ -165,6 +166,35 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   (three edits of dya.js while it is loaded; if they do not match, nothing is predicted) and takes it back
   right after, so a swing is judged by where the finger really was.
 - ADPF hint session (API 31+) for both threads with the display's frame time as target.
+
+### Memory
+
+What there is at bat is mostly pictures: buffers on their way to the display, the game's textures, decoded
+images. The rules:
+
+- **The window belongs to the game** (`Window.takeSurface`): no SurfaceView, so no buffers of Android's own
+  drawing behind it. With SurfaceControl layers the window shows only black and its buffers are 1/8 of its size
+  (the largest power of two that divides it). SurfaceFlinger stretches them, and the layers in them, so the
+  layers' parent has the inverse scale. Without any buffer the window would get no touches. Since Android 12 a
+  window's surface cannot be the parent of native layers: `GameSurface` makes one that can.
+- **The WebView and the setup panel exist only while they are shown** (`PageWindow`); a WebView that was only
+  created costs 20 to 30 MB. `CookieStore` and `Boot` keep what it was asked for at every start.
+- **Images** (`images.cc`) are decoded once, ahead of the page where the last start asked for them, uploaded a
+  megabyte at a time and then dropped. What they were decoded from is known (`Image::from`), so a second use
+  decodes them again (debuggable builds log it; the game never does). One that only 2D canvases drew the last
+  time is premultiplied in place on the decoder's thread.
+- **Sound** stays 16-bit, and mono when both channels are the same.
+- **Canvases** (`canvas_sleep.cc`): a 2D canvas whose texture nobody used for some seconds gives it back. Where
+  the recorded list gives the same pixels again, that is all (every canvas of the game at bat); otherwise the
+  pixels are kept compressed. The 4x stencil for paths is made with the first path, one for all canvases of a
+  size, and goes when no path has come for as long.
+- **After loading** (`settle.cc`, 2.5 s without any): garbage collections in V8 (concurrent) and Java, the
+  allocator's free lists. V8's young generation is 1 MB (`startV8`).
+
+`__host.mem()` (debuggable builds) lists it. Tried and not kept: three instead of four SurfaceControl buffers
+(three frames of four wait for one), a smaller text atlas (samplers round other coordinates: other pixels),
+dropping the library's code pages after the start (`madvise`; the kernel maps so much around every page that
+12 of 15 MB are back within a second).
 
 ### Canvas 2D details that follow Chrome
 

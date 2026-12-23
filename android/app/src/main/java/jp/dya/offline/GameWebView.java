@@ -85,20 +85,8 @@ final class GameWebView {
 
     void open(String url) {
         resume();
-        view.setVisibility(View.VISIBLE);
         view.loadUrl(url);
     }
-
-    /** Nothing to show: no page, and no frames or timers while the game runs natively. */
-    void hide() {
-        view.loadUrl("about:blank");
-        view.clearHistory();
-        view.setVisibility(View.GONE);
-        pause();
-    }
-
-    /** The page ends (its files are about to be replaced). */
-    void unload() { view.loadUrl("about:blank"); }
 
     void resume() {
         view.onResume();

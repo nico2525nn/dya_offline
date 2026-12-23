@@ -17,8 +17,7 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.Display;
 import android.view.Surface;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
+import android.view.View;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -28,7 +27,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * The native runtime: runs the stored game's JavaScript on V8 (libdyart) and draws its WebGL and
- * 2D canvases with GLES into one SurfaceView. All JavaScript runs on one thread ("dya-js"), which
+ * 2D canvases with GLES into one surface. All JavaScript runs on one thread ("dya-js"), which
  * also owns the GL context; the display's vsyncs drive requestAnimationFrame there (frameloop.cc).
  */
 public final class NativeRuntime {
@@ -40,6 +39,8 @@ public final class NativeRuntime {
     public interface Shell {
         /** The page navigated (location.href = ..., window.open, link). */
         void onNavigate(String url);
+        /** The page is on the screen for the first time. */
+        void onFirstFrame();
         /** The runtime could not start (no GLES 3, a previous runtime still alive, ...). */
         void onRuntimeFailed();
     }
@@ -48,7 +49,7 @@ public final class NativeRuntime {
     // attach() sets these (UI thread): a page starts before there is a window for it
     Activity activity;
     Shell shell;
-    public SurfaceView view;
+    private View view;        // whose touches these are
     private final ArrayList<Runnable> untilAttached = new ArrayList<>();
     private boolean failed;   // UI thread: the start failed before attach()
     final String siteDir;
@@ -96,8 +97,9 @@ public final class NativeRuntime {
     }
 
     /** Gives the page its window (UI thread); layout() must follow, the page waits for it. */
-    public void attach(Activity activity, Shell shell) {
+    public void attach(Activity activity, View view, Shell shell) {
         this.activity = activity;
+        this.view = view;
         this.shell = shell;
         for (Runnable r : untilAttached) ui.post(r);
         untilAttached.clear();
@@ -108,28 +110,26 @@ public final class NativeRuntime {
             hints = FrameHints.start(activity, comp > 0 ? new int[] {Process.myTid(), comp} : new int[] {Process.myTid()});
             nHints(hints != null);
         });
-        view = new SurfaceView(activity);
-        view.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder h) { }
-            @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hgt) {
-                final Surface s = h.getSurface();
-                final int turn = panelTurn();
-                js.post(() -> { if (!destroyed) nSurface(s, turn); });
-                // the viewport follows the view (split screen, folding): a resize event like the WebView's
-                int cw = (int) Math.floor(w / density + 1e-4), ch = (int) Math.floor(hgt / density + 1e-4);
-                if (viewport.isDone() && (cw != viewW || ch != viewH)) { viewW = cw; viewH = ch; event("resize", cw + "," + ch); }
-            }
-            @Override public void surfaceDestroyed(SurfaceHolder h) {
-                // Detach before the surface goes away. Nothing to wait for when the JS thread has
-                // ended, and it cannot answer while it is blocked in a dialog (which needs this
-                // thread); otherwise wait briefly.
-                final CountDownLatch done = new CountDownLatch(1);
-                if (!js.postAtFrontOfQueue(() -> { if (!destroyed) nSurface(null, 0); done.countDown(); })) return;
-                if (closing || dialogWait != null) return;
-                await(done, 1);
-            }
-        });
-        view.setOnTouchListener((v, e) -> { onTouch(e); return true; });
+    }
+
+    /** The surface to draw into, or its new size (UI thread). layers: where layers can be added over it, or null. */
+    public void surfaceChanged(Surface s, Surface layers, int w, int h) {
+        final int turn = panelTurn();
+        js.post(() -> { if (!destroyed) nSurface(s, layers, turn); });
+        // the viewport follows the window (split screen, folding): a resize event like the WebView's
+        int cw = (int) Math.floor(w / density + 1e-4), ch = (int) Math.floor(h / density + 1e-4);
+        if (viewport.isDone() && (cw != viewW || ch != viewH)) { viewW = cw; viewH = ch; event("resize", cw + "," + ch); }
+    }
+
+    /**
+     * Detaches before the surface goes away. Nothing to wait for when the JS thread has ended, and it cannot
+     * answer while it is blocked in a dialog (which needs this thread); otherwise waits briefly.
+     */
+    public void surfaceDestroyed() {
+        final CountDownLatch done = new CountDownLatch(1);
+        if (!js.postAtFrontOfQueue(() -> { if (!destroyed) nSurface(null, null, 0); done.countDown(); })) return;
+        if (closing || dialogWait != null) return;
+        await(done, 1);
     }
 
     /** How the display's panel is turned against the picture (0: not, or not known): present.cc's layerTurn. */
@@ -288,6 +288,11 @@ public final class NativeRuntime {
 
     private FrameHints hints;
 
+    /** The page has drawn for the first time (called by native code). */
+    void firstFrame() {
+        postUi(() -> shell.onFirstFrame());
+    }
+
     /** What the frame about to be drawn finds in the queue (called by native code). */
     void deliverTouches() { touches.deliverAll(touchSink); }
 
@@ -317,7 +322,7 @@ public final class NativeRuntime {
         view.requestUnbufferedDispatch(on ? InputDevice.SOURCE_CLASS_NONE : InputDevice.SOURCE_CLASS_POINTER);
     }
 
-    private void onTouch(MotionEvent e) {
+    public void onTouch(MotionEvent e) {
         if (touchLog != null) touchLog.add(e, SystemClock.uptimeMillis());
         int action = e.getActionMasked();
         // Android holds moves back until the UI thread's next vsync callback; the JS thread's frame of that
@@ -414,7 +419,7 @@ public final class NativeRuntime {
     static native boolean nPrepare(AssetManager assets, String siteDir, String keepDir, float density, float hz, boolean debug, int v8Workers);
     static native boolean nCreate(Host host, String bootJson);
     static native void nStart();
-    static native void nSurface(Surface surface, int turn);
+    static native void nSurface(Surface surface, Surface layers, int turn);
     /** Touches wait in the queue: a frame is to come and fetch them. */
     static native void nTouches();
     /** Whether Java holds an ADPF session that wants each frame's work. */
@@ -427,7 +432,10 @@ public final class NativeRuntime {
     static native void nWsEvent(int id, int type, String data);
     static native void nEvent(String name, String payload);
     static native String nEval(String code);
-    static native void nAudioPcm(int id, int gen, short[] pcm, int rate, int channels);
+    /** Decoded audio: about how much comes, the parts (16-bit samples in a direct buffer), and what of it counts. */
+    static native void nAudioExpect(int id, int gen, int samples);
+    static native void nAudioAdd(int id, int gen, java.nio.ByteBuffer samples, int offset, int size);
+    static native void nAudioPcm(int id, int gen, int first, int count, int rate, int channels);
     static native void nPause(boolean paused);
     static native int nCompositorTid();
     static native void nDestroy();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Measurements for debuggable builds: counters (__host.stats), switches (__host.diag), GPU timer
 // queries and the V8 CPU profiler. Release builds do not get these functions.
+#include <malloc.h>
 #include <v8-profiler.h>
 
 #include <algorithm>
@@ -123,6 +124,48 @@ void diagQueryEnd() {
   gActiveQuery = -1;
 }
 
+// mem(): what the memory is used for, as text (MB; textures without what the driver adds)
+static void H_mem(const v8::FunctionCallbackInfo<v8::Value>& a) {
+  auto iso = a.GetIsolate();
+  std::ostringstream o;
+  o.precision(3);
+  for (auto& kv : gRt->images) {
+    const Image& m = *kv.second;
+    double mb = m.w * m.h * 4. / 1048576;
+    o << "image " << kv.first << " " << m.w << "x" << m.h << " " << m.from.file << (m.px.empty() ? " -" : " decoded ")
+      << m.px.size() / 1048576. << (m.premulTex ? " texture " : " -") << (m.premulTex ? mb : 0) << " encoded "
+      << (m.from.bytes ? m.from.size / 1048576. : 0) << "\n";
+  }
+  for (auto& kv : gRt->canvases) {
+    const Canvas& c = *kv.second;
+    int shows = 0;
+    for (auto& b : c.show) shows += b.tex != 0;
+    o << "canvas " << c.id
+      << (c.kind == CanvasKind::WebGL    ? " webgl "
+             : c.kind == CanvasKind::C2D ? " 2d "
+                                         : " - ")
+      << c.w << "x" << c.h << " " << c.w * c.h * 4. / 1048576 << " a buffer, " << shows << " to show"
+      << (c.kind == CanvasKind::C2D && c.tex ? ", own" : "") << (c.hasStencil ? ", stencil" : "")
+      << (c.msColor ? ", colour 4x" : "") << (c.depthStencil ? ", depth" : "");
+    if (!c.packed.empty()) o << ", asleep in " << c.packed.size() / 1048576.;
+    o << "\n";
+  }
+  o << "audio " << audioBytes() / 1048576 << "\n";
+  for (size_t i = 0; i < iso->NumberOfHeapSpaces(); i++) {
+    v8::HeapSpaceStatistics s;
+    iso->GetHeapSpaceStatistics(&s, i);
+    if (s.physical_space_size())
+      o << "v8 " << s.space_name() << " " << s.space_used_size() / 1048576. << " of "
+        << s.physical_space_size() / 1048576. << "\n";
+  }
+  v8::HeapStatistics hs;
+  iso->GetHeapStatistics(&hs);
+  o << "v8 external " << hs.external_memory() / 1048576. << " malloced " << hs.malloced_memory() / 1048576. << "\n";
+  struct mallinfo mi = mallinfo();
+  o << "malloc used " << mi.uordblks / 1048576. << " mapped " << mi.hblkhd / 1048576. << "\n";
+  a.GetReturnValue().Set(v8str(iso, o.str()));
+}
+
 // __host.diag({finish, query, noMsaa, invalidate, opaqueNoBlend, ...}) (debuggable builds)
 static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
@@ -160,6 +203,8 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
     flag("glCheck", &glq::gCheck);
     flag("scTimeline", &gDiag.scTimeline);
     number("adpf", &gDiag.adpf);
+    number("settle", &gDiag.settle);
+    flag("sleep", &gDiag.sleep);
     number("scUsage", &gDiag.scUsage);  // before sc
     if (number("scTurn", &gDiag.scTurn)) gRt->dirty = true;
     if (number("pacing", &gDiag.pacing)) applyFrameRate();
@@ -222,12 +267,12 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   setNumbers(iso, dg,
       {{"frames", s.frames}, {"jsMs", s.jsMs}, {"drawFinishMs", s.drawFinishMs}, {"compMs", s.compMs},
           {"compFinishMs", s.compFinishMs}, {"swapMs", s.swapMs}, {"gpuDrawMs", s.gpuDrawMs}, {"gpu2dMs", s.gpu2dMs},
-          {"gpuCompMs", s.gpuCompMs}, {"c2dDraws", s.c2dDraws}, {"c2dPixels", s.c2dPixels}, {"c2dWrong", s.c2dWrong}, {"unchanged", s.unchanged},
-          {"gpuFrames", s.gpuFrames}, {"invalidated", s.invalidated}, {"unsafe", s.unsafe}, {"glCmds", (double)qs.cmds},
-          {"glSyncs", (double)qs.syncs}, {"glChunks", (double)qs.chunks}, {"glBytes", (double)qs.bytes},
-          {"glExecMs", qs.execMs}, {"glWaitMs", qs.waitMs}, {"glFrameWaits", (double)qs.frameWaits},
-          {"scTxns", ss.txns}, {"scBuffers", ss.buffers}, {"scMs", ss.ms}, {"scForced", ss.releaseWaits},
-          {"adpfReports", adpfReports()}});
+          {"gpuCompMs", s.gpuCompMs}, {"c2dDraws", s.c2dDraws}, {"c2dPixels", s.c2dPixels}, {"c2dWrong", s.c2dWrong},
+          {"unchanged", s.unchanged}, {"gpuFrames", s.gpuFrames}, {"invalidated", s.invalidated}, {"unsafe", s.unsafe},
+          {"glCmds", (double)qs.cmds}, {"glSyncs", (double)qs.syncs}, {"glChunks", (double)qs.chunks},
+          {"glBytes", (double)qs.bytes}, {"glExecMs", qs.execMs}, {"glWaitMs", qs.waitMs},
+          {"glFrameWaits", (double)qs.frameWaits}, {"scTxns", ss.txns}, {"scBuffers", ss.buffers}, {"scMs", ss.ms},
+          {"scForced", ss.releaseWaits}, {"adpfReports", adpfReports()}});
   o->Set(ctx, v8str(iso, "diag"), dg).Check();
   if (reset) {
     gStats = {};
@@ -302,6 +347,7 @@ void installDiagFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "profStop", H_profStop);
   setFn(iso, host, "diag", H_diag);
   setFn(iso, host, "frames", H_frames);
+  setFn(iso, host, "mem", H_mem);
   setFn(iso, host, "late",
       [](const v8::FunctionCallbackInfo<v8::Value>& a) { a.GetReturnValue().Set(v8str(a.GetIsolate(), lateState())); });
   iso->AddGCPrologueCallback(gcStart);

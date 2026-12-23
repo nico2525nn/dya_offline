@@ -345,7 +345,7 @@ static bool bringUpToDate(Canvas2D* c, Contents& have, unsigned serial, int buf)
       if (const GLuint fbo = patchTarget(cv, hasPaths(c->list))) {
         bindTarget(fbo, cv->w, cv->h);
         drawList(cv, c->list, 0, areas, true, true);
-        patchCopy(cv, buf, (const int (*)[4])areas.data(), areas.size());
+        patchCopy(cv, buf, (const int(*)[4])areas.data(), areas.size());
         patched = true;
       }
     }
@@ -359,6 +359,8 @@ static bool bringUpToDate(Canvas2D* c, Contents& have, unsigned serial, int buf)
     gDiagStats.c2dDraws++;
     for (auto& r : areas) gDiagStats.c2dPixels += (double)r.area();
   }
+  const bool all = areas.size() == 1 && areas[0].area() == (int64_t)cv->w * cv->h;
+  have.inGoes = first || (known && have.inGoes && !all);
   have.serial = serial;
   have.gen = c->gen;
   have.base = c->base;
@@ -393,6 +395,7 @@ static void drew(Canvas2D* c) {
     gWebglDrew = false;
   }
   cv->changed = true;
+  cv->copied = false;
   if (cv->inLayers) markDirty();
 }
 
@@ -526,6 +529,15 @@ bool c2dDraw(Canvas* cv, int buf) {
 bool c2dRedrawable(Canvas* cv) {
   auto c = (Canvas2D*)cv->ctx;
   return c && !c->base;
+}
+
+bool c2dRepeatable(Canvas* cv) {
+  auto c = (Canvas2D*)cv->ctx;
+  return c && !c->base && !(c->tex.gen == c->gen && c->tex.inGoes);
+}
+
+void c2dTextureBack(Canvas* cv) {
+  if (cv->ctx) ((Canvas2D*)cv->ctx)->tex.serial = cv->texSerial;
 }
 
 void c2dCleared(Canvas* cv) {

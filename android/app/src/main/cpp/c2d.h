@@ -92,6 +92,7 @@ struct Sub {
 struct Contents {
   unsigned serial = 0;         // the buffer's allocation; another one: nothing is known about it
   uint64_t gen = 0, base = 0;  // see Canvas2D
+  bool inGoes = false;         // drawn on later: edges are not blended to the last bit as in one go
   List list;
 };
 

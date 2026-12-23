@@ -74,31 +74,29 @@ static int bytesPerPixel(GLenum format, GLenum type) {
   return ch;
 }
 
-// Pixels of an image/canvas source as WebGL would upload them: top row first, then flipY/premultiply.
+// The image element behind an upload's source; null for other sources.
+static Image* sourceImage(v8::Isolate* iso, Local<Value> src) {
+  Local<Value> v;
+  auto ctx = iso->GetCurrentContext();
+  if (!src->IsObject() || !src.As<v8::Object>()->Get(ctx, v8str(iso, "__imgId")).ToLocal(&v) || !v->IsNumber())
+    return nullptr;
+  return imageById((int)num(ctx, v));
+}
+
+// Pixels of a canvas source as WebGL would upload them: top row first, then flipY/premultiply.
 static bool sourcePixels(v8::Isolate* iso, Local<Value> src, WebGL* g, int* w, int* h, std::vector<uint8_t>* out) {
   if (!src->IsObject()) return false;
   auto ctx = iso->GetCurrentContext();
   auto o = src.As<v8::Object>();
   Local<Value> v;
-  if (o->Get(ctx, v8str(iso, "__imgId")).ToLocal(&v) && v->IsNumber()) {
-    Image* im = imageById((int)num(ctx, v));
-    if (!im) return false;
-    *w = im->w;
-    *h = im->h;
-    *out = im->rgba;  // unpremultiplied
-    if (g->premultiply) {
-      for (size_t i = 0; i + 3 < out->size(); i += 4) {
-        unsigned al = (*out)[i + 3];
-        for (int k = 0; k < 3; k++) (*out)[i + k] = (uint8_t)(((*out)[i + k] * al + 127) / 255);
-      }
-    }
-  } else if (o->Get(ctx, v8str(iso, "__canvasId")).ToLocal(&v) && v->IsNumber()) {
+  if (o->Get(ctx, v8str(iso, "__canvasId")).ToLocal(&v) && v->IsNumber()) {
     Canvas* c = canvasById((int)num(ctx, v));
     if (!c || c->kind == CanvasKind::None) return false;
     canvasMake(c);
-    if (c->kind == CanvasKind::C2D)
+    if (c->kind == CanvasKind::C2D) {
       canvasResolve(c);
-    else
+      c->copied = true;
+    } else
       canvasEnsureCleared(c);
     *w = c->w;
     *h = c->h;
@@ -161,6 +159,7 @@ static bool canvasToTexture(
   if (!c || c->kind != CanvasKind::C2D || c->w <= 0 || c->h <= 0) return false;
   canvasResolve(c);
   if (!c->tex) return false;
+  c->copied = true;
   webglRestoreState();
   if (!gCopyProg) {
     gCopyProg = compileProgram(
@@ -305,6 +304,13 @@ static void texImage2D(const FunctionCallbackInfo<Value>& a) {
   }
   GLenum format = U(3), type = U(4);
   if (canvasToTexture(iso, a[5], g, target, level, ifmt, format, type)) return;
+  if (Image* im = sourceImage(iso, a[5])) {
+    im->raw = true;
+    imageUpload(
+        im, target, level, true, internalFormatFor(ifmt, format, type), 0, 0, {g->flipY, g->premultiply, format});
+    glPixelStorei(GL_UNPACK_ALIGNMENT, g->unpackAlignment);
+    return;
+  }
   int w = 0, h = 0;
   std::vector<uint8_t> px;
   if (!sourcePixels(iso, a[5], g, &w, &h, &px)) return;
@@ -362,6 +368,12 @@ static void texSubImage2D(const FunctionCallbackInfo<Value>& a) {
       p = tmp.data();
     }
     glTexSubImage2D(U(0), I(1), I(2), I(3), w, h, formatFor(format), typeFor(type), p);
+    return;
+  }
+  if (Image* im = sourceImage(iso, a[6])) {
+    im->raw = true;
+    imageUpload(im, U(0), I(1), false, 0, I(2), I(3), {g->flipY, g->premultiply, U(4)});
+    glPixelStorei(GL_UNPACK_ALIGNMENT, g->unpackAlignment);
     return;
   }
   int w = 0, h = 0;

@@ -55,6 +55,8 @@ void picturesInit(JNIEnv* e);                            // JNI_OnLoad
 void picturesBegin(const std::string& gameDir);          // starts decoding the pictures the last page asked for
 void pictureAsk(int id, const uint8_t* data, size_t n);  // decodes; the answer comes through Host.imageReady
 std::unique_ptr<Image> pictureTake(int id, int page);    // JS thread, after imageReady; null: broken
+void pictureAskFile(int id, const std::string& file);    // the same for a stored game file
+bool pictureAgain(Image* img);                           // decodes img->from, now
 void picturesKeep();                                     // the page has loaded: remembers what it asked for
 void picturesReset();                                    // the page ends
 

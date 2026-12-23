@@ -58,13 +58,34 @@ inline uint8_t* viewData(v8::Local<v8::ArrayBufferView> v) {
 
 namespace rt {
 
-// ---- images decoded by the platform (unpremultiplied RGBA8, top row first)
+// ---- images decoded by the platform (pictures.cc)
+// What an image is decoded from: part of a stored game file, or bytes (blob: and data: URLs).
+struct Encoded {
+  std::string file;
+  size_t at = 0, size = 0;
+  std::shared_ptr<const std::vector<uint8_t>> bytes;
+};
+
+// The decoded pixels go as soon as they are in a texture (images.cc): the large ones take 16 MB each. The rare
+// second use decodes again.
 struct Image {
   int w = 0, h = 0;
-  std::vector<uint8_t> rgba;
-  std::vector<uint8_t> premul;  // the same premultiplied, if made ahead; gone once premulTex is made
-  GLuint premulTex = 0;         // premultiplied texture for Canvas2D, made on first use
+  std::vector<uint8_t> px;     // RGBA8, top row first; empty: not decoded now
+  bool premultiplied = false;  // px is, as 2D canvases take it
+  bool raw = false;            // a WebGL texture was made of it
+  Encoded from;
+  GLuint premulTex = 0;  // premultiplied texture for Canvas2D, made on first use
 };
+
+// How the pixels of an upload differ from the image's.
+struct PixelLayout {
+  bool flipY = false, premultiply = false;
+  GLenum format = GL_RGBA;  // GL_RGBA, GL_RGB, GL_LUMINANCE_ALPHA, GL_LUMINANCE or GL_ALPHA; bytes
+};
+
+// The bound texture gets the image: storage (define) and pixels at x, y. false: no pixels.
+bool imageUpload(
+    Image* img, GLenum target, GLint level, bool define, GLint internalFormat, int x, int y, PixelLayout l);
 
 // ---- canvases: every <canvas> has a GL framebuffer once it has a context
 enum class CanvasKind { None, C2D, WebGL };
@@ -73,7 +94,7 @@ enum class CanvasKind { None, C2D, WebGL };
 // With SurfaceControl presentation (gDiag.sc) the colour buffer is an AHardwareBuffer (ahb, img:
 // EGLImage) that SurfaceFlinger shows directly. serial: unique per allocation (late releases of a
 // freed buffer are ignored).
-// msFbo: 2D canvases drawn straight into this buffer (msrtt), hasStencil: with the canvas' stencil attached.
+// msFbo: 2D canvases drawn straight into this buffer (msrtt), hasStencil: with a stencil attached.
 // copyOf: 2D canvases copied into it: the Canvas::pixels it shows.
 struct ShowBuf {
   GLuint tex = 0, fbo = 0, msFbo = 0;
@@ -94,13 +115,16 @@ struct Canvas {
   CanvasKind kind = CanvasKind::None;
   // shared: resolved, single-sample colour texture (premultiplied for 2D)
   GLuint tex = 0, fbo = 0;
-  // 2D: the multisampled framebuffer tex is drawn through, and the stencil paths need (made on first use;
-  // shared with the presentation buffers). tex is made when something needs it (canvasResolve): a canvas that
-  // is only shown may be drawn straight into its presentation buffers.
-  GLuint msFbo = 0, msColor = 0, msStencil = 0;
+  // 2D: the multisampled framebuffer tex is drawn through (made on first use; hasStencil: with the stencil paths
+  // need). tex is made when something needs it (canvasResolve): a canvas that is only shown may be drawn
+  // straight into its presentation buffers.
+  GLuint msFbo = 0, msColor = 0;
   bool hasStencil = false;
-  unsigned texSerial = 0;  // tex's allocation
-  uint64_t pixels = 0;     // changes with the contents of tex
+  unsigned texSerial = 0;       // tex's allocation
+  uint64_t pixels = 0;          // changes with the contents of tex
+  int idle = 0;                 // ticks since tex was used (canvas_sleep.cc)
+  bool copied = false;          // 2D: a WebGL texture was made of it since it was last drawn
+  std::vector<uint8_t> packed;  // not empty: what tex, which was given back, had in it
   // WebGL: depth/stencil of the drawing buffer (one for all presentation buffers: it never outlives a frame)
   GLuint depthStencil = 0;
   bool changed = false;   // drawn since the last composite
@@ -136,9 +160,11 @@ void canvasAllocate(Canvas* c);  // (re)create GL storage for the current size a
 void canvasResolve(Canvas* c);   // 2D: tex and fbo show everything drawn so far
 void canvasMake(Canvas* c);      // before a WebGL drawing buffer is used: its storage
 void canvasFree(Canvas* c);
-void canvasFreeShow(Canvas* c);  // 2D: drops the presentation copies
-GLuint imagePremulTexture(Image* img);
-std::vector<uint8_t> premultiplied(const std::vector<uint8_t>& rgba);
+void canvasFreeShow(Canvas* c);         // 2D: drops the presentation copies
+void canvasDropTexture(Canvas* c);      // 2D: until canvasResolve
+GLuint imagePremulTexture(Image* img);  // images.cc
+constexpr int kIdleTicks = 12;          // of sleepTick: some seconds
+void canvasStencilTick();               // stencils no path has needed for so long go
 
 GLuint compileProgram(const char* vs, const char* fs);
 // For c2d_draw.cc: the framebuffer to draw a 2D canvas' texture (buf -1) or presentation buffer through, and
@@ -230,8 +256,11 @@ struct ScLayer {
 };
 
 bool scSupported();
-bool scActive();                       // a SurfaceControl tree exists for the window
-bool scSetWindow(ANativeWindow* win);  // creates (or with nullptr tears down) the tree
+bool scActive();  // a SurfaceControl tree exists for the window
+// Creates (or with nullptr tears down) the tree. stretched: win shows its buffers so much larger, which must not
+// happen to the layers.
+bool scSetWindow(ANativeWindow* win, int stretched = 1);
+bool scCanScale();
 // Shows the layers (refs are taken over); returns refs that can be released now (already shown).
 std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers);
 void scSetVsync(int64_t id, double time);  // the frame's vsync: id (0: none) and time (ms)
@@ -264,6 +293,8 @@ void c2dReset();
 // Brings the canvas' texture (buf -1) or a presentation buffer up to date; true if its pixels changed.
 bool c2dDraw(Canvas* c, int buf);
 bool c2dRedrawable(Canvas* c);            // everything shown was recorded since the last clear: any buffer can get it
+bool c2dRepeatable(Canvas* c);            // tex can be made again from the list, to the last bit
+void c2dTextureBack(Canvas* c);           // tex, made anew, has the contents of the last one
 bool c2dDiffers(Canvas* c, int buf);      // the presentation buffer does not show what the canvas does
 void c2dCleared(Canvas* c);               // the canvas is empty again (its size was set)
 void c2dOverwritten(Canvas* c, int buf);  // a presentation buffer got other contents
@@ -277,6 +308,7 @@ void c2dTextureGoes(GLuint tex);  // before a texture 2D canvases may have drawn
 void installAudio(v8::Isolate* iso, v8::Local<v8::Object> host);
 void audioPause(bool paused);
 void audioReset();
+double audioBytes();  // measurement
 
 // host.cc, js_util.cc: helpers usable by the bindings
 Canvas* canvasById(int id);
@@ -328,11 +360,15 @@ struct Diag {
   int scUsage = 0;         // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
   // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
   // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's), 2: only the slowest (measurement);
-  // adpf: 0 every vsync's work against one vsync (Java's session before API 33), 1 native session, frames that draw against one vsync, 2
-  // the same against the page's frame step, 3 no session
+  // adpf: 0 every vsync's work against one vsync (Java's session before API 33), 1 native session, frames that draw
+  // against one vsync, 2 the same against the page's frame step, 3 no session
   int jsNice = 99;
   int affinity = 1;  // default since 0.3.1 (nothing is pinned where fast cores cannot be told)
   int adpf = 0;
+  // Memory: what is given back after loading (settle.cc), bits: V8, Java, malloc; unused 2D canvases give their
+  // textures back (canvas_sleep.cc)
+  int settle = 7;
+  bool sleep = true;
   // GL on its own thread: the JS thread records GL calls into a command buffer (glq.cc)
   bool glThread = false;
 };

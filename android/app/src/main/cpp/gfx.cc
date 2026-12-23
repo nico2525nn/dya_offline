@@ -6,8 +6,10 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <mutex>
 
 #include "early.h"
@@ -45,6 +47,8 @@ static bool msrtt() {
   }
   return gMsrtt == 1;
 }
+
+static void stencilsForget();
 
 static EGLDisplay gDisplay = EGL_NO_DISPLAY;
 static EGLContext gContext = EGL_NO_CONTEXT;
@@ -100,6 +104,7 @@ bool gfxInitContext() {
 void gfxDestroy() {
   if (gContext == EGL_NO_CONTEXT) return;
   patchFree();
+  stencilsForget();
   compStop();
   eglMakeCurrent(gDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
   if (gPbuffer != EGL_NO_SURFACE) eglDestroySurface(gDisplay, gPbuffer);
@@ -361,13 +366,24 @@ void canvasFree(Canvas* c) {
   if (c->depthStencil) glDeleteRenderbuffers(1, &c->depthStencil);
   if (c->msFbo) glDeleteFramebuffers(1, &c->msFbo);
   if (c->msColor) glDeleteRenderbuffers(1, &c->msColor);
-  if (c->msStencil) glDeleteRenderbuffers(1, &c->msStencil);
-  c->fbo = c->tex = c->msFbo = c->msColor = c->msStencil = c->depthStencil = 0;
+  c->fbo = c->tex = c->msFbo = c->msColor = c->depthStencil = 0;
+  c->packed = std::vector<uint8_t>();
   c->hasStencil = false;
   c->back = 0;
   c->shown = -1;
   c->presentDirty = true;
   c->needClear = c->unmade = false;
+}
+
+void canvasDropTexture(Canvas* c) {
+  webglRestoreState();
+  if (c->msFbo) glDeleteFramebuffers(1, &c->msFbo);
+  if (c->msColor) glDeleteRenderbuffers(1, &c->msColor);
+  glDeleteFramebuffers(1, &c->fbo);
+  glDeleteTextures(1, &c->tex);
+  c->fbo = c->tex = c->msFbo = c->msColor = 0;
+  c->texSerial = 0;
+  c->hasStencil = false;
 }
 
 // 2D: the presentation copies go (made again, of the kind gfxScBuffers() asks for, when shown).
@@ -550,9 +566,23 @@ static GLuint msFramebuffer(Canvas* c, GLuint tex) {
   return fbo;
 }
 
-static void attachStencil(Canvas* c, GLuint& stencil) {
+// One multisampled stencil for every size: paths clear it before they use it, so no canvas keeps anything in it.
+struct Stencil {
+  GLuint buffer = 0;
+  int idle = 0;  // ticks since a path needed it
+};
+
+using StencilSize = std::array<int, 3>;  // width, height, samples
+static std::map<StencilSize, Stencil> gStencils;
+
+static void stencilsForget() { gStencils.clear(); }
+
+static StencilSize stencilSize(const Canvas* c) { return {std::max(1, c->w), std::max(1, c->h), samples()}; }
+
+static void attachStencil(Canvas* c) {
+  GLuint& stencil = gStencils[stencilSize(c)].buffer;
   if (!stencil) {
-    int w = std::max(1, c->w), h = std::max(1, c->h), ns = samples();
+    auto [w, h, ns] = stencilSize(c);
     glGenRenderbuffers(1, &stencil);
     glBindRenderbuffer(GL_RENDERBUFFER, stencil);
     if (msrtt())
@@ -567,6 +597,7 @@ static void attachStencil(Canvas* c, GLuint& stencil) {
 GLuint canvasC2dTarget(Canvas* c, int buf, bool stencil) {
   GLuint& fbo = buf < 0 ? c->msFbo : c->show[buf].msFbo;
   bool& has = buf < 0 ? c->hasStencil : c->show[buf].hasStencil;
+  if (stencil) gStencils[stencilSize(c)].idle = 0;
   if (fbo && (has || !stencil)) return fbo;
   webglRestoreState();
   if (!fbo)
@@ -574,7 +605,7 @@ GLuint canvasC2dTarget(Canvas* c, int buf, bool stencil) {
   else
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
   if (stencil) {
-    attachStencil(c, c->msStencil);
+    attachStencil(c);
     has = true;
   }
   return fbo;
@@ -591,7 +622,8 @@ void canvasC2dDrawn(Canvas* c, int buf) {
 }
 
 static struct {
-  GLuint tex = 0, fbo = 0, msFbo = 0, stencil = 0;
+  GLuint tex = 0, fbo = 0, msFbo = 0;
+  bool hasStencil = false;
   int w = 0, h = 0;
 } gPatch;
 
@@ -599,7 +631,6 @@ void patchFree() {
   if (gPatch.fbo) glDeleteFramebuffers(1, &gPatch.fbo);
   if (gPatch.msFbo) glDeleteFramebuffers(1, &gPatch.msFbo);
   if (gPatch.tex) glDeleteTextures(1, &gPatch.tex);
-  if (gPatch.stencil) glDeleteRenderbuffers(1, &gPatch.stencil);
   gPatch = {};
 }
 
@@ -628,14 +659,43 @@ GLuint patchTarget(Canvas* c, bool stencil) {
     glGenFramebuffers(1, &gPatch.fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, gPatch.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gPatch.tex, 0);
-    gPatch.msFbo = msFramebuffer(c, gPatch.tex);
   }
-  if (stencil && !gPatch.stencil) {
+  if (stencil) gStencils[stencilSize(c)].idle = 0;
+  if (!gPatch.msFbo || (stencil && !gPatch.hasStencil)) {
     webglRestoreState();
+    if (!gPatch.msFbo) gPatch.msFbo = msFramebuffer(c, gPatch.tex);
     glBindFramebuffer(GL_FRAMEBUFFER, gPatch.msFbo);
-    attachStencil(c, gPatch.stencil);
+    if (stencil) attachStencil(c);
+    gPatch.hasStencil = stencil;
   }
   return gPatch.msFbo;
+}
+
+// The framebuffers a stencil is attached to go with it, or they would keep its memory.
+void canvasStencilTick() {
+  if (!msrtt()) return;  // there they have the picture in them
+  for (auto it = gStencils.begin(); it != gStencils.end();) {
+    if (++it->second.idle < kIdleTicks) {
+      ++it;
+      continue;
+    }
+    const StencilSize size = it->first;
+    auto detach = [](GLuint& fbo, bool& has) {
+      if (has) glDeleteFramebuffers(1, &fbo);
+      if (has) fbo = 0;
+      has = false;
+    };
+    webglRestoreState();
+    for (auto& kv : gRt->canvases) {
+      Canvas* c = kv.second.get();
+      if (c->kind != CanvasKind::C2D || stencilSize(c) != size) continue;
+      detach(c->msFbo, c->hasStencil);
+      for (auto& b : c->show) detach(b.msFbo, b.hasStencil);
+    }
+    if (gPatch.w == size[0] && gPatch.h == size[1]) detach(gPatch.msFbo, gPatch.hasStencil);
+    glDeleteRenderbuffers(1, &it->second.buffer);
+    it = gStencils.erase(it);
+  }
 }
 
 void patchCopy(Canvas* c, int buf, const int (*areas)[4], size_t n) {
@@ -668,39 +728,10 @@ void canvasResolve(Canvas* c) {
     c->tex = b.tex;
     c->fbo = b.fbo;
     c->texSerial = b.serial;
+    if (!c->packed.empty()) sleepUnpack(c);
   }
+  c->idle = 0;
   if (c2dDraw(c, -1)) c->pixels++;
-}
-
-std::vector<uint8_t> premultiplied(const std::vector<uint8_t>& rgba) {
-  std::vector<uint8_t> p(rgba.size());
-  for (size_t i = 0; i + 3 < p.size(); i += 4) {
-    unsigned a = rgba[i + 3];
-    // Same rounding as Skia's premultiply: (c * a + 127) / 255
-    p[i] = (uint8_t)((rgba[i] * a + 127) / 255);
-    p[i + 1] = (uint8_t)((rgba[i + 1] * a + 127) / 255);
-    p[i + 2] = (uint8_t)((rgba[i + 2] * a + 127) / 255);
-    p[i + 3] = (uint8_t)a;
-  }
-  return p;
-}
-
-GLuint imagePremulTexture(Image* img) {
-  if (img->premulTex) return img->premulTex;
-  std::vector<uint8_t> p;
-  p.swap(img->premul);
-  if (p.empty()) p = premultiplied(img->rgba);
-  webglRestoreState();
-  glActiveTexture(GL_TEXTURE0);
-  glGenTextures(1, &img->premulTex);
-  glBindTexture(GL_TEXTURE_2D, img->premulTex);
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img->w, img->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, p.data());
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-  return img->premulTex;
 }
 
 // ---------------------------------------------------------------- shaders

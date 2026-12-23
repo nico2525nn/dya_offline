@@ -18,7 +18,7 @@ struct Runtime {
   jobject host = nullptr;  // the page's jp.dya.offline.rt.Host
   v8::Isolate* iso = nullptr;
   v8::Global<v8::Context> ctx;
-  v8::Global<v8::Object> rtObj;  // globalThis.__rt (prelude entry points)
+  v8::Global<v8::Object> rtObj;                                         // globalThis.__rt (prelude entry points)
   std::vector<std::pair<const char*, v8::Global<v8::Function>>> rtFns;  // those of its functions called so far
   std::map<int, std::unique_ptr<Canvas>> canvases;
   std::map<int, std::unique_ptr<Image>> images;
@@ -65,6 +65,16 @@ void installHostFns(v8::Isolate* iso, v8::Local<v8::Object> host);
 void hostFnsReset();
 void callHost(const char* name, const char* sig, ...);  // a void method of Host
 
+// ---- canvas_sleep.cc
+void sleepTick();  // now and then
+void sleepReset();
+void sleepUnpack(Canvas* c);  // c->packed goes back into tex
+
+// ---- settle.cc
+void settleLater();  // something is being loaded
+void settle(double now);
+void settleReset();
+
 // ---- host_diag.cc: measurements (debuggable builds)
 void installDiagFns(v8::Isolate* iso, v8::Local<v8::Object> host);
 void diagReset();
@@ -79,9 +89,10 @@ struct Stats {
 extern Stats gStats;
 
 // ---- present.cc: frames, pacing, compositing
-// Takes over the reference; nullptr: the surface goes. turn: the display's buffer transform hint.
-void presentSetWindow(ANativeWindow* win, int turn);
-void presentReset();                        // the runtime ends
+// Takes over the references; win nullptr: the surface goes. layers: where SurfaceControls go, nullptr: into win.
+// turn: the display's buffer transform hint.
+void presentSetWindow(ANativeWindow* win, ANativeWindow* layers, int turn);
+void presentReset();  // the runtime ends
 void composite();
 void requestComposite();         // something visible changed outside an animation frame
 void presentDisplay(double hz);  // what the system says before the first frames tell

@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -71,7 +72,11 @@ public final class Host {
         }
     }
 
-    // ------------------------------------------------------------ frames, timers
+    // ------------------------------------------------------------ frames, timers, memory
+
+    void firstFrame() { rt.firstFrame(); }
+    /** Loading is over: the files that went through the Java heap are garbage now. */
+    void collectGarbage() { run(files, () -> Runtime.getRuntime().gc()); }
 
     void deliverTouches() { rt.deliverTouches(); }
     void reportWork(long nanos) { rt.reportWork(nanos); }
@@ -197,9 +202,12 @@ public final class Host {
             boolean ok = false;
             try {
                 BootTrace.mark("decode audio");
-                AudioDecoder.Pcm pcm = AudioDecoder.decode(data);
+                AudioDecoder.Pcm pcm = AudioDecoder.decode(data, new AudioDecoder.Sink() {
+                    @Override public void expect(int samples) { NativeRuntime.nAudioExpect(id, gen, samples); }
+                    @Override public void add(ByteBuffer out, int offset, int size) { NativeRuntime.nAudioAdd(id, gen, out, offset, size); }
+                });
                 BootTrace.mark("decoded audio");
-                NativeRuntime.nAudioPcm(id, gen, pcm.samples, pcm.rate, pcm.channels);
+                NativeRuntime.nAudioPcm(id, gen, pcm.first, pcm.count, pcm.rate, pcm.channels);
                 ok = true;
             } catch (IOException | RuntimeException | OutOfMemoryError e) {   // a sound less, not the end of the app
                 Log.w(TAG, "audio not decoded", e);

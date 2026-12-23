@@ -11,6 +11,8 @@
 namespace rt {
 
 static ANativeWindow* gWindow = nullptr;
+static ANativeWindow* gLayersWindow = nullptr;
+static bool gShowsPage = false;  // Java knows that the page has drawn
 static double gLastVsync = 0, gVsyncMs = 0, gLastRun = 0;
 static bool gLastDrew = false;
 static bool gCompositeRequested = false;
@@ -46,6 +48,26 @@ static void forgetTimes() {
   flogReset();
 }
 
+// The window, and over it the SurfaceControl layers if they are wanted. The window then shows only black: its
+// buffers are smaller by a power of two, which SurfaceFlinger stretches (none at all is no choice, the window
+// would get no touches). Layers in it are stretched too, scSetWindow takes that back exactly.
+static void attachWindow() {
+  ANativeWindow_setBuffersGeometry(gWindow, 0, 0, 0);
+  bool sc = gfxScBuffers();
+  int w = ANativeWindow_getWidth(gWindow), h = ANativeWindow_getHeight(gWindow), small = 1;
+  if (sc && gLayersWindow && scCanScale())
+    while (small < 16 && w % (small * 2) == 0 && h % (small * 2) == 0) small *= 2;
+  if (small > 1) ANativeWindow_setBuffersGeometry(gWindow, w / small, h / small, 0);
+  compSetWindow(gWindow);
+  if (!sc || !compHasWindow()) return;
+  if (scSetWindow(gLayersWindow ? gLayersWindow : gWindow, small)) {
+    compClearWindow();
+    return;
+  }
+  ANativeWindow_setBuffersGeometry(gWindow, 0, 0, 0);  // composed after all
+  compSetWindow(gWindow);
+}
+
 // gDiag.sc: show buffers become hardware buffers (or plain textures again) and the window gets
 // (or loses) its SurfaceControl layers. WebGL drawing buffers start again cleared (the page draws
 // every frame); 2D canvases keep their contents (only their presentation copies change).
@@ -65,7 +87,7 @@ void applySc() {
         canvasFreeShow(c);
     }
   }
-  if (want && gWindow && compHasWindow() && scSetWindow(gWindow)) compClearWindow();
+  if (gWindow) attachWindow();
   gRt->dirty = true;
 }
 
@@ -82,11 +104,19 @@ static int layerTurn() { return gDiag.scTurn >= 0 ? gDiag.scTurn : gPanelTurn; }
 
 static int gWindowSize[3];
 
-void presentSetWindow(ANativeWindow* win, int turn) {
+void presentSetWindow(ANativeWindow* win, ANativeWindow* layers, int turn) {
   // Some devices tell of the same window several times while the app opens
-  int size[3] = {win ? ANativeWindow_getWidth(win) : 0, win ? ANativeWindow_getHeight(win) : 0, turn};
-  if (win && win == gWindow && std::equal(size, size + 3, gWindowSize) && compHasWindow()) {
-    ANativeWindow_release(win);  // gWindow has its own reference
+  int size[3] = {0, 0, turn};
+  if (win) {
+    const int w = ANativeWindow_getWidth(win), h = ANativeWindow_getHeight(win);
+    ANativeWindow_setBuffersGeometry(win, 0, 0, 0);  // the window's own size, not that of attachWindow's buffers
+    size[0] = ANativeWindow_getWidth(win);
+    size[1] = ANativeWindow_getHeight(win);
+    if (win == gWindow && w < size[0]) ANativeWindow_setBuffersGeometry(win, w, h, 0);
+  }
+  if (win && win == gWindow && layers == gLayersWindow && std::equal(size, size + 3, gWindowSize) && compHasWindow()) {
+    ANativeWindow_release(win);  // gWindow and gLayersWindow have their own references
+    if (layers) ANativeWindow_release(layers);
     gRt->dirty = true;
     composite();
     return;
@@ -103,11 +133,13 @@ void presentSetWindow(ANativeWindow* win, int turn) {
     releaseDone(compTakeDone(false));
   }
   glq::finish(false);  // the GL thread is done with the old window
-  compSetWindow(win);
+  if (!win) compSetWindow(nullptr);
   if (gWindow) ANativeWindow_release(gWindow);
+  if (gLayersWindow) ANativeWindow_release(gLayersWindow);
+  gLayersWindow = layers;
   gWindow = win;  // kept for the frame rate request and SurfaceControl
+  if (win) attachWindow();
   applyFrameRate();
-  if (win && gfxScBuffers() && compHasWindow() && scSetWindow(win)) compClearWindow();
   gRt->dirty = true;
   if (win) composite();
 }
@@ -119,6 +151,9 @@ void presentReset() {
     ANativeWindow_release(gWindow);
     gWindow = nullptr;
   }
+  if (gLayersWindow) ANativeWindow_release(gLayersWindow);
+  gLayersWindow = nullptr;
+  gShowsPage = false;
   gLastVsync = gVsyncMs = gLastRun = 0;
   gLastDrew = gCompositeRequested = false;
 }
@@ -214,6 +249,11 @@ void composite() {
   gStats.compositeMs += monoMs() - t0;
   gRt->dirty = false;
   gRt->layersChanged = false;
+  if (!gShowsPage && !gRt->layers.empty()) {
+    gShowsPage = true;
+    bootMark("first picture");
+    callHost("firstFrame", "()V");
+  }
 }
 
 bool runFrame(double ts) {
@@ -299,6 +339,10 @@ bool runFrame(double ts) {
   gStats.frameMs += monoMs() - t0;
   adpfFrame(drew, wall, gVsyncMs);
   if (((int)gStats.frames & 255) == 0) thrRefresh();
+  if (((int)gStats.frames & 31) == 0) {
+    settle(monoMs());
+    sleepTick();
+  }
   return !r.IsEmpty() && r->BooleanValue(gRt->iso);
 }
 

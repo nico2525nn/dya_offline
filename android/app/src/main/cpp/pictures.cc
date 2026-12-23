@@ -16,6 +16,7 @@
 #include <set>
 
 #include "early.h"
+#include "pixels.h"
 #include "runtime.h"
 
 namespace rt {
@@ -26,7 +27,7 @@ namespace {
 struct Place {
   std::string file;
   size_t at = 0, size = 0;
-  bool premul = false;  // drawn on a 2D canvas, which takes it premultiplied
+  bool premul = false;  // drawn on 2D canvases only, which take it premultiplied
 };
 
 struct Ahead {
@@ -40,7 +41,7 @@ struct Ahead {
 
 struct Asked {  // not decoded ahead: where it came from is found out when the page has loaded
   int id;
-  std::shared_ptr<std::vector<uint8_t>> bytes;
+  std::shared_ptr<const std::vector<uint8_t>> bytes;
 };
 
 std::mutex gLock;
@@ -94,8 +95,8 @@ std::unique_ptr<Image> decodeNdk(const Ndk& n, const uint8_t* data, size_t size)
   bool ok = img->w > 0 && img->h > 0 && n.format(d, ANDROID_BITMAP_FORMAT_RGBA_8888) == 0 &&
             n.unpremultiplied(d, true) == 0 && n.dataSpace(d, ADATASPACE_SRGB) == 0;
   if (ok) {
-    img->rgba.resize((size_t)img->w * img->h * 4);
-    ok = n.decode(d, img->rgba.data(), (size_t)img->w * 4, img->rgba.size()) == 0;
+    img->px.resize((size_t)img->w * img->h * 4);
+    ok = n.decode(d, img->px.data(), (size_t)img->w * 4, img->px.size()) == 0;
   }
   n.destroy(d);
   return ok ? std::move(img) : nullptr;
@@ -118,8 +119,8 @@ std::unique_ptr<Image> decodeJava(JNIEnv* e, jclass host, const uint8_t* data, s
     img->w = (int)info.width;
     img->h = (int)info.height;
     size_t row = (size_t)img->w * 4;
-    img->rgba.resize(row * img->h);
-    for (int y = 0; y < img->h; y++) memcpy(&img->rgba[y * row], (uint8_t*)px + (size_t)y * info.stride, row);
+    img->px.resize(row * img->h);
+    for (int y = 0; y < img->h; y++) memcpy(&img->px[y * row], (uint8_t*)px + (size_t)y * info.stride, row);
     AndroidBitmap_unlockPixels(e, bitmap);
   }
   e->CallVoidMethod(bitmap, e->GetMethodID(e->GetObjectClass(bitmap), "recycle", "()V"));
@@ -159,6 +160,8 @@ std::unique_ptr<Image> decode(JavaVM* vm, const uint8_t* data, size_t size) {
   return decodeJava(Java(vm).e, gHostClass, data, size);
 }
 
+Encoded partOf(const Place& p) { return {p.file, p.at, p.size, nullptr}; }
+
 void ready(const HostRef& h, int id, int page, std::unique_ptr<Image> img) {
   {
     std::lock_guard<std::mutex> l(gLock);
@@ -170,6 +173,16 @@ void ready(const HostRef& h, int id, int page, std::unique_ptr<Image> img) {
   j.e->CallVoidMethod(h.host, j.e->GetMethodID(c, "imageReady", "(II)V"), (jint)id, (jint)page);
   javaThrew(j.e, "imageReady");
   j.e->DeleteLocalRef(c);
+}
+
+std::unique_ptr<Image> decodeFrom(JavaVM* vm, const std::string& gameDir, const Encoded& from) {
+  Mapped file;
+  if (!from.bytes) file = Mapped(gameDir + "/" + from.file);
+  const uint8_t* data = from.bytes ? from.bytes->data() : file.data();
+  if (!from.size || (!from.bytes && (from.at > file.size() || from.size > file.size() - from.at))) return nullptr;
+  auto img = decode(vm, data + from.at, from.size);
+  if (img) img->from = from;
+  return img;
 }
 
 // The stadium, and so its textures, depends on the hour: one list for each, the latest for an hour without one.
@@ -218,7 +231,14 @@ void picturesBegin(const std::string& gameDir) {
     earlyRun([a, vm = gRt->vm] {
       bootMark("decode ahead", a->place.file.c_str());
       auto img = decode(vm, a->data, a->place.size);
-      if (img && a->place.premul) img->premul = premultiplied(img->rgba);
+      if (img) img->from = partOf(a->place);
+      if (img && a->place.premul) {
+        for (int y = 0; y < img->h; y++) {
+          uint8_t* row = &img->px[(size_t)y * img->w * 4];
+          convertRow(row, img->w, true, PX_RGBA, row);
+        }
+        img->premultiplied = true;
+      }
       bootMark("decoded ahead", a->place.file.c_str());
       std::function<void(std::unique_ptr<Image>)> asked;
       {
@@ -233,7 +253,9 @@ void picturesBegin(const std::string& gameDir) {
   gPlanned = gAhead.size();
 }
 
-void pictureAsk(int id, const uint8_t* data, size_t n) {
+// file: where the bytes are from, "": not known
+static void ask(int id, const uint8_t* data, size_t n, const std::string& file) {
+  settleLater();
   auto host = std::make_shared<HostRef>();
   std::unique_ptr<Image> img;
   bool found = false, done = false;
@@ -260,15 +282,38 @@ void pictureAsk(int id, const uint8_t* data, size_t n) {
     if (done) ready(*host, id, page, std::move(img));
     return;
   }
-  auto bytes = std::make_shared<std::vector<uint8_t>>(data, data + n);
-  if (!gKept && !earlyDir().empty()) gAsked.push_back({id, bytes});
+  auto from = std::make_shared<Encoded>();
+  if (!file.empty()) {
+    *from = {file, 0, n, nullptr};
+    if (n && !gKept && !earlyDir().empty()) gUsed[id] = {file, 0, n};
+  } else {
+    from->size = n;
+    from->bytes = std::make_shared<std::vector<uint8_t>>(data, data + n);
+    if (!gKept && !earlyDir().empty()) gAsked.push_back({id, from->bytes});
+  }
   earlyRun(
-      [host, id, page, bytes] {
+      [host, id, page, from, dir = gGameDir] {
         bootMark("decode");
-        ready(*host, id, page, decode(host->vm, bytes->data(), bytes->size()));
+        ready(*host, id, page, decodeFrom(host->vm, dir, *from));
         bootMark("decoded");
       },
       true);
+}
+
+void pictureAsk(int id, const uint8_t* data, size_t n) { ask(id, data, n, ""); }
+
+void pictureAskFile(int id, const std::string& file) {
+  Mapped m;
+  if (file.find("..") == std::string::npos) m = Mapped(gGameDir + "/" + file);
+  ask(id, m.data(), m.size(), file);  // of no size: broken
+}
+
+bool pictureAgain(Image* img) {
+  auto again = decodeFrom(gRt->vm, gGameDir, img->from);
+  if (!again || again->w != img->w || again->h != img->h) return false;
+  img->px = std::move(again->px);
+  img->premultiplied = false;
+  return true;
 }
 
 std::unique_ptr<Image> pictureTake(int id, int page) {
@@ -288,7 +333,7 @@ void picturesKeep() {
   bool asPlanned = gAsked.empty() && gUsed.size() == gPlanned;
   std::set<int> premul;
   for (auto& i : gRt->images)
-    if (i.second->premulTex) premul.insert(i.first);
+    if (i.second->premulTex && !i.second->raw) premul.insert(i.first);
   for (auto& u : gUsed) {
     if (premul.count(u.first) != u.second.premul) asPlanned = false;
     u.second.premul = premul.count(u.first) > 0;

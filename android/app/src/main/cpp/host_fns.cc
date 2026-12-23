@@ -232,6 +232,7 @@ static void H_request(const v8::FunctionCallbackInfo<v8::Value>& a) {
   std::string answer = stored->IsString() ? str(iso, stored) : "", bytes;
   size_t nl = answer.find('\n');  // "path in the game's files\nheaders"
   if (nl != std::string::npos && readGameFile(answer.substr(0, nl), &bytes)) {
+    if (bytes.size() > 100000) settleLater();
     auto ab = v8::ArrayBuffer::New(iso, bytes.size());
     memcpy(abData(ab), bytes.data(), bytes.size());
     v8::Local<v8::Value> r[] = {v8::Integer::New(iso, 200), v8str(iso, answer.substr(nl + 1)), ab};
@@ -252,7 +253,9 @@ static void H_request(const v8::FunctionCallbackInfo<v8::Value>& a) {
 static void H_decodeImage(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   int id = (int)num(iso->GetCurrentContext(), a[0]);
-  if (a[1]->IsArrayBuffer()) {
+  if (a[1]->IsString()) {
+    pictureAskFile(id, str(iso, a[1]));
+  } else if (a[1]->IsArrayBuffer()) {
     auto b = a[1].As<v8::ArrayBuffer>();
     pictureAsk(id, abData(b), b->ByteLength());
   } else if (a[1]->IsArrayBufferView()) {

@@ -80,6 +80,7 @@ AudioContext.prototype.decodeAudioData = function (ab, ok, err) {
     };
     if (!(ab instanceof ArrayBuffer)) { setTimeoutInternal(function () { var f = audioPending[id]; delete audioPending[id]; f(false); }); return; }
     H.decodeAudio(id, ab);
+    if (ab.transfer) ab.transfer(0);   // detached, as the specification says: the page still holds it
   });
 };
 G.AudioContext = G.webkitAudioContext = AudioContext;

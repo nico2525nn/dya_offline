@@ -15,7 +15,7 @@ add_library(dyart SHARED
   present.cc frameloop.cc latestart.cc finger.cc framelog.cc                         # frames
   gl_binding.cc gl_state.cc gl_validate.cc gl_texture.cc gl_uniform.cc gl_query.cc gl_replay.cc  # WebGL
   canvas2d.cc c2d_style.cc c2d_path.cc c2d_text.cc c2d_draw.cc                       # Canvas 2D
-  gfx.cc compositor.cc sc.cc audio.cc threads.cc glq.cc)
+  images.cc settle.cc canvas_sleep.cc gfx.cc compositor.cc sc.cc audio.cc threads.cc glq.cc)
 target_include_directories(dyart PRIVATE ${V8_DIR}/include)
 target_compile_options(dyart PRIVATE -Wall -Wno-unused-parameter -fvisibility=hidden -O2)
 
@@ -36,11 +36,11 @@ if(V8_MONOLITH)
     target_compile_definitions(dyart PRIVATE DYA_V8_RECORD)
     target_link_libraries(dyart ${V8_DIR}/${ANDROID_ABI}/libclang_rt.profile.a)
   endif()
-  target_link_libraries(dyart v8monolith android nativewindow log EGL GLESv3 jnigraphics aaudio)
+  target_link_libraries(dyart v8monolith android nativewindow log EGL GLESv3 jnigraphics aaudio z)
 else()
   add_library(v8android SHARED IMPORTED)
   set_target_properties(v8android PROPERTIES IMPORTED_LOCATION ${V8_DIR}/lib/${ANDROID_ABI}/libv8android.so)
   # The prebuilt V8 is built with pointer compression and 31-bit Smis on 64-bit targets.
   target_compile_definitions(dyart PRIVATE V8_COMPRESS_POINTERS V8_31BIT_SMIS_ON_64BIT_ARCH)
-  target_link_libraries(dyart v8android android nativewindow log EGL GLESv3 jnigraphics aaudio)
+  target_link_libraries(dyart v8android android nativewindow log EGL GLESv3 jnigraphics aaudio z)
 endif()
