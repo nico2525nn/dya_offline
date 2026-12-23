@@ -120,6 +120,20 @@ def measure(seconds, panel):
             'shown95': sorted(span)[int(len(span) * .95)], 'interval': st.mean(gaps), 'late%': 100 * sum(g > 1.25 * st.median(gaps) for g in gaps) / len(gaps),
             'heard': st.median(t[1] - t[0] for t in touch), 'vsync': min(b[0] - a[0] for a, b in zip(fr, fr[1:]))}
 
+def only_the_game():
+    """Before any tap at fixed coordinates: the game must be on top. Play Protect asks to send an app it does not know to
+    Google (never: "送信しない"), the game offers a newer version (later: "あとで"); with anything else on top, stop."""
+    import re
+    for _ in range(6):
+        adb('shell', 'rm -f /data/local/tmp/ui.xml; uiautomator dump /data/local/tmp/ui.xml'); ui = adb('shell', 'cat', '/data/local/tmp/ui.xml')
+        m = re.search(r'text="(送信しない|あとで)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', ui)
+        if m:
+            print('dialog:', m[1], file=sys.stderr); x0, y0, x1, y1 = map(int, m.groups()[1:])
+            adb('shell', 'input', 'tap', str((x0 + x1) // 2), str((y0 + y1) // 2)); time.sleep(1); continue
+        top = adb('shell', 'dumpsys window | grep mCurrentFocus')
+        if 'jp.dya.offline/' in top: return
+        time.sleep(1)
+    sys.exit('not the game on top: ' + top.strip()[-150:])
 def to_bat(panel):
     adb('shell', 'am', 'force-stop', 'jp.dya.offline'); adb('shell', 'am', 'start', '-n', 'jp.dya.offline/.MainActivity')
     for _ in range(40):
@@ -128,7 +142,7 @@ def to_bat(panel):
             if js('typeof run_mode!=="undefined" && run_mode===1 ? "y" : "n"') == 'y': break
         except (OSError, RuntimeError): pass
     else: sys.exit('title not reached')
-    time.sleep(3)
+    time.sleep(3); only_the_game()
     w, h = (int(v) for v in adb('shell', 'wm', 'size').split()[-1].split('x'))
     pts = os.environ.get('LAB_TAPS', '540,1479;921,2415;921,2415')   # device px: title button, next, next
     for p in pts.split(';'):
