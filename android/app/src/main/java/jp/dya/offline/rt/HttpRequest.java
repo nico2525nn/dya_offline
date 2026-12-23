@@ -60,7 +60,7 @@ final class HttpRequest {
     Response send(String method, String url, String headers, byte[] body, boolean credentials) throws IOException {
         URL u = new URL(url);
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            if (!NetPolicy.allowsHttp(u)) throw new IOException("blocked");
+            if (NetPolicy.decide(u).answer != NetPolicy.Answer.NETWORK) throw new IOException("blocked");
             HttpURLConnection c = connector.open(u);
             try {
                 prepare(c, method, headers, body != null);

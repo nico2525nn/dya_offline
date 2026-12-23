@@ -15,7 +15,7 @@ struct Layer {
 
 struct Runtime {
   JavaVM* vm = nullptr;
-  jclass host = nullptr;  // jp.dya.offline.rt.Host (static callbacks)
+  jobject host = nullptr;  // the page's jp.dya.offline.rt.Host
   v8::Isolate* iso = nullptr;
   v8::Global<v8::Context> ctx;
   v8::Global<v8::Object> rtObj;  // globalThis.__rt (prelude entry points)
@@ -59,7 +59,7 @@ void afterTask();  // microtasks and V8's own tasks, after each entry into JavaS
 // ---- host_fns.cc: the __host object
 void installHostFns(v8::Isolate* iso, v8::Local<v8::Object> host);
 void hostFnsReset();
-void callHost(const char* name, const char* sig, ...);  // a static void method of Host
+void callHost(const char* name, const char* sig, ...);  // a void method of Host
 
 // ---- host_diag.cc: measurements (debuggable builds)
 void installDiagFns(v8::Isolate* iso, v8::Local<v8::Object> host);

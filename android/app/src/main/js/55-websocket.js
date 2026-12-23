@@ -9,14 +9,8 @@ function WebSocket(url) {
   this.extensions = '';
   this.binaryType = 'blob';
   this.bufferedAmount = 0;
-  var p = URLParts(abs);
   this._id = wsSeq++;
   sockets[this._id] = this;
-  if (p.protocol !== 'wss:' || p.hostname !== BOOT.socketHost) {
-    var self = this;
-    setTimeoutInternal(function () { self.readyState = 3; self.dispatchEvent(new Event('error')); var ev = new Event('close'); ev.code = 1006; ev.reason = ''; ev.wasClean = false; self.dispatchEvent(ev); delete sockets[self._id]; });
-    return;
-  }
   H.wsOpen(this._id, abs);
 }
 WebSocket.prototype = Object.create(EventTarget.prototype);

@@ -84,7 +84,7 @@ function parseHTML(html, parent, top) {
       for (var a in attrs) s.attributes[a] = attrs[a];
       cur().appendChild(s);
       if (attrs.src !== undefined) {
-        var abs = resolveURL(attrs.src), rel = localPath(abs);
+        var abs = resolveURL(attrs.src), rel = H.storedPath(abs);
         if (rel === null) { if (BOOT.debug) H.log(1, 'script not loaded: ' + abs.replace(/\?.*$/, '')); continue; }
         var code = H.readText(rel);
         if (code === null) { if (BOOT.debug) H.log(2, 'missing script ' + rel); continue; }

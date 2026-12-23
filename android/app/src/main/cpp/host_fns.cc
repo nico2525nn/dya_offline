@@ -60,13 +60,15 @@ static bool readGameFile(const std::string& rel, std::string* out) {
 
 // ---------------------------------------------------------------- calls to Host.java
 
-// Method IDs of Host's static callbacks, looked up once (name and sig are literals)
+// Method IDs of Host's callbacks, looked up once (name and sig are literals)
 static std::map<const char*, jmethodID> gMethods;
 
 static jmethodID hostMethod(JNIEnv* e, const char* name, const char* sig) {
   auto it = gMethods.find(name);
   if (it != gMethods.end()) return it->second;
-  jmethodID m = e->GetStaticMethodID(gRt->host, name, sig);
+  jclass c = e->GetObjectClass(gRt->host);
+  jmethodID m = e->GetMethodID(c, name, sig);
+  e->DeleteLocalRef(c);
   if (javaThrew(e, name) || !m) return nullptr;
   gMethods[name] = m;
   return m;
@@ -78,9 +80,24 @@ void callHost(const char* name, const char* sig, ...) {
   if (!m) return;
   va_list ap;
   va_start(ap, sig);
-  e->CallStaticVoidMethodV(gRt->host, m, ap);
+  e->CallVoidMethodV(gRt->host, m, ap);
   va_end(ap);
   javaThrew(e, name);
+}
+
+// A method of Host that returns a String (null too when it throws).
+static v8::Local<v8::Value> callHostString(v8::Isolate* iso, const char* name, const char* sig, ...) {
+  JNIEnv* e = env();
+  jmethodID m = hostMethod(e, name, sig);
+  if (!m) return v8::Null(iso);
+  va_list ap;
+  va_start(ap, sig);
+  jstring r = (jstring)e->CallObjectMethodV(gRt->host, m, ap);
+  va_end(ap);
+  if (javaThrew(e, name) || !r) return v8::Null(iso);
+  auto s = v8str(iso, fromJ(e, r));
+  e->DeleteLocalRef(r);
+  return s;
 }
 
 // ---------------------------------------------------------------- __host functions
@@ -165,19 +182,17 @@ static jbyteArray bytesOf(JNIEnv* e, v8::Isolate* iso, v8::Local<v8::Value> v) {
   return nullptr;
 }
 
-// Asynchronous file read (XHR to stored files): Host.readFileAsync(id, path) -> nFileDone
-static void H_readFileAsync(const v8::FunctionCallbackInfo<v8::Value>& a) {
+// storedPath(url): the game file behind it, for readText and readBinary, or null
+static void H_storedPath(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
-  std::string rel = str(iso, a[1]);
-  if (!safeRel(rel)) rel = "\x01";  // Java answers 404 for this
-  jstring p = jstr(e, rel);
-  callHost("readFileAsync", "(ILjava/lang/String;)V", (jint)num(iso->GetCurrentContext(), a[0]), p);
-  e->DeleteLocalRef(p);
+  jstring u = jstr(e, str(iso, a[0]));
+  a.GetReturnValue().Set(callHostString(iso, "storedPath", "(Ljava/lang/String;)Ljava/lang/String;", u));
+  e->DeleteLocalRef(u);
 }
 
-// HTTP(S) to the allowed online hosts: Host.http(id, method, url, headers "k: v\n...", body|null, credentials)
-static void H_http(const v8::FunctionCallbackInfo<v8::Value>& a) {
+// Any http(s) request; Host decides. request(id, method, url, headers "k: v\n...", body|null, credentials) -> nFileDone
+static void H_request(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
   jbyteArray body = a[4]->IsNullOrUndefined() ? nullptr : bytesOf(e, iso, a[4]);
@@ -186,7 +201,7 @@ static void H_http(const v8::FunctionCallbackInfo<v8::Value>& a) {
     return;
   }
   jstring m = jstr(e, str(iso, a[1])), u = jstr(e, str(iso, a[2])), h = jstr(e, str(iso, a[3]));
-  callHost("http", "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ)V",
+  callHost("request", "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ)V",
       (jint)num(iso->GetCurrentContext(), a[0]), m, u, h, body, (jboolean)a[5]->BooleanValue(iso));
   e->DeleteLocalRef(m);
   e->DeleteLocalRef(u);
@@ -241,18 +256,10 @@ static void H_dialog(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
   jstring msg = jstr(e, str(iso, a[1])), def = jstr(e, a[2]->IsNullOrUndefined() ? "" : str(iso, a[2]));
-  jmethodID m = hostMethod(e, "dialog", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
-  jstring r =
-      !m ? nullptr
-         : (jstring)e->CallStaticObjectMethod(gRt->host, m, (jint)num(iso->GetCurrentContext(), a[0]), msg, def);
-  if (javaThrew(e, "dialog")) r = nullptr;
-  if (r)
-    a.GetReturnValue().Set(v8str(iso, fromJ(e, r)));
-  else
-    a.GetReturnValue().SetNull();
+  a.GetReturnValue().Set(callHostString(iso, "dialog", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+      (jint)num(iso->GetCurrentContext(), a[0]), msg, def));
   e->DeleteLocalRef(msg);
   e->DeleteLocalRef(def);
-  if (r) e->DeleteLocalRef(r);
 }
 
 // Canvases
@@ -449,8 +456,8 @@ void installHostFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "eval", H_eval);
   setFn(iso, host, "requestFrame", H_requestFrame);
   setFn(iso, host, "setWake", H_setWake);
-  setFn(iso, host, "readFileAsync", H_readFileAsync);
-  setFn(iso, host, "http", H_http);
+  setFn(iso, host, "storedPath", H_storedPath);
+  setFn(iso, host, "request", H_request);
   setFn(iso, host, "decodeImage", H_decodeImage);
   setFn(iso, host, "wsOpen", H_wsOpen);
   setFn(iso, host, "wsSend", H_wsSend);

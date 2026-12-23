@@ -79,8 +79,9 @@ Under `android/app/src/main`:
   (measurement), shared through `runtime.h`. WebGL: `gl_binding.cc` and
   `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`). Canvas 2D: `canvas2d.cc`
   (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`). `glq.h` is generated
-  (`tools/glqgen.py`).
-- `java/.../rt/`: `NativeRuntime` (threads, frames, input), `Host` (what native code calls),
+  (`tools/glqgen.py`); the rest is formatted with `clang-format` (`cpp/.clang-format`).
+- `java/.../rt/`: `NativeRuntime` (threads, frames, input), `Host` (what native code calls; one per
+  page, its threads and sockets end with it),
   `HttpRequest`, `WsClient` over `WsFrames`, `AudioDecoder`, `TextRenderer`, `Boot`, `TouchQueue`.
 - `java/.../`: `MainActivity` puts `SetupPanel`, `GameWebView`, `UpdatePrompt`, `ShareLinks` and
   the engines together; `NetPolicy` and `StoredFiles` are used by both engines.
@@ -150,8 +151,9 @@ order on the JVM. Run it, and the pixel comparison below, before a release.
   arbitrary sites, so an attack needs dya.jp (or the online servers' data) to be compromised.
 - The network rules are enforced in Java, not in JavaScript, and are written down once, in
   `NetPolicy`: https to three online hosts and one WebSocket server, port 443 only, checked again
-  for every redirect. The WebView's Content-Security-Policy and the prelude's host list come from
-  the same constants. Local files are read only from the game directory (canonical paths), and
+  for every redirect. `NetPolicy.decide` is asked for every request of both engines; the prelude
+  decides nothing and hands every http(s) request to `Host`. The WebView's Content-Security-Policy is
+  made from the same constants. Local files are read only from the game directory (canonical paths), and
   everything else is refused. The page cannot reach the host interface objects directly in release
   builds.
 - The bundled V8 is 16.0.141.28, the stable branch of Chrome 160 at the time of the build. It

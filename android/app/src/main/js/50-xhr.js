@@ -1,18 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ------------------------------------------------------------------ XMLHttpRequest
-// Stored files (https://dya.jp/d11/...) come from app storage; other dya.jp URLs answer an empty
-// 204 like the WebView's interceptor; the online hosts (NetPolicy.java, given by Boot) go to the
-// network, where Java checks them again; anything else fails as the page's CSP makes it fail.
+// The page's own blob: and data: URLs are answered here. Every http(s) request goes to Host.java, where
+// NetPolicy decides: a stored file, an empty answer, the network, or an error.
 var xhrs = {}, xhrSeq = 1;
-var ONLINE_HOSTS = {};
-BOOT.onlineHosts.forEach(function (h) { ONLINE_HOSTS[h] = true; });
-function requestKind(abs) {
-  var p = URLParts(abs);
-  if (p.protocol !== 'https:' && p.protocol !== 'http:') return abs.indexOf('blob:') === 0 ? 'blob' : abs.indexOf('data:') === 0 ? 'data' : 'fail';
-  if (p.hostname === 'dya.jp') return p.protocol === 'https:' ? (localPath(abs) !== null ? 'file' : 'blocked') : 'fail';
-  if (ONLINE_HOSTS[p.hostname] === true && p.protocol === 'https:') return 'net';
-  return 'fail';
-}
 function XMLHttpRequest() {
   this.readyState = 0;
   this.status = 0;
@@ -102,12 +92,12 @@ XMLHttpRequest.prototype.send = function (body) {
   var self = this;
   if (this.readyState !== 1 || this._sent) throw domError('InvalidStateError', 'send: the request is not open');
   this._sent = true;
-  var kind = requestKind(this._url), gen = this._gen;
+  var kind = /^(blob|data|https?):/i.exec(this._url), gen = this._gen;
+  kind = kind && kind[1].toLowerCase();
   function later(fn) { setTimeoutInternal(function () { if (self._gen === gen) fn(); }); }
   this._fire('loadstart', { loaded: 0, total: 0, lengthComputable: false });
   if (this._gen !== gen) return;   // opened again or aborted by a loadstart handler
-  if (kind === 'fail') { later(function () { self._end('error'); }); return; }
-  if (kind === 'blocked') { later(function () { self._done(204, 'Access-Control-Allow-Origin: https://dya.jp\r\nCache-Control: no-store\r\nContent-Type: text/plain', new ArrayBuffer(0)); }); return; }
+  if (!kind) { later(function () { self._end('error'); }); return; }
   if (kind === 'blob' || kind === 'data') {
     var bytes = kind === 'blob' ? (blobStore[this._url] ? blobStore[this._url]._bytes : null) : dataURLBytes(this._url);
     later(function () {
@@ -118,38 +108,34 @@ XMLHttpRequest.prototype.send = function (body) {
   }
   var id = this._id = xhrSeq++;
   xhrs[id] = this;
-  if (kind === 'file') {
-    H.readFileAsync(id, localPath(this._url));
-  } else {
-    var data = null, type = null, headers = this._headers.slice();
-    if (body !== undefined && body !== null && this._method !== 'GET' && this._method !== 'HEAD') {
-      if (body instanceof FormData) {
-        var boundary = '----WebKitFormBoundary' + Math.random().toString(36).slice(2, 18);
-        var s = '';
-        // names are escaped and line breaks normalized like browsers do (HTML, multipart/form-data)
-        var esc = function (n) { return crlf(n).replace(/\r\n/g, '%0D%0A').replace(/"/g, '%22'); };
-        var crlf = function (t) { return String(t).replace(/\r\n|\r|\n/g, '\r\n'); };
-        body._l.forEach(function (p) { s += '--' + boundary + '\r\nContent-Disposition: form-data; name="' + esc(p[0]) + '"\r\n\r\n' + crlf(p[1]) + '\r\n'; });
-        s += '--' + boundary + '--\r\n';
-        data = H.utf8Encode(s);
-        type = 'multipart/form-data; boundary=' + boundary;
-      } else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
-        data = toBytes(body);
-      } else if (body instanceof Blob) {
-        data = body._bytes;
-      } else if (body instanceof URLSearchParams) {
-        data = H.utf8Encode(body.toString());
-        type = 'application/x-www-form-urlencoded;charset=UTF-8';
-      } else {
-        data = H.utf8Encode(String(body));
-        type = 'text/plain;charset=UTF-8';
-      }
+  var data = null, type = null, headers = this._headers.slice();
+  if (body !== undefined && body !== null && this._method !== 'GET' && this._method !== 'HEAD') {
+    if (body instanceof FormData) {
+      var boundary = '----WebKitFormBoundary' + Math.random().toString(36).slice(2, 18);
+      var s = '';
+      // names are escaped and line breaks normalized like browsers do (HTML, multipart/form-data)
+      var esc = function (n) { return crlf(n).replace(/\r\n/g, '%0D%0A').replace(/"/g, '%22'); };
+      var crlf = function (t) { return String(t).replace(/\r\n|\r|\n/g, '\r\n'); };
+      body._l.forEach(function (p) { s += '--' + boundary + '\r\nContent-Disposition: form-data; name="' + esc(p[0]) + '"\r\n\r\n' + crlf(p[1]) + '\r\n'; });
+      s += '--' + boundary + '--\r\n';
+      data = H.utf8Encode(s);
+      type = 'multipart/form-data; boundary=' + boundary;
+    } else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+      data = toBytes(body);
+    } else if (body instanceof Blob) {
+      data = body._bytes;
+    } else if (body instanceof URLSearchParams) {
+      data = H.utf8Encode(body.toString());
+      type = 'application/x-www-form-urlencoded;charset=UTF-8';
+    } else {
+      data = H.utf8Encode(String(body));
+      type = 'text/plain;charset=UTF-8';
     }
-    if (type && !headers.some(function (h) { return h[0].toLowerCase() === 'content-type'; })) headers.push(['Content-Type', type]);
-    try {
-      H.http(id, this._method, this._url, headers.map(function (h) { return h[0] + ': ' + h[1]; }).join('\n'), data, !!this.withCredentials);
-    } catch (e) { this._drop(); throw e; }   // no memory for the body
   }
+  if (type && !headers.some(function (h) { return h[0].toLowerCase() === 'content-type'; })) headers.push(['Content-Type', type]);
+  try {
+    H.request(id, this._method, this._url, headers.map(function (h) { return h[0] + ': ' + h[1]; }).join('\n'), data, !!this.withCredentials);
+  } catch (e) { this._drop(); throw e; }   // no memory for the body
   if (this.timeout > 0) {
     var to = this.timeout;
     G.setTimeout(function () { if (self._id === id) { self._drop(); self._end('timeout'); } }, to);

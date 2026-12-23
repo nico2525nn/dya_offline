@@ -33,9 +33,10 @@ float measure(const std::string& text, float px, bool bold, float letter) {
   auto it = gMeasure.find(k);
   if (it != gMeasure.end()) return it->second;
   JNIEnv* e = env();
-  if (!gMeasureId) gMeasureId = e->GetStaticMethodID(hostClass(), "measureText", "(Ljava/lang/String;FZF)F");
+  if (!gMeasureId)
+    gMeasureId = e->GetMethodID(e->GetObjectClass(hostObject()), "measureText", "(Ljava/lang/String;FZF)F");
   jstring s = jstr(e, text);
-  float w = e->CallStaticFloatMethod(hostClass(), gMeasureId, s, px, (jboolean)bold, letter);
+  float w = e->CallFloatMethod(hostObject(), gMeasureId, s, px, (jboolean)bold, letter);
   e->DeleteLocalRef(s);
   if (javaThrew(e, "measureText")) return 0;  // not cached: it may work next time
   if (gMeasure.size() > 8192) gMeasure.clear();
@@ -56,10 +57,11 @@ TextEntry textEntry(const std::string& text, float px, bool bold, float letter, 
   if (it != gText.end()) return it->second;
   JNIEnv* e = env();
   if (!gRasterId)
-    gRasterId = e->GetStaticMethodID(hostClass(), "rasterText", "(Ljava/lang/String;FZFFF[F)Landroid/graphics/Bitmap;");
+    gRasterId = e->GetMethodID(
+        e->GetObjectClass(hostObject()), "rasterText", "(Ljava/lang/String;FZFFF[F)Landroid/graphics/Bitmap;");
   jstring s = jstr(e, text);
   jfloatArray meta = e->NewFloatArray(2);
-  jobject bmp = e->CallStaticObjectMethod(hostClass(), gRasterId, s, px, (jboolean)bold, letter, fx, fy, meta);
+  jobject bmp = e->CallObjectMethod(hostObject(), gRasterId, s, px, (jboolean)bold, letter, fx, fy, meta);
   e->DeleteLocalRef(s);
   TextEntry t;
   if (javaThrew(e, "rasterText")) {

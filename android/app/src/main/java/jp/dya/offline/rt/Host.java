@@ -21,79 +21,108 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 import jp.dya.offline.NetPolicy;
 import jp.dya.offline.StoredFiles;
 
 /**
- * Platform services for libdyart: the static methods native code calls on the JS thread (looked up by
- * name, host_fns.cc). Slow work runs on worker threads and reports back on the JS thread; what it
- * does is in HttpRequest, WsClient, AudioDecoder and TextRenderer.
+ * Platform services for one page: the methods native code calls on the JS thread (looked up by name,
+ * host_fns.cc). Slow work runs on worker threads and reports back on the JS thread; what it does is in
+ * HttpRequest, WsClient, AudioDecoder and TextRenderer. Threads and sockets end with the page (close).
  */
 public final class Host {
 
     private static final String TAG = "DYART";
-    private static volatile NativeRuntime rt;
-    private static final ExecutorService io = Executors.newFixedThreadPool(3);
-    private static final ExecutorService decode = Executors.newFixedThreadPool(2);
-    private static final Map<Integer, WsClient> sockets = new HashMap<>();
+    private final NativeRuntime rt;
+    private final Boot boot;
+    private final File siteDir;
+    // slow servers do not hold up stored files
+    private final ExecutorService network = Executors.newFixedThreadPool(3);
+    private final ExecutorService files = Executors.newFixedThreadPool(2);
+    private final ExecutorService decode = Executors.newFixedThreadPool(2);
+    private final Map<Integer, WsClient> sockets = new HashMap<>();
+    private boolean closed;   // guarded by sockets
 
-    private Host() { }
+    Host(NativeRuntime rt, Boot boot, File siteDir) {
+        this.rt = rt;
+        this.boot = boot;
+        this.siteDir = siteDir;
+    }
 
-    static void attach(NativeRuntime r) { rt = r; }
-    static void detach(NativeRuntime r) {
-        if (rt == r) rt = null;
+    /** The page is over (UI thread; the JS thread may still be busy with it). */
+    void close() {
         synchronized (sockets) {
+            closed = true;
             for (WsClient c : sockets.values()) c.close();
             sockets.clear();
+        }
+        network.shutdown();
+        files.shutdown();
+        decode.shutdown();
+    }
+
+    /** After close() nobody waits for the answer. */
+    private static void run(ExecutorService threads, Runnable work) {
+        try {
+            threads.execute(work);
+        } catch (RejectedExecutionException e) {
+            Log.d(TAG, "the page is over");
         }
     }
 
     // ------------------------------------------------------------ frames, timers
 
-    static void requestFrame() { NativeRuntime r = rt; if (r != null) r.requestFrame(); }
-    static void setWake(double delayMs) { NativeRuntime r = rt; if (r != null) r.setWake(delayMs); }
+    void requestFrame() { rt.requestFrame(); }
+    void setWake(double delayMs) { rt.setWake(delayMs); }
 
     // ------------------------------------------------------------ files and network
 
-    /** XHR to a stored game file: 200 with the bytes, or 404 (like the WebView's interceptor). */
-    static void readFileAsync(int id, String rel) {
-        final NativeRuntime r = rt;
-        if (r == null) return;
-        io.execute(() -> {
-            byte[] body = readGameFile(r, rel);
-            String headers = "Access-Control-Allow-Origin: " + NetPolicy.ORIGIN + "\r\nCache-Control: no-store\r\nContent-Type: " + StoredFiles.mimeTypeFor(rel);
-            r.post(() -> NativeRuntime.nFileDone(id, body != null ? 200 : 404, headers, body != null ? body : new byte[0]));
+    /** The stored game file behind a URL (scripts, images: read at once by native code), or null. */
+    String storedPath(String url) {
+        NetPolicy.Route route = NetPolicy.decide(url).route;
+        return route != null && !route.manual ? route.path : null;
+    }
+
+    /** Every http(s) request of the page; NetPolicy says what becomes of it. Status 0 is a network error. */
+    void request(int id, String method, String url, String headers, byte[] body, boolean credentials) {
+        NetPolicy.Decision d = NetPolicy.decide(url);
+        run(d.answer == NetPolicy.Answer.NETWORK ? network : files, () -> {
+            HttpRequest.Response r;
+            try {
+                r = answer(d, method, url, headers, body, credentials);
+            } catch (IOException | RuntimeException e) {   // Runtime: HttpURLConnection refuses a method or header
+                Log.d(TAG, "http failed: " + e.getClass().getSimpleName());
+                r = new HttpRequest.Response(0, "", null);
+            }
+            final HttpRequest.Response done = r;
+            rt.post(() -> NativeRuntime.nFileDone(id, done.status, done.headers, done.body));
         });
     }
 
-    private static byte[] readGameFile(NativeRuntime r, String rel) {
-        File f = StoredFiles.resolveInside(new File(r.siteDir, "game"), rel);
-        if (f == null || !f.isFile()) return null;
-        try (InputStream in = new FileInputStream(f)) {
-            return StoredFiles.readAll(in);
-        } catch (IOException e) {
-            Log.w(TAG, "cannot read a stored file: " + e.getClass().getSimpleName());
-            return null;
+    private HttpRequest.Response answer(NetPolicy.Decision d, String method, String url, String headers, byte[] body, boolean credentials) throws IOException {
+        switch (d.answer) {
+            case STORED: {
+                File f = StoredFiles.find(siteDir, d.route);
+                if (f == null) return own(404, "text/plain", new byte[0]);
+                try (InputStream in = new FileInputStream(f)) {
+                    return own(200, StoredFiles.mimeTypeFor(d.route.path), StoredFiles.readAll(in));
+                }
+            }
+            case EMPTY:
+                return own(204, "text/plain", new byte[0]);
+            case NETWORK:
+                return new HttpRequest(boot.userAgent, Boot.acceptLanguage(), WEBVIEW_COOKIES, u -> (HttpURLConnection) u.openConnection())
+                        .send(method, url, headers, body, credentials);
+            default:
+                throw new IOException("blocked");
         }
     }
 
-    /** XHR to the online hosts (NetPolicy); status 0 is a network error. */
-    static void http(int id, String method, String url, String headers, byte[] body, boolean credentials) {
-        final NativeRuntime r = rt;
-        if (r == null) return;
-        HttpRequest request = new HttpRequest(Boot.userAgent, Boot.acceptLanguage(), WEBVIEW_COOKIES, u -> (HttpURLConnection) u.openConnection());
-        io.execute(() -> {
-            HttpRequest.Response done;
-            try {
-                done = request.send(method, url, headers, body, credentials);
-            } catch (IOException | RuntimeException e) {   // Runtime: HttpURLConnection refuses a method or header
-                Log.d(TAG, "http failed: " + e.getClass().getSimpleName());
-                done = new HttpRequest.Response(0, "", null);
-            }
-            final HttpRequest.Response d = done;
-            r.post(() -> NativeRuntime.nFileDone(id, d.status, d.headers, d.body));
-        });
+    /** An answer from the app itself, like the WebView's interceptor gives. */
+    private static HttpRequest.Response own(int status, String type, byte[] body) {
+        return new HttpRequest.Response(status,
+                "Access-Control-Allow-Origin: " + NetPolicy.ORIGIN + "\r\nCache-Control: no-store\r\nContent-Type: " + type, body);
     }
 
     private static final HttpRequest.Cookies WEBVIEW_COOKIES = new HttpRequest.Cookies() {
@@ -107,12 +136,10 @@ public final class Host {
     // ------------------------------------------------------------ images
 
     /** Decodes with the platform's Skia decoders, unpremultiplied RGBA in sRGB (like the browser). */
-    static void decodeImage(int id, byte[] data) {
-        final NativeRuntime r = rt;
-        if (r == null) return;
-        decode.execute(() -> {
+    void decodeImage(int id, byte[] data) {
+        run(decode, () -> {
             Bitmap b = data != null ? decodeRgba(data) : null;
-            r.post(() -> {
+            rt.post(() -> {
                 NativeRuntime.nImageDone(id, b);   // null: the image is broken
                 if (b != null) b.recycle();
             });
@@ -139,21 +166,19 @@ public final class Host {
 
     // ------------------------------------------------------------ text (Canvas2D fillText / measureText)
 
-    static float measureText(String text, float px, boolean bold, float letter) {
+    float measureText(String text, float px, boolean bold, float letter) {
         return TextRenderer.measure(text, px, bold, letter);
     }
 
-    static Bitmap rasterText(String text, float px, boolean bold, float letter, float fx, float fy, float[] meta) {
+    Bitmap rasterText(String text, float px, boolean bold, float letter, float fx, float fy, float[] meta) {
         return TextRenderer.rasterize(text, px, bold, letter, fx, fy, meta);
     }
 
     // ------------------------------------------------------------ audio
 
     /** gen: the page the decode belongs to; native code drops results for an older one. */
-    static void decodeAudio(int id, int gen, byte[] data) {
-        final NativeRuntime r = rt;
-        if (r == null) return;
-        decode.execute(() -> {
+    void decodeAudio(int id, int gen, byte[] data) {
+        run(decode, () -> {
             boolean ok = false;
             try {
                 AudioDecoder.Pcm pcm = AudioDecoder.decode(data);
@@ -163,50 +188,50 @@ public final class Host {
                 Log.w(TAG, "audio not decoded", e);
             }
             final String result = id + "," + (ok ? "1" : "0");
-            r.post(() -> NativeRuntime.nEvent("audio", result));
+            rt.post(() -> NativeRuntime.nEvent("audio", result));
         });
     }
 
     // ------------------------------------------------------------ WebSocket
 
-    static void wsOpen(int id, String url) {
-        final NativeRuntime r = rt;
-        if (r == null) return;
-        WsClient c = new WsClient(id, url, Boot.userAgent, Boot.acceptLanguage(), (sid, type, data) -> r.post(() -> {
+    void wsOpen(int id, String url) {
+        WsClient c = new WsClient(id, url, boot.userAgent, Boot.acceptLanguage(), (sid, type, data) -> rt.post(() -> {
             if (type == WsClient.CLOSE) synchronized (sockets) { sockets.remove(sid); }
             NativeRuntime.nWsEvent(sid, type, data);
         }));
-        synchronized (sockets) { sockets.put(id, c); }
+        synchronized (sockets) {
+            if (closed) return;
+            sockets.put(id, c);
+        }
         c.connect();
     }
 
-    private static WsClient socket(int id) {
+    private WsClient socket(int id) {
         synchronized (sockets) { return sockets.get(id); }
     }
 
-    static void wsSend(int id, String data) {
+    void wsSend(int id, String data) {
         WsClient c = socket(id);
         if (c != null) c.send(data);
     }
 
-    static void wsClose(int id) {
+    void wsClose(int id) {
         WsClient c = socket(id);
         if (c != null) c.closeGracefully();
     }
 
     // ------------------------------------------------------------ cookies, navigation, dialogs
 
-    static void saveCookies(String json) { Boot.saveCookies(json); }
+    void saveCookies(String json) { boot.saveCookies(json); }
 
-    static void navigate(String url) {
-        final NativeRuntime r = rt;
-        if (r != null) r.postUi(() -> r.shell.onNavigate(url));
+    void navigate(String url) {
+        rt.postUi(() -> rt.shell.onNavigate(url));
     }
 
     /** alert (0), confirm (1), prompt (2): blocks the JS thread like the WebView does. Null: cancelled. */
-    static String dialog(int kind, String message, String def) {
+    String dialog(int kind, String message, String def) {
         final NativeRuntime r = rt;
-        if (r == null || r.closing) return null;
+        if (r.closing) return null;
         final String[] result = {null};
         final CountDownLatch done = new CountDownLatch(1);
         r.dialogWait = done;

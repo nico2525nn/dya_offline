@@ -14,14 +14,6 @@ function resolveURL(u) {
   if (/\/$/.test(u)) parts.push('');
   return 'https://dya.jp' + parts.join('/');
 }
-// A stored game file for an https://dya.jp/d11/ URL, else null
-function localPath(abs) {
-  var m = /^https:\/\/dya\.jp\/d11\/([^?#]*)/i.exec(abs);
-  if (!m) return null;
-  var p;
-  try { p = decodeURIComponent(m[1]); } catch (e) { return null; }   // malformed escapes name no file
-  return p === '' ? 'index.html' : p;
-}
 function navigate(url) {
   var abs = resolveURL(url);
   if (/^javascript:/i.test(abs)) { try { indirectEval(decodeURIComponent(abs.slice(11))); } catch (e) { reportError(e); } return; }

@@ -58,6 +58,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     /** A fetch or install is running (or about to) for this Activity. */
     private boolean busy = false;
     private boolean debuggable = false;
+    private String runtimeDiag;   // measurement switches for the native runtime (applyDebugExtras)
 
     private FrameLayout root;
     private SetupPanel setup;
@@ -266,7 +267,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     private void applyDebugExtras(Intent intent) {
         if (!debuggable || intent == null) return;
         String diag = intent.getStringExtra("dyart_diag");
-        if (diag != null) Boot.setDiag(diag);
+        if (diag != null) runtimeDiag = diag;
         String engine = intent.getStringExtra("engine");
         if ("native".equals(engine) || "webview".equals(engine)) prefs().edit().putString(PREF_ENGINE, engine).apply();
     }
@@ -298,7 +299,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
             public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                 if (r - l <= 0 || b - t <= 0) return;
                 v.removeOnLayoutChangeListener(this);
-                if (runtime == rt) rt.start(Boot.build(MainActivity.this, r - l, b - t, isOnline(), debuggable, url), debuggable);
+                if (runtime == rt) rt.start(new Boot(MainActivity.this, r - l, b - t, isOnline(), debuggable, url, runtimeDiag), debuggable);
             }
         });
     }

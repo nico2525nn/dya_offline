@@ -25,6 +25,12 @@ public final class StoredFiles {
         }
     }
 
+    /** The file a route leads to, in the installed copy at siteDir; null when there is none. */
+    public static File find(File siteDir, NetPolicy.Route route) {
+        File file = resolveInside(new File(siteDir, route.manual ? "manual" : "game"), route.path);
+        return file != null && file.isFile() ? file : null;
+    }
+
     public static String mimeTypeFor(String path) {
         String p = path.toLowerCase(Locale.ROOT);
         if (p.endsWith(".html") || p.endsWith(".htm")) return "text/html";

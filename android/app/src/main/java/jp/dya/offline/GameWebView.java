@@ -127,8 +127,13 @@ final class GameWebView {
         return route != null && route.manual;
     }
 
+    private static NetPolicy.Decision decide(Uri uri) {
+        return NetPolicy.decide(uri.getScheme(), uri.getHost(), uri.getPort(), uri.getPath());
+    }
+
+    /** The stored page or file behind the address, or null. */
     static NetPolicy.Route route(Uri uri) {
-        return NetPolicy.route(uri.getScheme(), uri.getHost(), uri.getPath());
+        return decide(uri).route;
     }
 
     void destroy() {
@@ -163,10 +168,9 @@ final class GameWebView {
 
     /** Serves a stored file. Nothing under dya.jp is ever fetched over the network here. */
     private WebResourceResponse serve(NetPolicy.Route route) {
-        String rel = route.path.isEmpty() || route.path.endsWith("/") ? route.path + "index.html" : route.path;
-        File file = StoredFiles.resolveInside(route.manual ? SiteSync.manualDir(activity) : SiteSync.gameDir(activity), rel);
-        if (file == null || !file.isFile()) return empty(404);
-        String mime = StoredFiles.mimeTypeFor(rel);
+        File file = StoredFiles.find(SiteSync.siteDir(activity), route);
+        if (file == null) return empty(404);
+        String mime = StoredFiles.mimeTypeFor(route.path);
         Map<String, String> headers = headers();
         if (mime.equals("text/html")) headers.put("Content-Security-Policy", NetPolicy.contentSecurityPolicy());
         try {
@@ -187,10 +191,10 @@ final class GameWebView {
             String scheme = uri.getScheme();
             // data:, blob: and about: stay inside the WebView
             if (!"https".equals(scheme) && !"http".equals(scheme)) return null;
-            NetPolicy.Route route = route(uri);
-            if (route != null) return serve(route);
+            NetPolicy.Decision d = decide(uri);
+            if (d.answer == NetPolicy.Answer.STORED) return serve(d.route);
             // other pages of the site (telemetry), ads, analytics and everything else: default deny
-            return NetPolicy.allowsHttp(scheme, uri.getHost(), uri.getPort()) ? null : blocked(uri);
+            return d.answer == NetPolicy.Answer.NETWORK ? null : blocked(uri);
         }
 
         @Override

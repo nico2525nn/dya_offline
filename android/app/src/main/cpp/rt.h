@@ -242,7 +242,7 @@ void audioReset();
 Canvas* canvasById(int id);
 Image* imageById(int id);
 JNIEnv* env();
-jclass hostClass();
+jobject hostObject();  // the page's Host (Java)
 // After a call into Java: true (logged and cleared) if it threw. Any further JNI call with an
 // exception pending ends the process.
 bool javaThrew(JNIEnv* e, const char* what);

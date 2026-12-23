@@ -4,7 +4,6 @@ package jp.dya.offline.rt;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
-import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -15,10 +14,24 @@ import jp.dya.offline.StoredFiles;
 public final class PolicyTest {
     public static void main(String[] args) throws Exception {
         for (String u : new String[] {"https://db.dya.jp/x", "https://SV2.splaxserver.net:443/chat", "https://play.splax.net/dya/ip_chk2.php"})
-            T.ok(NetPolicy.allowsHttp(new URL(u)), "allowed " + u);
-        for (String u : new String[] {"http://db.dya.jp/", "https://db.dya.jp:8443/", "https://dya.jp/", "https://evil.example/", "https://db.dya.jp.evil.example/",
-                "https://xdb.dya.jp/", "https://db.dya.jp@evil.example/"})
-            T.ok(!NetPolicy.allowsHttp(new URL(u)), "refused " + u);
+            T.eq(NetPolicy.Answer.NETWORK, NetPolicy.decide(u).answer, "allowed " + u);
+        for (String u : new String[] {"http://db.dya.jp/", "https://db.dya.jp:8443/", "https://evil.example/", "https://db.dya.jp.evil.example/",
+                "https://xdb.dya.jp/", "https://db.dya.jp@evil.example/", "https://dya.jp@evil.example/d11/m.html", "http://dya.jp/d11/m.html",
+                "https://dya.jp:8443/d11/m.html", "https://dya.jp.evil.example/d11/m.html", "https:///d11/m.html", "file:///d11/m.html", "ftp://db.dya.jp/", "nonsense", ""})
+            T.eq(NetPolicy.Answer.REFUSED, NetPolicy.decide(u).answer, "refused " + u);
+        for (String u : new String[] {"https://dya.jp/", "https://dya.jp/cgi/log", "https://dya.jp/gk/oraaq1.cgi", "https://dya.jp/d11", "https://dya.jp/d11/%E0%A4%A", "https://dya.jp/manuals/x"})
+            T.eq(NetPolicy.Answer.EMPTY, NetPolicy.decide(u).answer, "nothing stored " + u);
+        String[][] stored = {{"https://dya.jp/d11/m.html?a=1#b", "m.html"}, {"https://DYA.jp:443/d11/images/a%20b+c.png", "images/a b+c.png"}, {"https://dya.jp/d11/", "index.html"},
+                {"https://dya.jp/d11/x/", "x/index.html"}, {"https://dya.jp/d11/%2e%2e/x", "../x"}};   // resolveInside refuses the last
+        for (String[] s : stored) {
+            NetPolicy.Decision d = NetPolicy.decide(s[0]);
+            T.eq(NetPolicy.Answer.STORED, d.answer, "stored " + s[0]);
+            T.ok(!d.route.manual && d.route.path.equals(s[1]), "stored as " + d.route.path);
+        }
+        for (String u : new String[] {"https://dya.jp/manual", "https://dya.jp/manual/", "https://dya.jp/manual/index.html"}) {
+            NetPolicy.Decision d = NetPolicy.decide(u);
+            T.ok(d.answer == NetPolicy.Answer.STORED && d.route.manual && d.route.path.equals("index.html"), "manual " + u);
+        }
         T.ok(NetPolicy.allowedSocket("wss://sv2.splaxserver.net/socket.io/1/websocket/x?a=1") != null, "socket");
         T.ok(NetPolicy.allowedSocket("wss://sv2.splaxserver.net:443/") != null, "socket with its port");
         for (String u : new String[] {"ws://sv2.splaxserver.net/", "wss://db.dya.jp/", "wss://play.splax.net/", "wss://sv2.splaxserver.net:80/", "wss://a b/", "nonsense"})

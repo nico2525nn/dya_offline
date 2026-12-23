@@ -37,7 +37,7 @@ JNIEnv* env() {
   return e;
 }
 
-jclass hostClass() { return gRt->host; }
+jobject hostObject() { return gRt->host; }
 
 void markDirty() { gRt->dirty = true; }
 
@@ -147,8 +147,8 @@ static bool startV8(AAssetManager* am, int workers) {
 }
 
 // boot: the JSON the prelude reads. debug: the app is debuggable. v8Workers: V8's worker pool (0: default).
-JNIEXPORT jboolean JNICALL RTFN(nCreate)(
-    JNIEnv* e, jclass, jobject assets, jstring siteDir, jfloat density, jstring boot, jboolean debug, jint v8Workers) {
+JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobject host, jstring siteDir,
+    jfloat density, jstring boot, jboolean debug, jint v8Workers) {
   // One runtime per process: a previous one that is still alive (its thread blocked) is not
   // reused from another thread; the caller falls back to the WebView.
   if (gRt) {
@@ -168,8 +168,7 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(
   }
   gRt = new Runtime();
   gRt->vm = gVm;
-  jclass hc = e->FindClass("jp/dya/offline/rt/Host");
-  gRt->host = (jclass)e->NewGlobalRef(hc);
+  gRt->host = e->NewGlobalRef(host);
   gRt->density = density;
   gRt->siteDir = fromJ(e, siteDir);
   gRt->t0 = monoMs();
@@ -184,13 +183,13 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(
   ctx->Enter();
   auto iso = gRt->iso;
   std::string bootJson = fromJ(e, boot);
-  auto host = v8::Object::New(iso);
-  installHostFns(iso, host);
-  if (gDebugLog) installDiagFns(iso, host);
-  installWebGL(iso, host);
-  installCanvas2D(iso, host);
-  installAudio(iso, host);
-  ctx->Global()->Set(ctx, v8str(iso, "__host"), host).Check();
+  auto api = v8::Object::New(iso);
+  installHostFns(iso, api);
+  if (gDebugLog) installDiagFns(iso, api);
+  installWebGL(iso, api);
+  installCanvas2D(iso, api);
+  installAudio(iso, api);
+  ctx->Global()->Set(ctx, v8str(iso, "__host"), api).Check();
   // boot parameters (JSON) for the prelude
   ctx->Global()->Set(ctx, v8str(iso, "__boot"), v8str(iso, bootJson)).Check();
   std::string prelude = readAsset(am, "runtime/prelude.js");

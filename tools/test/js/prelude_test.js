@@ -8,7 +8,7 @@ const path = require('path');
 
 const source = execFileSync(path.join(__dirname, '../../prelude.sh'), { encoding: 'utf8' });
 
-function page(boot) {
+function page(boot, hostToo) {
   const calls = [];
   let now = 0;
   const host = new Proxy({
@@ -16,11 +16,11 @@ function page(boot) {
     utf8Encode: (s) => ctx.eval('Uint8Array').from(Buffer.from(s, 'utf8')),
     utf8Decode: (b) => Buffer.from(b).toString('utf8'),
     canvasCreate: () => 1, readText: () => null, WebGLRenderingContext: function () {}, CanvasRenderingContext2D: function () {},
-    http: (id, method, url, headers, body, credentials) => { calls.push({ id, method, url, headers: headers.split('\n').filter(Boolean), body: body && Buffer.from(body).toString('utf8'), credentials }); },
+    request: (id, method, url, headers, body, credentials) => { calls.push({ id, method, url, headers: headers.split('\n').filter(Boolean), body: body && Buffer.from(body).toString('utf8'), credentials }); },
+    ...hostToo,
   }, { get: (t, k) => t[k] || ((...a) => { calls.push({ fn: k, a }); }) });
   const ctx = vm.createContext({ __host: host, __boot: JSON.stringify(Object.assign({
-    dpr: 2, width: 400, height: 800, userAgent: 'Mozilla/5.0 test', language: 'ja', online: true, debug: false,
-    onlineHosts: ['db.dya.jp', 'sv2.splaxserver.net', 'play.splax.net'], socketHost: 'sv2.splaxserver.net', cookies: '{}' }, boot)) });
+    dpr: 2, width: 400, height: 800, userAgent: 'Mozilla/5.0 test', language: 'ja', online: true, debug: false, cookies: '{}' }, boot)) });
   ctx.eval = (c) => vm.runInContext(c, ctx);
   vm.runInContext(source, ctx, { filename: 'prelude.js' });
   return { ctx, calls, run: (c) => ctx.eval(c), tick: (ms) => { now += ms; return ctx.__rt.timers(); }, http: () => calls.filter((c) => c.method) };
@@ -67,20 +67,16 @@ const tests = {
     const c = p.http()[0], b = /boundary=(.*)$/.exec(c.headers[0])[1];
     assert.strictEqual(c.body, `--${b}\r\nContent-Disposition: form-data; name="a%22%0D%0AX-Evil: 1%0D%0A%0D%0A"\r\n\r\n1\r\n2\r\n--${b}--\r\n`);
   },
-  'only the online hosts are reached'() {
+  'every http(s) request goes to Java, which decides'() {
     const p = page();
-    const urls = ['https://evil.example/', 'http://db.dya.jp/', 'https://dya.jp/cgi/log', 'https://db.dya.jp@evil.example/', 'https://constructor/', 'https://__proto__/'];
-    p.run(`var err=0,load=[];${JSON.stringify(urls)}.forEach(function(u){var x=new XMLHttpRequest();x.open('GET',u);x.onerror=function(){err++};x.onload=function(){load.push(x.status)};x.send()})`);
+    const urls = ['https://evil.example/', 'http://db.dya.jp/', 'https://dya.jp/cgi/log', 'https://dya.jp/d11/a.glb', 'HTTPS://db.dya.jp/x'];
+    p.run(`var err=0,load=[];${JSON.stringify(urls.concat('ftp://db.dya.jp/', 'file:///etc/passwd'))}.forEach(function(u){var x=new XMLHttpRequest();x.open('GET',u);x.onerror=function(){err++};x.onload=function(){load.push(x.status)};x.send()})`);
     p.tick(10);
-    assert.strictEqual(p.http().length, 0);
-    assert.strictEqual(p.run('err'), 5);
-    assert.strictEqual(p.run('load.join()'), '204');
-  },
-  'a malformed path is no file'() {
-    const p = page();
-    p.run("var st=null,x=new XMLHttpRequest();x.open('GET','https://dya.jp/d11/%E0%A4%A');x.onload=function(){st=x.status};x.send()");
-    p.tick(10);
-    assert.strictEqual(p.run('st'), 204);
+    assert.deepStrictEqual(p.http().map((c) => c.url), urls);
+    assert.strictEqual(p.run('err'), 2);   // no http(s): Java is not asked
+    p.http().forEach((c, i) => p.ctx.__rt.onHttp(c.id, [0, 0, 204, 200, 200][i], '', p.run('new ArrayBuffer(0)')));
+    assert.strictEqual(p.run('err'), 4);
+    assert.strictEqual(p.run('load.join()'), '204,200,200');
   },
   'fetch: headers, credentials, abort'() {
     const p = page();
@@ -96,12 +92,13 @@ const tests = {
       assert.strictEqual(p.run('out.length'), 2);
     });
   },
-  'only the game server gets a WebSocket'() {
+  'a WebSocket Java refuses closes'() {
     const p = page();
-    p.run("var code=0,w=new WebSocket('wss://db.dya.jp/');w.onclose=function(e){code=e.code};var g=new WebSocket('wss://sv2.splaxserver.net/x')");
-    p.tick(10);
-    assert.strictEqual(p.run('code'), 1006);
-    assert.deepStrictEqual(p.calls.filter((c) => c.fn === 'wsOpen').map((c) => c.a[1]), ['wss://sv2.splaxserver.net/x']);
+    p.run("var ev=[],w=new WebSocket('wss://db.dya.jp/');w.onerror=function(){ev.push('error')};w.onclose=function(e){ev.push(e.code+':'+w.readyState)}");
+    const [open] = p.calls.filter((c) => c.fn === 'wsOpen');
+    assert.strictEqual(open.a[1], 'wss://db.dya.jp/');
+    p.ctx.__rt.onWs(open.a[0], 2, ''); p.ctx.__rt.onWs(open.a[0], 3, '1006 ');
+    assert.strictEqual(p.run('ev.join()'), 'error,1006:3');
   },
   'WebSocket: states, messages, close'() {
     const p = page();

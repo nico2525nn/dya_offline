@@ -7,7 +7,6 @@ import android.util.Log;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
 
-import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -19,7 +18,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.Locale;
 
-import jp.dya.offline.NetPolicy;
 import jp.dya.offline.StoredFiles;
 
 /**
@@ -31,10 +29,13 @@ public final class Boot {
 
     private static final String TAG = "DYART";
     private static final String COOKIE_URL = "https://dya.jp/d11/m.html";
-    static String userAgent = "";
-    private static File cookieFile;
 
-    private Boot() { }
+    final String userAgent;
+    /** For the prelude. */
+    final String json;
+    /** V8's worker threads (the "v8workers" switch); 0: V8 decides. */
+    final int v8Workers;
+    private final File cookieFile;
 
     static String acceptLanguage() {
         Locale l = Locale.getDefault();
@@ -42,32 +43,17 @@ public final class Boot {
         return l.getLanguage().equals(tag) ? tag : tag + "," + l.getLanguage() + ";q=0.9";
     }
 
-    private static JSONObject diag;
-
-    /** Debuggable builds: measurement switches for the next start (am start --es dyart_diag '{...}'). */
-    public static void setDiag(String json) {
-        try {
-            diag = new JSONObject(json);
-        } catch (JSONException e) {
-            // measuring with switches that were not applied gives wrong numbers: say so
-            Log.e(TAG, "dyart_diag is not a JSON object, ignored: " + e.getMessage());
-            diag = null;
-        }
-    }
-
-    /** V8's worker threads (the "v8workers" switch); 0: V8 decides. */
-    static int v8Workers() {
-        return diag != null ? diag.optInt("v8workers", 0) : 0;
-    }
-
     /**
-     * The boot JSON for the prelude. widthPx/heightPx: the view size in device pixels. url: the
-     * m.html URL to open (with its query and fragment); null for the plain page.
+     * widthPx/heightPx: the view size in device pixels. url: the m.html URL to open (with its query and
+     * fragment); null for the plain page. diagJson: measurement switches (am start --es dyart_diag '{...}',
+     * debuggable builds), or null.
      */
-    public static String build(Context ctx, int widthPx, int heightPx, boolean online, boolean debug, String url) {
+    public Boot(Context ctx, int widthPx, int heightPx, boolean online, boolean debug, String url, String diagJson) {
         float density = ctx.getResources().getDisplayMetrics().density;
         userAgent = WebSettings.getDefaultUserAgent(ctx);
         cookieFile = new File(ctx.getFilesDir(), "rt_cookies.json");
+        JSONObject diag = debug && diagJson != null ? switches(diagJson) : null;
+        v8Workers = diag != null ? diag.optInt("v8workers", 0) : 0;
         JSONObject o = new JSONObject();
         try {
             o.put("dpr", (double) density);
@@ -79,20 +65,28 @@ public final class Boot {
             o.put("online", online);
             o.put("debug", debug);
             if (url != null) o.put("url", url);
-            if (debug && diag != null) o.put("diag", diag);
-            o.put("onlineHosts", new JSONArray(NetPolicy.ONLINE_HOSTS));
-            o.put("socketHost", NetPolicy.SOCKET_HOST);
+            if (diag != null) o.put("diag", diag);
             o.put("cpus", Runtime.getRuntime().availableProcessors());
             o.put("platform", Build.SUPPORTED_ABIS.length > 0 && Build.SUPPORTED_ABIS[0].startsWith("x86") ? "Linux x86_64" : "Linux armv8l");
             o.put("cookies", loadCookies().toString());
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
-        return o.toString();
+        json = o.toString();
+    }
+
+    private static JSONObject switches(String json) {
+        try {
+            return new JSONObject(json);
+        } catch (JSONException e) {
+            // measuring with switches that were not applied gives wrong numbers: say so
+            Log.e(TAG, "dyart_diag is not a JSON object, ignored: " + e.getMessage());
+            return null;
+        }
     }
 
     /** Cookies from the CookieManager, with expiry times from the side file when they still match. */
-    private static JSONObject loadCookies() throws JSONException {
+    private JSONObject loadCookies() throws JSONException {
         JSONObject meta = new JSONObject();
         if (cookieFile.isFile()) {
             try (FileInputStream in = new FileInputStream(cookieFile)) {
@@ -121,7 +115,7 @@ public final class Boot {
     }
 
     /** Called with the prelude's whole jar after document.cookie changed. */
-    static void saveCookies(String json) {
+    void saveCookies(String json) {
         try {
             JSONObject jar = new JSONObject(json);
             CookieManager cm = CookieManager.getInstance();

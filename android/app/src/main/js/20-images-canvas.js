@@ -52,7 +52,7 @@ function loadImage(img) {
   var abs = resolveURL(url);
   if (abs.indexOf('blob:') === 0) { var b = blobStore[abs]; bytes = b ? b._bytes : null; }
   else if (abs.indexOf('data:') === 0) { bytes = dataURLBytes(abs); }
-  else { var rel = localPath(abs); bytes = rel !== null ? H.readBinary(rel) : null; }
+  else { var rel = H.storedPath(abs); bytes = rel !== null ? H.readBinary(rel) : null; }
   if (!bytes) { setTimeoutInternal(function () { if (img._gen !== gen) return; img._complete = true; img.dispatchEvent(new Event('error')); }); return; }
   var id = imageSeq++;
   images[id] = { img: img, gen: gen };

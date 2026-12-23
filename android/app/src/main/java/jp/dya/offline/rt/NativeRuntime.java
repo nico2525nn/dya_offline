@@ -3,6 +3,7 @@ package jp.dya.offline.rt;
 
 import android.app.Activity;
 import android.content.res.AssetManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -16,6 +17,7 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -43,6 +45,7 @@ public final class NativeRuntime {
     final Shell shell;
     final String siteDir;
     public final SurfaceView view;
+    private Host host;   // UI thread; null until start()
     private final HandlerThread thread;
     final Handler js;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -113,12 +116,12 @@ public final class NativeRuntime {
     }
 
     /** Starts the page once the view is laid out (the viewport size comes from it). */
-    public void start(String bootJson, boolean debug) {
-        Host.attach(this);
+    public void start(Boot boot, boolean debug) {
+        final Host h = host = new Host(this, boot, new File(siteDir));
         js.post(() -> {
             choreographer = Choreographer.getInstance();
             AssetManager am = activity.getAssets();
-            if (!nCreate(am, siteDir, density, bootJson, debug, debug ? Boot.v8Workers() : 0)) {
+            if (!nCreate(am, h, siteDir, density, boot.json, debug, boot.v8Workers)) {
                 Log.e(TAG, "runtime failed to start");
                 destroyed = true;
                 ui.post(shell::onRuntimeFailed);
@@ -189,7 +192,7 @@ public final class NativeRuntime {
             done.countDown();
         });
         if (!await(done, 3)) Log.w(TAG, "the JS thread is still busy; it ends the page when it gets to it");
-        Host.detach(this);
+        if (host != null) host.close();
         thread.quitSafely();
     }
 
@@ -241,7 +244,7 @@ public final class NativeRuntime {
     void requestFrame() {
         if (framePosted || choreographer == null) return;
         framePosted = true;
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 33) {
             if (vsyncCallback == null) {
                 vsyncCallback = (Choreographer.VsyncCallback) data -> {
                     Choreographer.FrameTimeline ft = data.getPreferredFrameTimeline();
@@ -272,7 +275,7 @@ public final class NativeRuntime {
     private Boolean batchedMoves;
 
     private void batchMoves(boolean on) {
-        if (android.os.Build.VERSION.SDK_INT < 30) return;
+        if (Build.VERSION.SDK_INT < 30) return;
         batchedMoves = on;
         view.requestUnbufferedDispatch(on ? InputDevice.SOURCE_CLASS_NONE : InputDevice.SOURCE_CLASS_POINTER);
     }
@@ -351,7 +354,7 @@ public final class NativeRuntime {
 
     // ------------------------------------------------------------ natives (libdyart)
 
-    static native boolean nCreate(AssetManager assets, String siteDir, float density, String bootJson, boolean debug, int v8Workers);
+    static native boolean nCreate(AssetManager assets, Host host, String siteDir, float density, String bootJson, boolean debug, int v8Workers);
     static native void nStart();
     static native void nSurface(Surface surface);
     /** Bit 0: more frames wanted; bit 1: something was drawn (composited). */

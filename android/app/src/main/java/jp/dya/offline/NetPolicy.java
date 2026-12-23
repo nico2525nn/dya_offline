@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package jp.dya.offline;
 
+import java.io.UnsupportedEncodingException;
+import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -12,8 +15,9 @@ import java.util.Locale;
 /**
  * What the page may reach, for both engines. Everything is refused except: stored files under
  * https://dya.jp (answered from app storage, never from the network), https to ONLINE_HOSTS and one
- * WebSocket server. The WebView gets the same rules a second time as a Content-Security-Policy; the
- * native engine's prelude gets the host names from here (Boot), and Host checks every request again.
+ * WebSocket server. Nobody else decides: the native engine's prelude hands every request to Host, which
+ * asks here, and so does the WebView's interceptor. (The WebView also gets the rules as a
+ * Content-Security-Policy, made from the same names: it cannot intercept WebSockets.)
  */
 public final class NetPolicy {
 
@@ -45,21 +49,62 @@ public final class NetPolicy {
                 + "frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'";
     }
 
-    static boolean isSiteHost(String host) {
-        return host != null && SITE_HOST.equals(host.toLowerCase(Locale.ROOT));
+    /** What happens to an http(s) request of the page. */
+    public enum Answer {
+        /** A stored file ({@link Decision#route}). */
+        STORED,
+        /** The site itself, but nothing that is stored (telemetry): an empty answer, nothing is sent. */
+        EMPTY,
+        /** Goes to the network. */
+        NETWORK,
+        /** Fails. */
+        REFUSED
     }
 
-    private static boolean isOnlineHost(String host) {
-        return host != null && ONLINE_HOSTS.contains(host.toLowerCase(Locale.ROOT));
+    public static final class Decision {
+        public final Answer answer;
+        /** Where the file is; null unless STORED. */
+        public final Route route;
+
+        private Decision(Answer answer, Route route) {
+            this.answer = answer;
+            this.route = route;
+        }
     }
 
-    /** https to an online host on the default port. */
-    public static boolean allowsHttp(URL u) {
-        return allowsHttp(u.getProtocol(), u.getHost(), u.getPort());
+    /**
+     * The one place that decides about http(s) requests, for both engines and for every redirect.
+     * path: decoded; null when its escapes are broken.
+     */
+    static Decision decide(String scheme, String host, int port, String path) {
+        String h = host != null ? host.toLowerCase(Locale.ROOT) : "";
+        if (!"https".equals(scheme) || !isTlsPort(port)) return new Decision(Answer.REFUSED, null);
+        if (SITE_HOST.equals(h)) {
+            Route route = route(path);
+            return new Decision(route != null ? Answer.STORED : Answer.EMPTY, route);
+        }
+        return new Decision(ONLINE_HOSTS.contains(h) ? Answer.NETWORK : Answer.REFUSED, null);
     }
 
-    static boolean allowsHttp(String scheme, String host, int port) {
-        return "https".equals(scheme) && isOnlineHost(host) && isTlsPort(port);
+    public static Decision decide(URL u) {
+        return decide(u.getProtocol(), u.getHost(), u.getPort(), decoded(u.getPath()));
+    }
+
+    /** The same for what the page wrote; REFUSED for what is no URL. */
+    public static Decision decide(String url) {
+        try {
+            return decide(new URL(url));
+        } catch (MalformedURLException e) {
+            return new Decision(Answer.REFUSED, null);
+        }
+    }
+
+    private static String decoded(String path) {
+        try {
+            return URLDecoder.decode(path.replace("+", "%2B"), "UTF-8");   // in a path a plus is a plus
+        } catch (IllegalArgumentException | UnsupportedEncodingException e) {
+            return null;
+        }
     }
 
     /** The WebSocket URL if it may be opened, else null. */
@@ -78,9 +123,10 @@ public final class NetPolicy {
     }
 
     /** Where a page of the site is stored: the game or the manual, and the path inside it. */
-    static final class Route {
-        final boolean manual;
-        final String path;
+    public static final class Route {
+        public final boolean manual;
+        /** Relative, and always a file: a folder stands for its index.html. */
+        public final String path;
 
         Route(boolean manual, String path) {
             this.manual = manual;
@@ -92,12 +138,16 @@ public final class NetPolicy {
         boolean isPdf() { return path.toLowerCase(Locale.ROOT).endsWith(".pdf"); }
     }
 
-    /** The stored file behind an https://dya.jp/... URL, or null when nothing is stored there. */
-    static Route route(String scheme, String host, String path) {
-        if (!"https".equals(scheme) || !isSiteHost(host) || path == null) return null;
-        if (path.startsWith("/d11/")) return new Route(false, path.substring("/d11/".length()));
-        if (path.equals("/manual")) return new Route(true, "");
-        if (path.startsWith("/manual/")) return new Route(true, path.substring("/manual/".length()));
+    /** The stored file behind a path of the site, or null when nothing is stored there. */
+    private static Route route(String path) {
+        if (path == null) return null;
+        if (path.startsWith("/d11/")) return new Route(false, file(path.substring("/d11/".length())));
+        if (path.equals("/manual")) return new Route(true, file(""));
+        if (path.startsWith("/manual/")) return new Route(true, file(path.substring("/manual/".length())));
         return null;
+    }
+
+    private static String file(String path) {
+        return path.isEmpty() || path.endsWith("/") ? path + "index.html" : path;
     }
 }
