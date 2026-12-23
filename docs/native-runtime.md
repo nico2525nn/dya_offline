@@ -178,7 +178,9 @@ images. The rules:
   layers' parent has the inverse scale. Without any buffer the window would get no touches. Since Android 12 a
   window's surface cannot be the parent of native layers: `GameSurface` makes one that can.
 - **The WebView and the setup panel exist only while they are shown** (`PageWindow`); a WebView that was only
-  created costs 20 to 30 MB. `CookieStore` and `Boot` keep what it was asked for at every start.
+  created costs 20 to 30 MB. `CookieStore` and `Boot` keep what it was asked for at every start. The online
+  servers' cookies are in `CookieStore` too (`CookieJar`, RFC 6265): one owner for all of them. As in the WebView
+  build a cookie set for the whole site reaches the page with its next start; the page's own stay with dya.jp.
 - **Images** (`images.cc`) are decoded once, ahead of the page where the last start asked for them, uploaded a
   megabyte at a time and then dropped. What they were decoded from is known (`Image::from`), so a second use
   decodes them again (debuggable builds log it; the game never does). One that only 2D canvases drew the last
