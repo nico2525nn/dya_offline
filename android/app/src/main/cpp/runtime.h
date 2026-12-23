@@ -79,17 +79,12 @@ void presentSetWindow(ANativeWindow* win);  // takes over the reference; nullptr
 void presentReset();                        // the runtime ends
 void composite();
 void requestComposite();  // something visible changed outside an animation frame
-void applySc();           // after gDiag.sc / scFail / scFast or the display's refresh rate changed
+void applySc();           // after gDiag.sc / scFail changed
 void applyFrameRate();    // after gDiag.pacing changed
 // One Choreographer frame at time ts (CLOCK_MONOTONIC ms). Bits: 1 more frames are wanted, 2
 // something was drawn, 4 the native side reports the work to ADPF (or nothing does).
 int runFrame(double ts);
 
-struct DisplayInfo {
-  double vsyncMs;
-  bool fast;
-};
-
-DisplayInfo displayInfo();
+double vsyncMs();  // the display's period, 0: not known yet
 
 }  // namespace rt

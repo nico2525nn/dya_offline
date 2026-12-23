@@ -189,7 +189,6 @@ static void dropAll() {
 
 bool scSetWindow(ANativeWindow* win) {
   glq::finish(false);  // transactions still recorded for the GL thread go first
-  scApplyDeferred();
   if (gParent) {
     STx* t = F.txCreate();
     for (auto& k : gKids) F.reparent(t, k.sc, nullptr);
@@ -240,17 +239,7 @@ static double nowMs() {
   return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
 }
 
-static std::function<void()> gDeferred;
-
-void scApplyDeferred() {
-  if (!gDeferred) return;
-  auto f = std::move(gDeferred);
-  gDeferred = nullptr;
-  f();
-}
-
-std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer) {
-  scApplyDeferred();
+std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers) {
   std::vector<CompRef> now;
   if (!gParent) {
     for (auto& l : layers) now.push_back(l.ref);
@@ -342,11 +331,7 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer) {
       F.txApply(t);
       F.txDelete(t);
     };
-    if (defer && glq::direct()) {
-      // applied with the next vsync's frame (scApplyDeferred): its GPU work is under way now
-      glFlush();
-      gDeferred = std::move(apply);
-    } else if (glq::direct())
+    if (glq::direct())
       apply();
     else
       glq::push(std::move(apply));

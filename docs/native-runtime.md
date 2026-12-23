@@ -98,9 +98,9 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   EGL context on a pbuffer), timers, input. Choreographer on this thread runs
   requestAnimationFrame callbacks with the vsync time.
 - Composition depends on the GPU (chosen from `GL_RENDERER` at start):
-  - **SurfaceControl layers (`sc.cc`)**: Android 10 and later on displays under about 105 Hz. Each canvas' buffer goes to SurfaceFlinger as
+  - **SurfaceControl layers (`sc.cc`)**: Android 10 and later. Each canvas' buffer goes to SurfaceFlinger as
     a layer of its own; nothing is composed or swapped here.
-  - **Other real GPUs and faster displays (inline)**: the JS thread draws the canvases onto the SurfaceView itself and
+  - **Other real GPUs (inline)**: the JS thread draws the canvases onto the SurfaceView itself and
     swaps, right after the frame's callbacks. Swapping costs about 1 ms there, so a second thread
     would only add work: no second context, no copies, no fences. 2D canvases are drawn from
     their own textures; the WebGL drawing buffer still alternates between two buffers like

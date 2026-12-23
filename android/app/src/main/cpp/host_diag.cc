@@ -170,8 +170,7 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
         glq::stop();
       gRt->dirty = true;
     }
-    if (flag("scDefer", &gDiag.scDefer)) scApplyDeferred();
-    if (flag("scFast", &gDiag.scFast) | flag("scFail", &gDiag.scFail) | number("sc", &gDiag.sc)) applySc();
+    if (flag("scFail", &gDiag.scFail) | number("sc", &gDiag.sc)) applySc();
     if (flag("noMsaa", &gDiag.noMsaa)) {  // 2D canvases get their buffers again (contents are lost: the page redraws)
       for (auto& kv : gRt->canvases)
         if (kv.second->kind == CanvasKind::C2D) {
@@ -182,11 +181,10 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
   }
   auto r = v8::Object::New(iso);
   setNumbers(iso, r,
-      {{"timerQuery", gHasTimer}, {"pacing", gDiag.pacing}, {"vsyncMs", displayInfo().vsyncMs}, {"sc", gDiag.sc},
+      {{"timerQuery", gHasTimer}, {"pacing", gDiag.pacing}, {"vsyncMs", vsyncMs()}, {"sc", gDiag.sc},
           {"jsNice", gDiag.jsNice}, {"affinity", gDiag.affinity}, {"adpf", gDiag.adpf}});
   std::pair<const char*, bool> flags[] = {{"finish", gDiag.finish}, {"query", gDiag.query}, {"noMsaa", gDiag.noMsaa},
-      {"invalidate", gDiag.invalidate}, {"opaqueNoBlend", gDiag.opaqueNoBlend}, {"scDefer", gDiag.scDefer},
-      {"scFast", gDiag.scFast}, {"fastDisplay", displayInfo().fast}, {"glThread", gDiag.glThread},
+      {"invalidate", gDiag.invalidate}, {"opaqueNoBlend", gDiag.opaqueNoBlend}, {"glThread", gDiag.glThread},
       {"scSupported", scSupported()}, {"scActive", scActive()}};
   for (auto& f : flags) r->Set(ctx, v8str(iso, f.first), v8::Boolean::New(iso, f.second)).Check();
   r->Set(ctx, v8str(iso, "threads"), v8str(iso, thrDescribe())).Check();

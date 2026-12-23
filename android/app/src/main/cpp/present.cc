@@ -48,11 +48,9 @@ static void forgetTimes() {
 // gDiag.sc: show buffers become hardware buffers (or plain textures again) and the window gets
 // (or loses) its SurfaceControl layers. WebGL drawing buffers start again cleared (the page draws
 // every frame); 2D canvases keep their contents (only their presentation copies change).
-static bool gFastDisplay = false;  // vsync under 9.5 ms
-
 void applySc() {
   forgetTimes();
-  bool want = gDiag.sc == 1 && (!gFastDisplay || gDiag.scFast) && scSupported() && gfxRgbxOpaque();
+  bool want = gDiag.sc == 1 && scSupported() && gfxRgbxOpaque();
   scSetWindow(nullptr);
   releaseDone(compTakeDone(false));
   if (want != gfxScBuffers()) {
@@ -70,7 +68,7 @@ void applySc() {
   gRt->dirty = true;
 }
 
-DisplayInfo displayInfo() { return {gVsyncMs, gFastDisplay}; }
+double vsyncMs() { return gVsyncMs; }
 
 void presentSetWindow(ANativeWindow* win) {
   forgetTimes();
@@ -96,7 +94,7 @@ void presentReset() {
     gWindow = nullptr;
   }
   gLastVsync = gVsyncMs = gLastRun = 0;
-  gFastDisplay = gLastDrew = gCompositeRequested = false;
+  gLastDrew = gCompositeRequested = false;
 }
 
 // Something visible changed outside an animation frame (timer, input, network): like a browser,
@@ -147,10 +145,7 @@ static void presentLayers(CompFrame& f) {
   }
   if (scActive()) {
     // SurfaceControl: each layer's buffer goes to the display as it is (no composite pass, no swap)
-    // pacing 3 on a fast display: the next vsync has no frame, the transaction goes then
-    bool defer = gDiag.scDefer && gDiag.pacing == 3 && gVsyncMs > 0 && gVsyncMs < 8.5;
-    if (defer) callHost("requestFrame", "()V");  // a vsync callback comes to apply it
-    releaseRefs(scPresent(sl, defer));
+    releaseRefs(scPresent(sl));
     return;
   }
   if (shown == gShown) {
@@ -195,22 +190,11 @@ int runFrame(double ts) {
     }
   }
   gLastVsync = ts;
-  {
-    bool fast = gVsyncMs > 0 && gVsyncMs < 9.5;
-    if (fast != gFastDisplay) {
-      gFastDisplay = fast;
-      if (gDiag.sc == 1 && !gDiag.scFast) {
-        v8::HandleScope hs(gRt->iso);
-        applySc();
-      }
-    }
-  }
   bool skip = gDiag.pacing == 1 && gVsyncMs > 0 && gVsyncMs < 10 && gLastRun > 0 && ts - gLastRun < gVsyncMs * 1.5;
   if (gDiag.pacing == 3 && gLastDrew && gVsyncMs > 0 && gVsyncMs < 8.5 && ts - gLastRun < gVsyncMs * 1.5) skip = true;
   if (skip) {
     double ts0 = monoMs();
-    scApplyDeferred();  // the frame drawn on the previous vsync
-    gStats.paced++;     // this vsync gets no animation frame; anything already changed is still shown
+    gStats.paced++;  // this vsync gets no animation frame; anything already changed is still shown
     gCompositeRequested = false;
     if (gRt->dirty) {
       v8::HandleScope hs(gRt->iso);
@@ -219,7 +203,6 @@ int runFrame(double ts) {
     adpfFrame(false, monoMs() - ts0, gVsyncMs);
     return 1 | (gDiag.adpf != 0 ? 4 : 0);
   }
-  scApplyDeferred();
   gLastRun = ts;
   gLastDrew = false;
   gCompositeRequested = false;
