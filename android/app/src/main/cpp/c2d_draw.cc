@@ -547,6 +547,25 @@ bool c2dDiffers(Canvas* cv, int buf) {
   return !(have.gen == c->gen && have.list.ops.size() == c->list.ops.size()) && !(have.list == c->list);
 }
 
+int c2dTurned(Canvas* cv, int buf, const Turn& turn, int (*areas)[4]) {
+  auto c = (Canvas2D*)cv->ctx;
+  Contents& have = c->show[buf];
+  const ShowBuf& b = cv->show[buf];
+  int n = -1;
+  if (have.serial == b.serial && !have.base && !c->base) {
+    n = 0;
+    for (const Rect& r : Damage(have.list, c->list, cv->w, cv->h).rects) {
+      const Rect t = turnedArea(r, cv->w, cv->h, turn.transform, b.w, b.h);
+      if (t.empty()) continue;
+      const int a[4] = {t.x0, t.y0, t.x1, t.y1};
+      memcpy(areas[n++], a, sizeof a);
+    }
+  }
+  have = c->tex;
+  have.serial = b.serial;
+  return n;
+}
+
 void c2dOverwritten(Canvas* cv, int buf) { ((Canvas2D*)cv->ctx)->show[buf].serial = 0; }
 
 }  // namespace rt

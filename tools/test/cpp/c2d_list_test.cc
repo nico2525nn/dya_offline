@@ -81,6 +81,45 @@ static void check(const List& from, const List& to) {
   CHECK(kept.px == fresh.px);
 }
 
+// A canvas stretched and turned like compDrawTurned does it: changing a part of
+// it may only change turnedArea.
+static void checkTurned(std::mt19937& rnd, int turn) {
+  auto n = [&](int most) { return (int)(rnd() % most); };
+  const int cw = 8 + n(40), ch = 8 + n(40), w = 8 + n(70), h = 8 + n(70);
+  std::vector<float> src(cw * ch);
+  for (auto& v : src) v = n(1000);
+  auto draw = [&] {
+    std::vector<float> out(w * h);
+    for (int j = 0; j < h; j++)
+      for (int i = 0; i < w; i++) {
+        const float x = (i + .5f) / w, y = (j + .5f) / h;
+        const float u = turn == 4 ? 1 - y : turn == 7 ? y : 1 - x, t = turn == 4 ? x : turn == 7 ? 1 - x : 1 - y;
+        const float sx = u * cw - .5f, sy = t * ch - .5f, fx = sx - floorf(sx), fy = sy - floorf(sy);
+        auto at = [&](int a, int b) { return src[std::clamp(b, 0, ch - 1) * cw + std::clamp(a, 0, cw - 1)]; };
+        const int a = (int)floorf(sx), b = (int)floorf(sy);
+        out[j * w + i] = (at(a, b) * (1 - fx) + at(a + 1, b) * fx) * (1 - fy) +
+                         (at(a, b + 1) * (1 - fx) + at(a + 1, b + 1) * fx) * fy;
+      }
+    return out;
+  };
+  const auto before = draw();
+  Rect r = {n(cw), n(ch), 0, 0};
+  r.x1 = r.x0 + 1 + n(cw - r.x0), r.y1 = r.y0 + 1 + n(ch - r.y0);
+  for (int y = r.y0; y < r.y1; y++)
+    for (int x = r.x0; x < r.x1; x++) src[y * cw + x] += 5000;
+  const auto after = draw();
+  const Rect a = turnedArea(r, cw, ch, turn, w, h);
+  CHECK(a.x0 >= 0 && a.y0 >= 0 && a.x1 <= w && a.y1 <= h);
+  int outside = 0;
+  for (int j = 0; j < h; j++)
+    for (int i = 0; i < w; i++)
+      if (before[j * w + i] != after[j * w + i] && !(i >= a.x0 && i < a.x1 && j >= a.y0 && j < a.y1)) outside++;
+  CHECK(outside == 0);
+  // and it is not much more than that
+  const float sx = (float)(turn == 3 ? w : h) / cw, sy = (float)(turn == 3 ? h : w) / ch;
+  CHECK(a.area() <= ((r.x1 - r.x0 + 2) * sx + 4) * ((r.y1 - r.y0 + 2) * sy + 4));
+}
+
 int main() {
   // nothing changed, nothing to draw
   List a;
@@ -162,6 +201,7 @@ int main() {
     }
     check(from, to);
   }
+  for (int round = 0; round < 1500; round++) checkTurned(rnd, round % 3 == 0 ? 3 : round % 3 == 1 ? 4 : 7);
   if (failures) return 1;
   printf("c2d list: ok\n");
   return 0;

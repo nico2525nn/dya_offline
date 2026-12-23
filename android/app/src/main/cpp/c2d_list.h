@@ -168,4 +168,20 @@ class Damage {
   }
 };
 
+// Where a part of a cw x ch canvas is in a w x h buffer that has the canvas stretched and turned the way
+// compDrawTurned (compositor.cc) does it; with the pixels around it that its edge is blended into.
+// turn: ANATIVEWINDOW_TRANSFORM_ROTATE_90 (4), _180 (3), _270 (7). x0, y0 of the buffer: its first pixel in memory.
+inline Rect turnedArea(const Rect& r, int cw, int ch, int turn, int w, int h) {
+  const int pw = turn == 3 ? w : h, ph = turn == 3 ? h : w;  // the picture upright
+  auto px = [](int v, int from, int to, int more) {
+    double x = (double)v * to / from;
+    return std::clamp(more < 0 ? (int)std::floor(x) + more : (int)std::ceil(x) + more, 0, to);
+  };
+  const int x0 = px(r.x0 - 1, cw, pw, -1), x1 = px(r.x1 + 1, cw, pw, 1);
+  const int y0 = px(r.y0 - 1, ch, ph, -1), y1 = px(r.y1 + 1, ch, ph, 1);
+  if (turn == 4) return {y0, pw - x1, y1, pw - x0};
+  if (turn == 7) return {ph - y1, x0, ph - y0, x1};
+  return {pw - x1, ph - y1, pw - x0, ph - y0};
+}
+
 }  // namespace rt::c2d

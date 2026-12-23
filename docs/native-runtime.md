@@ -99,7 +99,10 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   requestAnimationFrame callbacks with the vsync time.
 - Composition depends on the GPU (chosen from `GL_RENDERER` at start):
   - **SurfaceControl layers (`sc.cc`)**: Android 10 and later. Each canvas' buffer goes to SurfaceFlinger as
-    a layer of its own; nothing is composed or swapped here.
+    a layer of its own; nothing is composed or swapped here. Where the panel is mounted turned against
+    the picture (many tablets), display hardware may turn the 3D scene but not a translucent layer over it, and
+    SurfaceFlinger then draws both with the GPU for every frame. On Android 12L and later the 2D canvas is
+    therefore turned and scaled to the panel's own pixels here, when it changed.
   - **Other real GPUs (inline)**: the JS thread draws the canvases onto the SurfaceView itself and
     swaps, right after the frame's callbacks. Swapping costs about 1 ms there, so a second thread
     would only add work: no second context, no copies, no fences. 2D canvases are drawn from

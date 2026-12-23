@@ -243,8 +243,10 @@ static void freeShow(ShowBuf& b) {
 static unsigned gSerial = 0;
 
 // A colour texture with a framebuffer (and depth/stencil for WebGL drawing buffers), cleared.
-static void allocShow(Canvas* c, ShowBuf& b, bool depthStencil) {
-  int w = std::max(1, c->w), h = std::max(1, c->h);
+static void allocShow(Canvas* c, ShowBuf& b, bool depthStencil, int w = 0, int h = 0) {
+  if (!w || !h) w = std::max(1, c->w), h = std::max(1, c->h);
+  b.w = w;
+  b.h = h;
   bool rgb = c->kind == CanvasKind::WebGL && c->opaque;
   glActiveTexture(GL_TEXTURE0);
   glGenTextures(1, &b.tex);
@@ -375,7 +377,7 @@ static int freeShowIndex(Canvas* c, int avoid1, int avoid2) {
 }
 
 // The texture showing this canvas now; references it for the frame being built.
-GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
+GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs, const Turn& turn) {
   if (c->kind == CanvasKind::WebGL) {
     if (c->presentDirty || c->shown < 0) {
       // the back buffer is shown; a free one becomes the new back buffer, cleared
@@ -402,9 +404,17 @@ GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
     }
   } else if (c->kind == CanvasKind::C2D) {
     // Drawn straight into the buffer to show where that is possible, copied from the canvas' texture where not.
-    const bool direct = gScBuffers && msrtt() && c2dRedrawable(c);
+    const bool direct = !turn.transform && gScBuffers && msrtt() && c2dRedrawable(c);
+    // a turn by a quarter swaps the sides
+    const bool quarter = turn.transform & ANATIVEWINDOW_TRANSFORM_ROTATE_90;
+    const int bw = turn.transform ? (quarter ? turn.h : turn.w) : std::max(1, c->w);
+    const int bh = turn.transform ? (quarter ? turn.w : turn.h) : std::max(1, c->h);
     if (!direct) canvasResolve(c);
-    if (c->shown < 0 || (direct ? c2dDiffers(c, c->shown) : c->show[c->shown].copyOf != c->pixels)) {
+    auto stale = [&](const ShowBuf& b) {
+      if (b.transform != turn.transform || b.w != bw || b.h != bh) return true;
+      return direct ? c2dDiffers(c, c->shown) : b.copyOf != c->pixels;
+    };
+    if (c->shown < 0 || stale(c->show[c->shown])) {
       auto pick = [c] {
         int i = freeShowIndex(c, c->shown, -1);
         return i >= 0 ? i : freeShowIndex(c, -1, -1);
@@ -415,14 +425,22 @@ GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
         next = pick();
       }
       ShowBuf& b = c->show[next];
+      if (b.tex && (b.w != bw || b.h != bh || b.transform != turn.transform)) freeShow(b);
       if (!b.tex) {
         webglRestoreState();
-        allocShow(c, b, false);
+        allocShow(c, b, false, bw, bh);
       }
+      b.transform = turn.transform;
       scOutdateFence();
       if (direct) {
         c2dDraw(c, next);
         b.copyOf = 0;
+      } else if (turn.transform) {
+        webglRestoreState();
+        int areas[4][4];
+        const int n = c2dTurned(c, next, turn, areas);
+        if (n) compDrawTurned(c->tex, b.fbo, bw, bh, turn.transform, areas, n);
+        b.copyOf = c->pixels;
       } else {
         webglRestoreState();
         glBindFramebuffer(GL_READ_FRAMEBUFFER, c->fbo);

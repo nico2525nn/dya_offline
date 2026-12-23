@@ -75,7 +75,8 @@ struct Stats {
 extern Stats gStats;
 
 // ---- present.cc: frames, pacing, compositing
-void presentSetWindow(ANativeWindow* win);  // takes over the reference; nullptr: the surface goes
+// Takes over the reference; nullptr: the surface goes. turn: the display's buffer transform hint.
+void presentSetWindow(ANativeWindow* win, int turn);
 void presentReset();                        // the runtime ends
 void composite();
 void requestComposite();  // something visible changed outside an animation frame

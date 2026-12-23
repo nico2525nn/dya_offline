@@ -76,6 +76,7 @@ enum class CanvasKind { None, C2D, WebGL };
 // copyOf: 2D canvases copied into it: the Canvas::pixels it shows.
 struct ShowBuf {
   GLuint tex = 0, fbo = 0, msFbo = 0;
+  int w = 0, h = 0, transform = 0;
   bool hasStencil = false;
   uint64_t copyOf = 0;
   int refs = 0;
@@ -187,12 +188,21 @@ void compWindowSize(int* w, int* h);
 void compSubmit(CompFrame&& f);
 std::vector<CompDone> compTakeDone(bool wait);
 void compPushDone(CompDone&& d);  // any thread (SurfaceControl completion callbacks)
-void compClearWindow();           // the window shows only the page background (layers are SurfaceControls)
+// tex into a w x h buffer: n areas of it, -1: all of it
+void compDrawTurned(GLuint tex, GLuint fbo, int w, int h, int transform, const int (*areas)[4], int n);
+void compClearWindow();  // the window shows only the page background (layers are SurfaceControls)
 CompStats compStats(bool reset);
 int compTid();
 
 // gfx.cc (presentation)
-GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs);  // texture to show (0 if none)
+// For the display's panel being mounted turned against the picture: the transform (ANATIVEWINDOW_TRANSFORM_*) a
+// buffer of w x h window pixels is to be shown with, its contents being turned the other way.
+struct Turn {
+  int transform = 0;  // 0: as the canvas is
+  int w = 0, h = 0;
+};
+
+GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs, const Turn& turn);  // texture to show (0 if none)
 void canvasRelease(Canvas* c, const CompRef& r);
 void releaseDone(std::vector<CompDone>&& done);  // GPU waits for the fences, then the buffers are free
 void releaseDoneWait();                          // blocks until the compositor or SurfaceFlinger frees a buffer
@@ -210,6 +220,7 @@ struct ScLayer {
   int bw, bh;
   float x, y, w, h;
   bool opaque;
+  int transform;
 };
 
 bool scSupported();
@@ -250,7 +261,11 @@ bool c2dRedrawable(Canvas* c);            // everything shown was recorded since
 bool c2dDiffers(Canvas* c, int buf);      // the presentation buffer does not show what the canvas does
 void c2dCleared(Canvas* c);               // the canvas is empty again (its size was set)
 void c2dOverwritten(Canvas* c, int buf);  // a presentation buffer got other contents
-void c2dTextureGoes(GLuint tex);          // before a texture 2D canvases may have drawn is deleted or changed
+struct Turn;
+// A turned copy of the canvas' texture goes into a presentation buffer: what of the buffer must be drawn (x0, y0,
+// x1, y1 from its first pixel in memory; at most 4), -1: all of it. The buffer counts as up to date then.
+int c2dTurned(Canvas* c, int buf, const Turn& turn, int (*areas)[4]);
+void c2dTextureGoes(GLuint tex);  // before a texture 2D canvases may have drawn is deleted or changed
 
 // audio.cc
 void installAudio(v8::Isolate* iso, v8::Local<v8::Object> host);
@@ -300,7 +315,8 @@ struct Diag {
   int pacing = 3;  // default since 0.3.1
   // Presentation: 0 the runtime composes the canvases into the window and swaps; 1 SurfaceControl
   // layers (API 29+; the display scales and blends, no composite pass); falls back to 0 if unsupported
-  int sc = 1;              // default since 0.3.1; unsupported devices keep composing (see applySc)
+  int sc = 1;       // default since 0.3.1; unsupported devices keep composing (see applySc)
+  int scTurn = -1;  // 2D layers turned to the panel's own orientation: -1 as the display says, 0 no, 3, 4, 7 this one
   bool scFail = false;     // pretend SurfaceControl cannot be made (tests the fallback)
   bool scTimeline = true;  // transactions carry the frame's vsync id (API 33+)
   int scUsage = 0;         // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc

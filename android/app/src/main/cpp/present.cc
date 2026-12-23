@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <cmath>
 
 #include "runtime.h"
 
@@ -70,7 +71,19 @@ void applySc() {
 
 double vsyncMs() { return gVsyncMs; }
 
-void presentSetWindow(ANativeWindow* win) {
+// Where the panel is mounted turned (tablets), the display hardware has to turn the layers too, and it does that
+// for the 3D scene but not for a translucent layer above it: SurfaceFlinger then draws both together with the
+// GPU for every frame. A 2D canvas is turned and scaled here instead, only when it changed.
+static int gPanelTurn = 0;  // the transform of a buffer that reaches the panel as it is
+
+static int layerTurn() { return gDiag.scTurn >= 0 ? gDiag.scTurn : gPanelTurn; }
+
+void presentSetWindow(ANativeWindow* win, int turn) {
+  // what the display will do to every layer; ours undo it beforehand
+  gPanelTurn = turn == ANATIVEWINDOW_TRANSFORM_ROTATE_90    ? ANATIVEWINDOW_TRANSFORM_ROTATE_270
+               : turn == ANATIVEWINDOW_TRANSFORM_ROTATE_270 ? ANATIVEWINDOW_TRANSFORM_ROTATE_90
+               : turn == ANATIVEWINDOW_TRANSFORM_ROTATE_180 ? ANATIVEWINDOW_TRANSFORM_ROTATE_180
+                                                            : 0;
   forgetTimes();
   if (scActive()) {
     scSetWindow(nullptr);
@@ -121,12 +134,18 @@ static void presentLayers(CompFrame& f) {
     Canvas* c = canvasById(l.canvas);
     if (!c || c->kind == CanvasKind::None || l.w <= 0 || l.h <= 0) continue;
     const bool opaque = c->kind == CanvasKind::WebGL && c->opaque;  // alpha:false
+    Turn turn;
+    if (scActive() && c->kind == CanvasKind::C2D && layerTurn()) {
+      turn.transform = layerTurn();
+      turn.w = lroundf((l.x + l.w) * d) - lroundf(l.x * d);  // the frame scPresent gives it
+      turn.h = lroundf((l.y + l.h) * d) - lroundf(l.y * d);
+    }
     GLuint tex;
     if (c->kind == CanvasKind::C2D && !scActive() && compInline()) {  // same context, drawn in order: no copy needed
       canvasResolve(c);
       tex = c->tex;
     } else
-      tex = canvasPresent(c, &f.refs);  // WebGL keeps its buffer swap (cleared after it is shown)
+      tex = canvasPresent(c, &f.refs, turn);  // WebGL keeps its buffer swap (cleared after it is shown)
     if (!tex) continue;
     c->changed = false;
     if (!scActive()) {
@@ -141,7 +160,10 @@ static void presentLayers(CompFrame& f) {
       f.refs.pop_back();
       continue;
     }
-    sl.push_back({r, ahb, std::max(1, c->w), std::max(1, c->h), l.x * d, l.y * d, l.w * d, l.h * d, opaque});
+    // GL rows are stored bottom first: a canvas' own buffer is shown mirrored vertically
+    const int transform = turn.transform ? turn.transform : ANATIVEWINDOW_TRANSFORM_MIRROR_VERTICAL;
+    const ShowBuf& b = c->show[r.buf];
+    sl.push_back({r, ahb, b.w, b.h, l.x * d, l.y * d, l.w * d, l.h * d, opaque, transform});
   }
   if (scActive()) {
     // SurfaceControl: each layer's buffer goes to the display as it is (no composite pass, no swap)

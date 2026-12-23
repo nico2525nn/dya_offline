@@ -114,7 +114,7 @@ struct Kid {
   CompRef cur = {0, -1, 0};
   bool has = false;
   ARect dst = {0, 0, 0, 0};
-  int bw = 0, bh = 0;
+  int bw = 0, bh = 0, transform = -1;
   int8_t opaque = -1;
 };
 
@@ -306,10 +306,9 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers) {
         (int32_t)lroundf(l.x), (int32_t)lroundf(l.y), (int32_t)lroundf(l.x + l.w), (int32_t)lroundf(l.y + l.h)};
     int8_t opaque = l.opaque ? 2 /* OPAQUE */ : 1 /* TRANSLUCENT */;
     if (dst.left != k.dst.left || dst.top != k.dst.top || dst.right != k.dst.right || dst.bottom != k.dst.bottom ||
-        k.bw != l.bw || k.bh != l.bh || k.opaque != opaque) {
+        k.bw != l.bw || k.bh != l.bh || k.opaque != opaque || k.transform != l.transform) {
       ARect src = {0, 0, l.bw, l.bh};
-      // GL rows are stored bottom first: the buffer is shown mirrored vertically
-      F.setGeometry(tx(), k.sc, src, dst, 2 /* ANATIVEWINDOW_TRANSFORM_MIRROR_VERTICAL */);
+      F.setGeometry(tx(), k.sc, src, dst, l.transform);
       F.setBufferTransparency(tx(), k.sc, opaque);
       F.setZOrder(tx(), k.sc, (int32_t)i);
       F.setVisibility(tx(), k.sc, 1);
@@ -317,6 +316,7 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers) {
       k.bw = l.bw;
       k.bh = l.bh;
       k.opaque = opaque;
+      k.transform = l.transform;
     }
   }
   // surfaces no longer used go away (their buffers come back with the completion)

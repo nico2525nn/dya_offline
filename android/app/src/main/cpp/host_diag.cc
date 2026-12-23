@@ -161,6 +161,7 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
     flag("scTimeline", &gDiag.scTimeline);
     number("adpf", &gDiag.adpf);
     number("scUsage", &gDiag.scUsage);  // before sc
+    if (number("scTurn", &gDiag.scTurn)) gRt->dirty = true;
     if (number("pacing", &gDiag.pacing)) applyFrameRate();
     if (number("jsNice", &gDiag.jsNice) | number("affinity", &gDiag.affinity)) thrApply();
     if (flag("glThread", &gDiag.glThread)) {
@@ -221,12 +222,12 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   setNumbers(iso, dg,
       {{"frames", s.frames}, {"jsMs", s.jsMs}, {"drawFinishMs", s.drawFinishMs}, {"compMs", s.compMs},
           {"compFinishMs", s.compFinishMs}, {"swapMs", s.swapMs}, {"gpuDrawMs", s.gpuDrawMs}, {"gpu2dMs", s.gpu2dMs},
-          {"gpuCompMs", s.gpuCompMs}, {"c2dDraws", s.c2dDraws}, {"c2dPixels", s.c2dPixels}, {"c2dWrong", s.c2dWrong},
-          {"unchanged", s.unchanged}, {"gpuFrames", s.gpuFrames}, {"invalidated", s.invalidated}, {"unsafe", s.unsafe},
-          {"glCmds", (double)qs.cmds}, {"glSyncs", (double)qs.syncs}, {"glChunks", (double)qs.chunks},
-          {"glBytes", (double)qs.bytes}, {"glExecMs", qs.execMs}, {"glWaitMs", qs.waitMs},
-          {"glFrameWaits", (double)qs.frameWaits}, {"scTxns", ss.txns}, {"scBuffers", ss.buffers}, {"scMs", ss.ms},
-          {"scForced", ss.releaseWaits}, {"adpfReports", adpfReports()}});
+          {"gpuCompMs", s.gpuCompMs}, {"c2dDraws", s.c2dDraws}, {"c2dPixels", s.c2dPixels}, {"c2dWrong", s.c2dWrong}, {"unchanged", s.unchanged},
+          {"gpuFrames", s.gpuFrames}, {"invalidated", s.invalidated}, {"unsafe", s.unsafe}, {"glCmds", (double)qs.cmds},
+          {"glSyncs", (double)qs.syncs}, {"glChunks", (double)qs.chunks}, {"glBytes", (double)qs.bytes},
+          {"glExecMs", qs.execMs}, {"glWaitMs", qs.waitMs}, {"glFrameWaits", (double)qs.frameWaits},
+          {"scTxns", ss.txns}, {"scBuffers", ss.buffers}, {"scMs", ss.ms}, {"scForced", ss.releaseWaits},
+          {"adpfReports", adpfReports()}});
   o->Set(ctx, v8str(iso, "diag"), dg).Check();
   if (reset) {
     gStats = {};

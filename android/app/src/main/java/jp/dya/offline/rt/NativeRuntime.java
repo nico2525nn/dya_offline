@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.AttachedSurfaceControl;
 import android.view.Choreographer;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -96,7 +97,8 @@ public final class NativeRuntime {
             @Override public void surfaceCreated(SurfaceHolder h) { }
             @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hgt) {
                 final Surface s = h.getSurface();
-                js.post(() -> { if (!destroyed) nSurface(s); });
+                final int turn = panelTurn();
+                js.post(() -> { if (!destroyed) nSurface(s, turn); });
                 // the viewport follows the view (split screen, folding): a resize event like the WebView's
                 int cw = (int) Math.floor(w / density + 1e-4), ch = (int) Math.floor(hgt / density + 1e-4);
                 if (viewW < 0) { viewW = cw; viewH = ch; }
@@ -107,12 +109,18 @@ public final class NativeRuntime {
                 // ended, and it cannot answer while it is blocked in a dialog (which needs this
                 // thread); otherwise wait briefly.
                 final CountDownLatch done = new CountDownLatch(1);
-                if (!js.postAtFrontOfQueue(() -> { if (!destroyed) nSurface(null); done.countDown(); })) return;
+                if (!js.postAtFrontOfQueue(() -> { if (!destroyed) nSurface(null, 0); done.countDown(); })) return;
                 if (closing || dialogWait != null) return;
                 await(done, 1);
             }
         });
         view.setOnTouchListener((v, e) -> { onTouch(e); return true; });
+    }
+
+    /** How the display's panel is turned against the picture (0: not, or not known): present.cc's layerTurn. */
+    private int panelTurn() {
+        AttachedSurfaceControl root = Build.VERSION.SDK_INT >= 32 ? view.getRootSurfaceControl() : null;
+        return root != null ? root.getBufferTransformHint() : 0;
     }
 
     /** Starts the page once the view is laid out (the viewport size comes from it). */
@@ -376,7 +384,7 @@ public final class NativeRuntime {
 
     static native boolean nCreate(AssetManager assets, Host host, String siteDir, float density, String bootJson, boolean debug, int v8Workers);
     static native void nStart();
-    static native void nSurface(Surface surface);
+    static native void nSurface(Surface surface, int turn);
     /** Bit 0: more frames wanted; bit 1: something was drawn (composited). */
     static native int nFrame(double frameTimeMs);
     static native void nVsync(long vsyncId, double frameMs);

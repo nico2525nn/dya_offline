@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -99,6 +100,49 @@ static void draw(const CompFrame& f) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (noBlend) glEnable(GL_BLEND);
   }
+}
+
+// The canvas is stretched like the display would do it, and its picture is stored turned by the inverse of the
+// transform it will be shown with.
+void compDrawTurned(GLuint tex, GLuint fbo, int w, int h, int transform, const int (*areas)[4], int n) {
+  if (!gProg) setupGL();
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  const GLenum old = GL_COLOR_ATTACHMENT0;
+  if (n < 0) glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &old);
+  glViewport(0, 0, w, h);
+  for (GLenum cap : {GL_SCISSOR_TEST, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_CULL_FACE, GL_BLEND}) glDisable(cap);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glUseProgram(gProg);
+  glBindVertexArray(gVao);
+  glBindBuffer(GL_ARRAY_BUFFER, gVbo);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glUniform1f(uOpaqueC, 0.0f);
+  float v[16];
+  for (int i = 0; i < 4; i++) {
+    const float x = i & 1, y = i >> 1;  // of the buffer, from the first row in memory
+    float u, t;                         // where that is in the picture, y down
+    if (transform == ANATIVEWINDOW_TRANSFORM_ROTATE_90)
+      u = 1 - y, t = x;
+    else if (transform == ANATIVEWINDOW_TRANSFORM_ROTATE_270)
+      u = y, t = 1 - x;
+    else
+      u = 1 - x, t = 1 - y;
+    const float p[4] = {x * 2 - 1, y * 2 - 1, u, 1 - t};  // canvas textures are stored bottom row first
+    memcpy(v + 4 * i, p, sizeof p);
+  }
+  glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STREAM_DRAW);
+  if (n >= 0) {
+    glEnable(GL_SCISSOR_TEST);
+    for (int i = 0; i < n; i++) {
+      const int* a = areas[i];
+      glScissor(a[0], a[1], a[2] - a[0], a[3] - a[1]);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    glDisable(GL_SCISSOR_TEST);
+  } else
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  glBindVertexArray(0);
 }
 
 static double nowMs() {

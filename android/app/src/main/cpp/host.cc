@@ -224,17 +224,19 @@ JNIEXPORT void JNICALL RTFN(nStart)(JNIEnv* e, jclass) {
   if (gRt->dirty) requestComposite();
 }
 
-JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
+JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface, jint turn) {
   if (!gRt) return;
   v8::HandleScope hs(gRt->iso);
-  presentSetWindow(surface ? ANativeWindow_fromSurface(e, surface) : nullptr);
+  presentSetWindow(surface ? ANativeWindow_fromSurface(e, surface) : nullptr, turn);
 }
 
 // The coming frame's vsync id (API 33+, 0 otherwise): SurfaceControl transactions carry it.
 JNIEXPORT void JNICALL RTFN(nVsync)(JNIEnv* e, jclass, jlong vsyncId, jdouble frameMs) { scSetVsync(vsyncId, frameMs); }
 
 // How long the frame that is due can wait after its vsync (ms).
-JNIEXPORT jdouble JNICALL RTFN(nLateWait)(JNIEnv* e, jclass) { return gRt && scActive() ? lateWait(vsyncMs()) : 0; }
+JNIEXPORT jdouble JNICALL RTFN(nLateWait)(JNIEnv* e, jclass) {
+  return gRt && scActive() ? lateWait(vsyncMs()) : 0;
+}
 
 // One Choreographer frame (see runFrame).
 JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) { return gRt ? runFrame(ts) : 0; }
