@@ -19,6 +19,68 @@ void setErr(WebGL* g, GLenum e) {
 
 void applyFramebuffer(WebGL* g) { glBindFramebuffer(GL_FRAMEBUFFER, g->framebuffer ? g->framebuffer : g->canvas->fbo); }
 
+Fixed::Fixed() {
+  memset((void*)this, 0, sizeof *this);
+  for (auto& c : colorMask) c = true;
+  depthMask = true;
+  blendEqRGB = blendEqA = GL_FUNC_ADD;
+  bSrcRGB = bSrcA = GL_ONE;
+  bDstRGB = bDstA = GL_ZERO;
+  depthFunc = GL_LESS;
+  depthFar = clearDepth = lineWidth = 1;
+  for (int i = 0; i < 2; i++) {
+    stFunc[i] = GL_ALWAYS;
+    stValMask[i] = stWriteMask[i] = 0xffffffff;
+    stFail[i] = stZFail[i] = stZPass[i] = GL_KEEP;
+  }
+  cullFace = GL_BACK;
+  frontFace = GL_CCW;
+}
+
+template <class T, size_t N>
+static bool same(const T (&a)[N], const T (&b)[N]) {
+  return memcmp(a, b, sizeof a) == 0;
+}
+
+void applyFixed(const Fixed* c, const Fixed& w) {
+  for (int i = 0; i < 8; i++) {
+    if (c && c->caps[i] == w.caps[i]) continue;
+    if (w.caps[i])
+      glEnable(kCaps[i]);
+    else
+      glDisable(kCaps[i]);
+  }
+  if (!c || c->blendEqRGB != w.blendEqRGB || c->blendEqA != w.blendEqA)
+    glBlendEquationSeparate(w.blendEqRGB, w.blendEqA);
+  if (!c || c->bSrcRGB != w.bSrcRGB || c->bDstRGB != w.bDstRGB || c->bSrcA != w.bSrcA || c->bDstA != w.bDstA)
+    glBlendFuncSeparate(w.bSrcRGB, w.bDstRGB, w.bSrcA, w.bDstA);
+  if (!c || !same(c->blendColor, w.blendColor))
+    glBlendColor(w.blendColor[0], w.blendColor[1], w.blendColor[2], w.blendColor[3]);
+  if (!c || c->depthFunc != w.depthFunc) glDepthFunc(w.depthFunc);
+  if (!c || c->depthMask != w.depthMask) glDepthMask(w.depthMask);
+  if (!c || c->depthNear != w.depthNear || c->depthFar != w.depthFar) glDepthRangef(w.depthNear, w.depthFar);
+  if (!c || !same(c->colorMask, w.colorMask))
+    glColorMask(w.colorMask[0], w.colorMask[1], w.colorMask[2], w.colorMask[3]);
+  for (int i = 0; i < 2; i++) {
+    GLenum face = i ? GL_BACK : GL_FRONT;
+    if (!c || c->stFunc[i] != w.stFunc[i] || c->stRef[i] != w.stRef[i] || c->stValMask[i] != w.stValMask[i])
+      glStencilFuncSeparate(face, w.stFunc[i], w.stRef[i], w.stValMask[i]);
+    if (!c || c->stFail[i] != w.stFail[i] || c->stZFail[i] != w.stZFail[i] || c->stZPass[i] != w.stZPass[i])
+      glStencilOpSeparate(face, w.stFail[i], w.stZFail[i], w.stZPass[i]);
+    if (!c || c->stWriteMask[i] != w.stWriteMask[i]) glStencilMaskSeparate(face, w.stWriteMask[i]);
+  }
+  if (!c || c->cullFace != w.cullFace) glCullFace(w.cullFace);
+  if (!c || c->frontFace != w.frontFace) glFrontFace(w.frontFace);
+  if (!c || c->lineWidth != w.lineWidth) glLineWidth(w.lineWidth);
+  if (!c || c->polyFactor != w.polyFactor || c->polyUnits != w.polyUnits) glPolygonOffset(w.polyFactor, w.polyUnits);
+  if (!c || !same(c->viewport, w.viewport)) glViewport(w.viewport[0], w.viewport[1], w.viewport[2], w.viewport[3]);
+  if (!c || !same(c->scissor, w.scissor)) glScissor(w.scissor[0], w.scissor[1], w.scissor[2], w.scissor[3]);
+  if (!c || !same(c->clearColor, w.clearColor))
+    glClearColor(w.clearColor[0], w.clearColor[1], w.clearColor[2], w.clearColor[3]);
+  if (!c || c->clearDepth != w.clearDepth) glClearDepthf(w.clearDepth);
+  if (!c || c->clearStencil != w.clearStencil) glClearStencil(w.clearStencil);
+}
+
 void restore(WebGL* g) {
   gWebglRestores++;
   bool other = gCurGL != g;  // another WebGL context's state is in GL: everything it set goes
@@ -49,34 +111,7 @@ void restore(WebGL* g) {
     glBindTexture(GL_TEXTURE_CUBE_MAP, g->texCube[i]);
   }
   glActiveTexture(g->activeTexture);
-  for (int i = 0; i < 8; i++) {
-    if (g->caps[i])
-      glEnable(kCaps[i]);
-    else
-      glDisable(kCaps[i]);
-  }
-  glBlendEquationSeparate(g->blendEqRGB, g->blendEqA);
-  glBlendFuncSeparate(g->bSrcRGB, g->bDstRGB, g->bSrcA, g->bDstA);
-  glBlendColor(g->blendColor[0], g->blendColor[1], g->blendColor[2], g->blendColor[3]);
-  glDepthFunc(g->depthFunc);
-  glDepthMask(g->depthMask);
-  glDepthRangef(g->depthNear, g->depthFar);
-  glColorMask(g->colorMask[0], g->colorMask[1], g->colorMask[2], g->colorMask[3]);
-  glStencilFuncSeparate(GL_FRONT, g->stFunc[0], g->stRef[0], g->stValMask[0]);
-  glStencilFuncSeparate(GL_BACK, g->stFunc[1], g->stRef[1], g->stValMask[1]);
-  glStencilOpSeparate(GL_FRONT, g->stFail[0], g->stZFail[0], g->stZPass[0]);
-  glStencilOpSeparate(GL_BACK, g->stFail[1], g->stZFail[1], g->stZPass[1]);
-  glStencilMaskSeparate(GL_FRONT, g->stWriteMask[0]);
-  glStencilMaskSeparate(GL_BACK, g->stWriteMask[1]);
-  glCullFace(g->cullFace);
-  glFrontFace(g->frontFace);
-  glLineWidth(g->lineWidth);
-  glPolygonOffset(g->polyFactor, g->polyUnits);
-  glViewport(g->viewport[0], g->viewport[1], g->viewport[2], g->viewport[3]);
-  glScissor(g->scissor[0], g->scissor[1], g->scissor[2], g->scissor[3]);
-  glClearColor(g->clearColor[0], g->clearColor[1], g->clearColor[2], g->clearColor[3]);
-  glClearDepthf(g->clearDepth);
-  glClearStencil(g->clearStencil);
+  applyFixed(nullptr, *g);
   glPixelStorei(GL_UNPACK_ALIGNMENT, g->unpackAlignment);
   glPixelStorei(GL_PACK_ALIGNMENT, g->packAlignment);
   gGLOwner = GL_OWNER_WEBGL;
@@ -114,6 +149,15 @@ Local<v8::Object> wrap(v8::Isolate* iso, GLuint name, int kind) {
   return o;
 }
 
+WebGL* contextArg(Local<Value> v) {
+  if (!v->IsObject()) return nullptr;
+  auto o = v.As<v8::Object>();
+  if (o->InternalFieldCount() != 1) return nullptr;
+  auto id = o->GetInternalField(0).As<Value>();
+  Canvas* c = id->IsInt32() ? canvasById(id.As<v8::Int32>()->Value()) : nullptr;
+  return c && c->kind == CanvasKind::WebGL ? (WebGL*)c->ctx : nullptr;
+}
+
 bool viewBytes(Local<Value> v, Bytes* b) {
   if (v->IsArrayBufferView()) {
     auto view = v.As<v8::ArrayBufferView>();
@@ -146,6 +190,8 @@ void webglBeginCanvasUse(Canvas* c) { gGLOwner = GL_OWNER_NONE; }
 
 void webglReset() {
   textureReset();
+  uniformReset();
+  replayReset();
   gLastGLId = -1;
   gLastGL = nullptr;
   gCurGL = nullptr;

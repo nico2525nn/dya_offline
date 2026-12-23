@@ -37,7 +37,30 @@ struct Attrib {
 
 static const int kMaxAttribs = 16;  // WebGL reports at most this many (getParameter)
 
-struct WebGL {
+// The fixed-function state WebGL code set. Plain data without padding surprises (memset at construction),
+// so that two of them can be compared as bytes.
+struct Fixed {
+  bool caps[8];  // kCaps
+  bool colorMask[4];
+  bool depthMask;
+  GLenum blendEqRGB, blendEqA, bSrcRGB, bDstRGB, bSrcA, bDstA;
+  float blendColor[4];
+  GLenum depthFunc;
+  float depthNear, depthFar;
+  GLenum stFunc[2];
+  GLint stRef[2];
+  GLuint stValMask[2], stWriteMask[2];
+  GLenum stFail[2], stZFail[2], stZPass[2];
+  GLenum cullFace, frontFace;
+  float lineWidth, polyFactor, polyUnits;
+  GLint viewport[4], scissor[4];
+  float clearColor[4];
+  float clearDepth;
+  GLint clearStencil;
+  Fixed();  // GL's initial state
+};
+
+struct WebGL : Fixed {
   Canvas* canvas = nullptr;
   GLenum error = GL_NO_ERROR;  // first error found by the binding's own checks (getError reports it first)
   GLuint elementBuffer = 0;
@@ -45,28 +68,10 @@ struct WebGL {
   Attrib attribs[kMaxAttribs];
   bool flipY = false, premultiply = false;
   int unpackAlignment = 4, packAlignment = 4;
-  // shadow of the state WebGL code set
+  // shadow of the bindings WebGL code made
   GLuint program = 0, arrayBuffer = 0, framebuffer = 0, renderbuffer = 0;
   GLenum activeTexture = GL_TEXTURE0;
   GLuint tex2d[32] = {0}, texCube[32] = {0};
-  bool caps[8] = {false};
-  GLenum blendEqRGB = GL_FUNC_ADD, blendEqA = GL_FUNC_ADD;
-  GLenum bSrcRGB = GL_ONE, bDstRGB = GL_ZERO, bSrcA = GL_ONE, bDstA = GL_ZERO;
-  float blendColor[4] = {0, 0, 0, 0};
-  GLenum depthFunc = GL_LESS;
-  bool depthMask = true;
-  float depthNear = 0, depthFar = 1;
-  bool colorMask[4] = {true, true, true, true};
-  GLenum stFunc[2] = {GL_ALWAYS, GL_ALWAYS};
-  GLint stRef[2] = {0, 0};
-  GLuint stValMask[2] = {0xffffffff, 0xffffffff}, stWriteMask[2] = {0xffffffff, 0xffffffff};
-  GLenum stFail[2] = {GL_KEEP, GL_KEEP}, stZFail[2] = {GL_KEEP, GL_KEEP}, stZPass[2] = {GL_KEEP, GL_KEEP};
-  GLenum cullFace = GL_BACK, frontFace = GL_CCW;
-  float lineWidth = 1, polyFactor = 0, polyUnits = 0;
-  GLint viewport[4] = {0, 0, 0, 0}, scissor[4] = {0, 0, 0, 0};
-  float clearColor[4] = {0, 0, 0, 0};
-  float clearDepth = 1;
-  GLint clearStencil = 0;
   bool alpha = false;
 };
 
@@ -84,8 +89,9 @@ extern WebGL* gLastGL;
 extern v8::Global<v8::FunctionTemplate> gCtxTpl;
 extern v8::Global<v8::ObjectTemplate> gObjTpl;  // WebGLBuffer, WebGLTexture, ... (see wrap)
 void applyFramebuffer(WebGL* g);
-void restore(WebGL* g);           // puts the context's shadow state into GL
-void lazyClear(WebGL* g);         // the drawing buffer was presented and must read as cleared
+void restore(WebGL* g);                                // puts the context's shadow state into GL
+void applyFixed(const Fixed* cur, const Fixed& want);  // what differs from cur (null: everything)
+void lazyClear(WebGL* g);                              // the drawing buffer was presented and must read as cleared
 void setErr(WebGL* g, GLenum e);  // records an error like GL would (the first one until getError reads it)
 Local<v8::Object> wrap(v8::Isolate* iso, GLuint name, int kind);  // a WebGL object holding a GL name
 
@@ -164,6 +170,43 @@ int64_t offsetOf(double d);  // a byte offset from the page; NaN and values no b
 bool pixelBytes(GLenum format, GLenum type, GLsizei w, GLsizei h, int align, size_t* need);
 bool viewMatchesType(Local<Value> v, GLenum type);
 constexpr size_t kMaxUpload = (size_t)256 << 20;  // a single texture/buffer upload larger than this is refused
+
+// ---- gl_uniform.cc: the values of every uniform of a program, as WebGL code set them last. A call that
+// sets what is there already never reaches the driver, and a draw can be repeated later (gl_replay.cc).
+struct Uniform {
+  std::string name;
+  GLenum type;
+  GLint loc;         // of the first element
+  int comps, count;  // 32-bit values per element, elements
+  int off;           // in ProgramValues::now
+
+  enum { FLOAT, INT } kind;  // what its values are; bools are kept as ints 0/1
+
+  std::vector<GLint> elemLoc;  // arrays: of every element
+};
+
+struct ProgramValues {
+  std::vector<Uniform> uniforms;
+  std::vector<std::pair<int, int>> byLoc;  // location -> uniform, element (-1: none)
+  std::vector<uint32_t> now;               // what GL holds
+};
+
+ProgramValues* programValues(GLuint program);             // null: not linked
+void programForget(GLuint program);                       // linked again or deleted
+void uploadUniform(const Uniform& u, const uint32_t* v);  // to the program in use
+void uniformReset();
+
+// ---- gl_replay.cc: draws recorded from the page's own calls and repeated with other matrices
+extern bool gCapture;
+extern unsigned gBufferEpoch;  // rises when a buffer gets other data
+void captureDraw(WebGL* g, GLenum mode, GLint first, GLsizei count, GLenum type, GLintptr offset);  // type 0: arrays
+void captureClear(WebGL* g, GLbitfield mask);
+void replayForgetBuffer(GLuint buffer);
+void replayForgetTexture(GLuint texture);
+void replayForgetProgram(GLuint program);
+void replayReset();
+void installReplay(v8::Isolate* iso, Local<v8::Object> host);
+WebGL* contextArg(Local<Value> v);  // the context object a host function got
 
 // ---- the methods each file implements, collected by installWebGL
 struct FnEntry {

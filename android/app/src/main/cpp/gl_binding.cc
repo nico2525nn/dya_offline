@@ -173,6 +173,7 @@ static void bufferData(const FunctionCallbackInfo<Value>& a) {
     return;
   }
   glBufferData(t, (GLsizeiptr)n, p, U(2));
+  gBufferEpoch++;
   info->size = (GLsizeiptr)n;
   info->maxIndex.clear();
   if (t == GL_ELEMENT_ARRAY_BUFFER) info->data.assign((const uint8_t*)p, (const uint8_t*)p + n);
@@ -196,6 +197,7 @@ static void bufferSubData(const FunctionCallbackInfo<Value>& a) {
     return;
   }
   glBufferSubData(t, (GLintptr)off, (GLsizeiptr)b.n, b.p);
+  gBufferEpoch++;
   info->maxIndex.clear();
   if (t == GL_ELEMENT_ARRAY_BUFFER && info->data.size() >= (size_t)off + b.n)
     memcpy(info->data.data() + (size_t)off, b.p, b.n);
@@ -229,6 +231,7 @@ static void clear(const FunctionCallbackInfo<Value>& a) {
   }
   if (!g->framebuffer && (m & GL_DEPTH_BUFFER_BIT) && !g->caps[CAP_SCISSOR] && g->depthMask)
     g->canvas->dsInvalid = false;
+  if (gCapture) captureClear(g, m);
   glClear(m);
   drew(g);
 }
@@ -327,6 +330,7 @@ static void deleteBuffer(const FunctionCallbackInfo<Value>& a) {
   for (auto& at : g->attribs)
     if (at.buffer == n) at.buffer = 0;
   g->bufs.erase(n);
+  replayForgetBuffer(n);
   glDeleteBuffers(1, &n);
 }
 
@@ -344,6 +348,8 @@ static void deleteProgram(const FunctionCallbackInfo<Value>& a) {
   if (!g) return;
   GLuint n = unwrap(a[0]);
   if (g->program == n) g->program = 0;
+  replayForgetProgram(n);
+  programForget(n);
   glDeleteProgram(n);
 }
 
@@ -369,6 +375,7 @@ static void deleteTexture(const FunctionCallbackInfo<Value>& a) {
     if (g->texCube[i] == n) g->texCube[i] = 0;
   }
   textureForget(n);
+  replayForgetTexture(n);
   glDeleteTextures(1, &n);
 }
 
@@ -452,6 +459,7 @@ static void drawArrays(const FunctionCallbackInfo<Value>& a) {
   if (!checkDrawArrays(g, I(1), I(2), 1)) return;
   lazyClear(g);
   checkDs(g);
+  if (gCapture) captureDraw(g, U(0), I(1), I(2), 0, 0);
   glDrawArrays(U(0), I(1), I(2));
   drew(g);
 }
@@ -464,6 +472,7 @@ static void drawElements(const FunctionCallbackInfo<Value>& a) {
   if (!checkDrawElements(g, I(1), U(2), off, 1)) return;
   lazyClear(g);
   checkDs(g);
+  if (gCapture) captureDraw(g, U(0), 0, I(1), U(2), (GLintptr)off);
   glDrawElements(U(0), I(1), U(2), (const void*)(intptr_t)off);
   drew(g);
 }
@@ -520,7 +529,10 @@ static void lineWidth(const FunctionCallbackInfo<Value>& a) {
 
 static void linkProgram(const FunctionCallbackInfo<Value>& a) {
   if (!G(a)) return;
-  glLinkProgram(unwrap(a[0]));
+  GLuint n = unwrap(a[0]);
+  replayForgetProgram(n);
+  programForget(n);
+  glLinkProgram(n);
 }
 
 static void polygonOffset(const FunctionCallbackInfo<Value>& a) {
@@ -773,6 +785,7 @@ void installWebGL(v8::Isolate* iso, Local<v8::Object> host) {
   gCtxTpl.Reset(iso, ft);
   host->Set(ctx, v8str(iso, "WebGLRenderingContext"), ft->GetFunction(ctx).ToLocalChecked()).Check();
   setFn(iso, host, "webglContext", contextObject);
+  installReplay(iso, host);
 }
 
 }  // namespace rt
