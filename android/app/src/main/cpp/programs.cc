@@ -63,7 +63,7 @@ static std::string crashes() { return gFile + "-crashes"; }
 
 constexpr size_t kCrashes = 3;
 
-static bool gTrying = false;
+static bool gTrying = false, gUsed = false;
 static std::thread::id gThread;  // the JS thread: on another one the names are another context's
 static bool gRead = false, gNew = false;
 static uint64_t gDriver = 0;  // 0: it gives no binaries
@@ -206,7 +206,7 @@ static bool take(GLuint n, uint64_t key) {
   }
   glProgramBinary(n, k->second.format, k->second.data.data(), (GLsizei)k->second.data.size());
   glGetProgramiv(n, GL_LINK_STATUS, &ok);
-  if (ok) return k->second.used = true;
+  if (ok) return k->second.used = gUsed = true;
   LOGI("a kept program is not taken");
   glGetError();
   gKept.erase(k);
@@ -271,7 +271,7 @@ bool programTake(GLuint n, uint64_t key) {
 void programsBegin(const std::string& dir, bool use) {
   gThread = std::this_thread::get_id();
   gFile = dir.empty() ? "" : dir + "/programs";
-  gTrying = false;
+  gTrying = gUsed = false;
   if (gFile.empty()) return;
   std::string driver;
   {
@@ -290,16 +290,14 @@ void programsBegin(const std::string& dir, bool use) {
   if (crashed || !use) unlink(gFile.c_str());
 }
 
-void programsWell() {
-  if (gTrying) {
-    unlink(trying().c_str());
-    unlink(crashes().c_str());
-  }
+void programsWell(bool all) {
+  if (gTrying) unlink(trying().c_str());
+  if (all && gUsed) unlink(crashes().c_str());
   gTrying = false;
 }
 
 void programsReset() {
-  programsWell();
+  programsWell(false);
   gShaders.clear();
   gProgs.clear();
   gKept.clear();

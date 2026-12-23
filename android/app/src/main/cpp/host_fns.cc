@@ -173,7 +173,7 @@ static void H_loaded(const v8::FunctionCallbackInfo<v8::Value>& a) {
 static void H_keepCode(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   bool more = a[0]->BooleanValue(iso);
-  programsWell();
+  programsWell(more);
   if (more) programsKeep();
   a.GetReturnValue().Set(codeKeep(iso, more));
 }

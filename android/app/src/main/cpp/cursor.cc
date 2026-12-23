@@ -64,7 +64,6 @@ static struct {
   std::vector<uint32_t> px;
   int side = 0;  // of the whole drawing
   Box at;        // that part of it
-  CompRef of = {-1, -1, 0};
 } gPicture;
 
 static struct {
@@ -288,12 +287,6 @@ static void takePicture(const Job& j) {
   AHardwareBuffer_describe(j.ahb, &b);
   static std::vector<uint32_t> px;
   const int n = j.side;
-  {
-    std::lock_guard<std::mutex> lk(gMu);
-    const CompRef& of = gPicture.of;
-    if (gPicture.side == n && of.canvas == j.ref.canvas && of.buf == j.ref.buf && of.serial == j.ref.serial)
-      return paint();  // that very drawing
-  }
   if ((int)b.width != n || (int)b.height != n) return cursorCannot("its picture has another size");
   if (AHardwareBuffer_lock(j.ahb, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &mem) != 0 || !mem)
     return cursorCannot("its picture cannot be read");
@@ -317,7 +310,6 @@ static void takePicture(const Job& j) {
   std::swap(gPicture.px, px);
   gPicture.side = n;
   gPicture.at = at;
-  gPicture.of = j.ref;
   paint();
 }
 
