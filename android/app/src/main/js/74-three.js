@@ -35,7 +35,15 @@ function fastRenderer(THREE, renderer) {
   }
   hook(O3, 'add', function () { graph++; });
   hook(O3, 'remove', function () { graph++; });
-  var foreign = function (o) { if (!inside && recOf.has(o)) touched = true; };
+  var foreign = function (o) {
+    if (inside || !recOf.has(o)) return;
+    touched = true;
+    if (players.some(function (p) { return p.unseen || p.pending; })) look(o);
+  };
+  function look(o) {
+    var p = playerOf(o);
+    if (p) p.settle(worlds); else players.forEach(function (q) { q.settle(worlds); });
+  }
   hook(O3, 'updateMatrixWorld', foreign);
   hook(O3, 'updateWorldMatrix', foreign);
   ['addAttribute', 'setAttribute', 'removeAttribute', 'deleteAttribute', 'setIndex', 'addGroup', 'clearGroups'].forEach(function (k) {
@@ -45,7 +53,7 @@ function fastRenderer(THREE, renderer) {
     'setRenderTarget', 'setFramebuffer', 'forceContextRestore'].forEach(function (k) { hook(renderer, k, function () { epoch++; }); });
 
   // ---- the scene's objects, parents before children
-  var recs = [], recOf = new Map(), nodes = [], T = new Float64Array(0), flatScene = null, flatGraph = 0, now = 0;
+  var recs = [], recOf = new Map(), nodes = [], T = new Float64Array(0), flatScene = null, flatGraph = 0, flatPlayers = 0, now = 0;
   function Rec(o, parent) {
     this.o = o; this.parent = parent; this.children = o.children; this.count = o.children.length;
     this.pos = o.position; this.quat = o.quaternion; this.scl = o.scale; this.m = o.matrix; this.w = o.matrixWorld;
@@ -62,61 +70,133 @@ function fastRenderer(THREE, renderer) {
     this.zAt = -1; this.zCam = -1;
     this.kept = null;                          // the draw kept for it
     this.floatsAt = -1; this.floatsCam = -1; this.slot = -1;
+    this.player = null;                        // whose root it is (73-mixer.js)
     this.mirrored = false; this.mirrorAt = -1;
   }
   function flatten(scene) {
-    recs = []; nodes = [];
-    var old = recOf;
+    players.forEach(function (p) { p.settle(null); p.unseen = false; });
+    recs = []; nodes = []; players = [];
+    var old = recOf, whose = null;
     recOf = new Map();
     (function walk(o, parent, up) {
       var r = new Rec(o, parent), i = recs.length, was = old.get(o), at = nodes.length;
       if (was) { r.kept = was.kept; was.kept = null; }
       recs.push(r); recOf.set(o, r); nodes.push(r); r.up = up;
+      if (whose === null && o.__dyaPlayer !== undefined) { whose = r.player = o.__dyaPlayer; whose.first = i; players.push(whose); }
       var used = r.kind !== 0;
       for (var k = 0; k < o.children.length; k++) used = walk(o.children[k], i, r) || used;
+      if (r.player !== null) { whose.end = recs.length; whose.reach = -1; whose = null; }
       if (used) r.end = nodes.length; else nodes.length = at;   // nothing below it is drawn (most bones)
       return used;
     })(scene, -1, null);
     old.forEach(function (r) { if (r.kept) { H.glForget(r.kept.id); r.kept = null; } });
     T = new Float64Array(recs.length * 10);
-    flatScene = scene; flatGraph = graph; touched = true;
+    flatScene = scene; flatGraph = graph; flatPlayers = playersMade; touched = true;
     slots.length = 0;
   }
   function same16(a, b) { for (var i = 0; i < 16; i++) if (a[i] !== b[i]) return false; return true; }
 
+  // An object's matrices, if it moved or must be.
+  function place(i, must, all) {
+    var r = recs[i], changed = must, k = i * 10, t = T;
+    if (r.auto) {
+      var p = r.pos, q = r.quat, s = r.scl;
+      if (all || p.x !== t[k] || p.y !== t[k + 1] || p.z !== t[k + 2] || q._x !== t[k + 3] || q._y !== t[k + 4] ||
+          q._z !== t[k + 5] || q._w !== t[k + 6] || s.x !== t[k + 7] || s.y !== t[k + 8] || s.z !== t[k + 9]) {
+        t[k] = p.x; t[k + 1] = p.y; t[k + 2] = p.z; t[k + 3] = q._x; t[k + 4] = q._y;
+        t[k + 5] = q._z; t[k + 6] = q._w; t[k + 7] = s.x; t[k + 8] = s.y; t[k + 9] = s.z;
+        r.m.compose(p, q, s);
+        changed = true;
+      }
+    } else if (all || !same16(r.m.elements, r.last)) { r.last.set(r.m.elements); changed = true; }
+    if (!changed && r.parent >= 0) changed = recs[r.parent].changed;
+    r.changed = changed;
+    if (!changed) return;
+    if (r.parent < 0) r.w.copy(r.m); else r.w.multiplyMatrices(recs[r.parent].w, r.m);
+    r.stamp = now;
+    if (r.skin) {
+      var o = r.o;
+      o.matrixWorldNeedsUpdate = false;
+      if (o.bindMode === 'attached') o.bindMatrixInverse.getInverse(r.w);
+      else if (o.bindMode === 'detached') o.bindMatrixInverse.getInverse(o.bindMatrix);
+      else touched = true;
+    }
+  }
+  function worlds(p) { for (var i = p.first + 1; i < p.end; i++) place(i, true, false); }
+  worldsOf = worlds;
+
+  // ---- players nobody sees (73-mixer.js)
+  // How far from its root anything of a player can be drawn, whatever its actions do: along the bones the longest
+  // position any key has, times the largest scales. Keys are only mixed with one another and with what was there.
+  function reachOf(p) {
+    var most = new Map(), i, k;
+    function key(node, name, values, from, to) {
+      if (name !== 'position' && name !== 'scale') return;
+      var m = most.get(node);
+      if (!m) most.set(node, m = { position: 0, scale: 0 });
+      for (var j = from; j + 2 < to; j += 3)
+        m[name] = Math.max(m[name], name === 'scale' ? Math.max(Math.abs(values[j]), Math.abs(values[j + 1]), Math.abs(values[j + 2])) :
+          Math.sqrt(values[j] * values[j] + values[j + 1] * values[j + 1] + values[j + 2] * values[j + 2]));
+    }
+    p.mixer._bindings.forEach(function (b) { key(b.binding.node, b.binding.parsedPath.propertyName, b.buffer, 0, b.buffer.length); });
+    p.mixer._actions.forEach(function (a) {
+      a._propertyBindings.forEach(function (b, n) {
+        var s = a._interpolants[n].sampleValues;
+        key(b.binding.node, b.binding.parsedPath.propertyName, s, 0, s.length);
+      });
+    });
+    var far = 0;
+    for (i = p.first; i < p.end; i++) {
+      var r = recs[i], o = r.o;
+      if (r.kind === 0 || r.kind === 1 || o.visible === false) continue;
+      if (r.kind !== 3 || !o.frustumCulled || o.onBeforeRender !== NOTHING) return Infinity;
+      var g = o.geometry;
+      if (g.boundingSphere === null) g.computeBoundingSphere();
+      var d = g.boundingSphere.center.length() + g.boundingSphere.radius;
+      for (k = i; k !== p.first; k = recs[k].parent) {
+        var a = recs[k], m = most.get(a.o);
+        if (!a.auto) return Infinity;
+        d = d * Math.max(Math.abs(a.scl.x), Math.abs(a.scl.y), Math.abs(a.scl.z), m ? m.scale : 0) * 1.001 + Math.max(a.pos.length(), m ? m.position : 0);
+      }
+      far = Math.max(far, d);
+    }
+    return far * 1.001;
+  }
+  var around = new THREE.Sphere();
+  function seen(p) {
+    for (var i = p.first; i >= 0; i = recs[i].parent) if (recs[i].o.visible === false) return false;
+    if (p.reach < 0) p.reach = reachOf(p);
+    var w = recs[p.first].w;
+    around.center.setFromMatrixPosition(w);
+    around.radius = p.reach * w.getMaxScaleOnAxis();
+    return !(around.radius < Infinity) || frustum.intersectsSphere(around);
+  }
+
   // False: the records are not of this scene as it is now.
   function updateMatrices() {
-    var all = touched, n = recs.length, t = T;
+    var all = touched, n = recs.length, until = 0;
     touched = false;
+    if (all) players.forEach(function (p) { p.settle(null); p.unseen = false; });
     // children changed without add() or remove() (nobody does): each object is looked at every 16th frame
     for (var j = now & 15; j < n; j += 16) if (recs[j].children.length !== recs[j].count) return false;
-    for (var i = 0, k = 0; i < n; i++, k += 10) {
-      var r = recs[i], changed = all;
-      if (r.auto) {
-        var p = r.pos, q = r.quat, s = r.scl;
-        if (all || p.x !== t[k] || p.y !== t[k + 1] || p.z !== t[k + 2] || q._x !== t[k + 3] || q._y !== t[k + 4] ||
-            q._z !== t[k + 5] || q._w !== t[k + 6] || s.x !== t[k + 7] || s.y !== t[k + 8] || s.z !== t[k + 9]) {
-          t[k] = p.x; t[k + 1] = p.y; t[k + 2] = p.z; t[k + 3] = q._x; t[k + 4] = q._y;
-          t[k + 5] = q._z; t[k + 6] = q._w; t[k + 7] = s.x; t[k + 8] = s.y; t[k + 9] = s.z;
-          r.m.compose(p, q, s);
-          changed = true;
-        }
-      } else if (all || !same16(r.m.elements, r.last)) { r.last.set(r.m.elements); changed = true; }
-      if (!changed && r.parent >= 0) changed = recs[r.parent].changed;
-      r.changed = changed;
-      if (!changed) continue;
-      if (r.parent < 0) r.w.copy(r.m); else r.w.multiplyMatrices(recs[r.parent].w, r.m);
-      r.stamp = now;
-      if (r.skin) {
-        var o = r.o;
-        o.matrixWorldNeedsUpdate = false;
-        if (o.bindMode === 'attached') o.bindMatrixInverse.getInverse(r.w);
-        else if (o.bindMode === 'detached') o.bindMatrixInverse.getInverse(o.bindMatrix);
-        else touched = true;
+    for (var i = 0; i < n; i++) {
+      place(i, all || i < until, all);
+      var p = recs[i].player;
+      if (p === null || all || !laterPlayers) continue;
+      if (p.touched || seen(p)) {
+        if (p.behind) until = p.end;
+        if (p.pending) p.turn(false);
+        p.unseen = p.pending = p.behind = p.noted = false;
+      } else {
+        p.unseen = p.behind = true;
+        if (p.pending) p.note(); else p.noted = false;
+        i = p.end - 1;
       }
     }
     return true;
   }
+  // three.js is going to look at everybody
+  function everybody() { players.forEach(function (p) { if (p.unseen) { p.settle(worlds); p.unseen = false; } }); }
 
   // ---- what draws were made from
   // materials: everything of them that reaches a program's choice, GL state or uniforms
@@ -248,7 +328,7 @@ function fastRenderer(THREE, renderer) {
     var mask = camera.layers.mask, n = nodes.length;
     for (var i = 0; i < n;) {
       var r = nodes[i], o = r.o;
-      if (o.visible === false) { i = r.end; continue; }
+      if (o.visible === false || r.player !== null && r.player.unseen) { i = r.end; continue; }
       i++;
       r.group = r.up ? r.up.group : 0;
       if (r.kind === 0 || (o.layers.mask & mask) === 0) continue;
@@ -351,6 +431,7 @@ function fastRenderer(THREE, renderer) {
   }
   var broken = false, checked = 0, misses = 0;
   function slow(scene, camera, why) {
+    everybody();
     // draws that never can be kept: do not write them down every time
     if (++misses > 60 && misses % 30) { withoutMatrices(scene, camera); return; }
     var got, i;
@@ -383,16 +464,17 @@ function fastRenderer(THREE, renderer) {
     try { stock.call(renderer, scene, camera); } finally { scene.autoUpdate = true; }
   }
   renderer.render = function (scene, camera) {
-    if (broken || !stats.on || arguments.length > 2 || !plain(scene, camera)) { touched = true; return stock.apply(renderer, arguments); }
+    if (broken || !stats.on || arguments.length > 2 || !plain(scene, camera)) { everybody(); touched = true; return stock.apply(renderer, arguments); }
     now++;
     inside = true;
     var why;
     try {
-      if (flatScene !== scene || flatGraph !== graph || !updateMatrices()) { flatten(scene); updateMatrices(); }
       updateCamera(camera);
+      if (flatScene !== scene || flatGraph !== graph || flatPlayers !== playersMade || !updateMatrices()) { flatten(scene); updateMatrices(); }
       why = fast(scene, camera);
     } catch (e) {
-      broken = true; inside = false;
+      broken = true; inside = laterPlayers = false;
+      everybody();
       H.log(2, 'fast rendering failed, three.js renders by itself: ' + (e && e.stack || e));
       return stock.call(renderer, scene, camera);
     }
