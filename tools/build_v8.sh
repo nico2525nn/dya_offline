@@ -186,7 +186,9 @@ do_profile() {
     python3 "$HOME_DIR/v8/tools/clang/scripts/update.py" --package=coverage_tools --output-dir="$HOME_DIR/pgo-tools"
   mkdir -p "$PROFILE"
   "$HOME_DIR/pgo-tools/bin/llvm-profdata" merge --sparse -o "$PROFILE/arm64.profdata" "$dir"/*.profraw
-  python3 "$HOME_DIR/v8/tools/builtins-pgo/get_hints.py" "$(ls -S "$dir"/*.builtins | head -1)" "$PROFILE/arm64.builtins"
+  local log all="$dir/all.hints"; log=$(ls -S "$dir"/*.builtins | head -1)
+  python3 "$HOME_DIR/v8/tools/builtins-pgo/get_hints.py" "$log" "$all"
+  awk -F, -f "$PROFILE/whole.awk" "$all" "$all" > "$PROFILE/arm64.builtins"
 }
 
 # Keeps dist/ and the checkout; removes the object files of the build directories.
