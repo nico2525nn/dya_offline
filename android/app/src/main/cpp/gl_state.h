@@ -200,6 +200,10 @@ struct ProgramValues {
   std::vector<Uniform> uniforms;
   std::vector<std::pair<int, int>> byLoc;  // location -> uniform, element (-1: none)
   std::vector<uint32_t> now;               // what GL holds
+  // After a replay GL holds the values of what was repeated. The page does not know: three.js leaves out what it
+  // believes to be there. So its own values are kept, and go back before it uses the program again.
+  std::vector<uint32_t> page;  // what the page has set, while `replayed`
+  bool replayed = false;
 };
 
 ProgramValues* programValues(GLuint program);  // null: not linked
@@ -218,6 +222,7 @@ void programDeleted(GLuint program);
 
 void programForget(GLuint program);                       // linked again or deleted
 void uploadUniform(const Uniform& u, const uint32_t* v);  // to the program in use
+void pageUniforms(ProgramValues* p);                      // of the program in use: the page's values go back
 void uniformReset();
 
 // ---- gl_replay.cc: draws recorded from the page's own calls and repeated with other matrices

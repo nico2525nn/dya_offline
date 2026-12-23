@@ -127,12 +127,24 @@ void uploadUniform(const Uniform& u, const uint32_t* v) {
   }
 }
 
+void pageUniforms(ProgramValues* p) {
+  if (!p || !p->replayed) return;
+  p->replayed = false;
+  for (const Uniform& u : p->uniforms) {
+    size_t bytes = (size_t)u.comps * u.count * 4;
+    if (memcmp(&p->now[u.off], &p->page[u.off], bytes) == 0) continue;
+    memcpy(&p->now[u.off], &p->page[u.off], bytes);
+    uploadUniform(u, &p->now[u.off]);
+  }
+}
+
 // Whether a call has to go to GL. What it sets is written down; false if all of it is there already.
 // Calls GL would refuse (another type or size than the uniform's) go to GL for its error.
 template <class T>
 static bool changes(WebGL* g, GLint loc, int comps, int count, const T* v, bool matrix) {
   if (loc < 0) return false;  // no such uniform: ignored without an error
   ProgramValues* p = programValues(g->program);
+  pageUniforms(p);
   if (!p || (size_t)loc >= p->byLoc.size() || p->byLoc[loc].first < 0) return true;
   const Uniform& u = p->uniforms[p->byLoc[loc].first];
   int e = p->byLoc[loc].second;

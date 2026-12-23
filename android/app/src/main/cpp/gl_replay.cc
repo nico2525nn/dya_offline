@@ -298,6 +298,10 @@ static void setUniforms(ProgramValues* p, const Draw& d, const float* draw) {
     if (k >= 0) want = (const uint32_t*)((kDynamic[k].frame ? gArgs.frame : draw) + kDynamic[k].at);
     size_t bytes = (size_t)u.comps * u.count * 4;
     if (memcmp(&p->now[u.off], want, bytes) == 0) continue;
+    if (!p->replayed) {
+      p->page = p->now;
+      p->replayed = true;
+    }
     memcpy(&p->now[u.off], want, bytes);
     uploadUniform(u, want);
   }

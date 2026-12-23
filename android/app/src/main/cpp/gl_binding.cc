@@ -461,6 +461,7 @@ static void drawArrays(const FunctionCallbackInfo<Value>& a) {
   auto g = G(a);
   if (!g) return;
   if (!checkDrawArrays(g, I(1), I(2), 1)) return;
+  pageUniforms(programValues(g->program));
   lazyClear(g);
   checkDs(g, *g);
   if (gCapture) captureDraw(g, U(0), I(1), I(2), 0, 0);
@@ -474,6 +475,7 @@ static void drawElements(const FunctionCallbackInfo<Value>& a) {
   if (!g) return;
   int64_t off = offsetOf(num(ctx, a[3]));
   if (!checkDrawElements(g, I(1), U(2), off, 1)) return;
+  pageUniforms(programValues(g->program));
   lazyClear(g);
   checkDs(g, *g);
   if (gCapture) captureDraw(g, U(0), 0, I(1), U(2), (GLintptr)off);
