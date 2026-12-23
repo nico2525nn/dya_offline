@@ -216,7 +216,9 @@ static void H_storedPath(const v8::FunctionCallbackInfo<v8::Value>& a) {
   e->DeleteLocalRef(u);
 }
 
-// Any http(s) request; Host decides. request(id, method, url, headers "k: v\n...", body|null, credentials) -> nFileDone
+// Any http(s) request; Host decides. A stored file comes back at once, [status, headers, ArrayBuffer]; for the
+// rest nothing is returned and the answer comes through nFileDone.
+// request(id, method, url, headers "k: v\n...", body|null, credentials)
 static void H_request(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
@@ -225,7 +227,20 @@ static void H_request(const v8::FunctionCallbackInfo<v8::Value>& a) {
     iso->ThrowException(v8::Exception::RangeError(v8str(iso, "the request body is too large")));
     return;
   }
-  jstring m = jstr(e, str(iso, a[1])), u = jstr(e, str(iso, a[2])), h = jstr(e, str(iso, a[3]));
+  jstring u = jstr(e, str(iso, a[2]));
+  auto stored = callHostString(iso, "storedAnswer", "(Ljava/lang/String;)Ljava/lang/String;", u);
+  std::string answer = stored->IsString() ? str(iso, stored) : "", bytes;
+  size_t nl = answer.find('\n');  // "path in the game's files\nheaders"
+  if (nl != std::string::npos && readGameFile(answer.substr(0, nl), &bytes)) {
+    auto ab = v8::ArrayBuffer::New(iso, bytes.size());
+    memcpy(abData(ab), bytes.data(), bytes.size());
+    v8::Local<v8::Value> r[] = {v8::Integer::New(iso, 200), v8str(iso, answer.substr(nl + 1)), ab};
+    a.GetReturnValue().Set(v8::Array::New(iso, r, 3));
+    e->DeleteLocalRef(u);
+    if (body) e->DeleteLocalRef(body);
+    return;
+  }
+  jstring m = jstr(e, str(iso, a[1])), h = jstr(e, str(iso, a[3]));
   callHost("request", "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ)V",
       (jint)num(iso->GetCurrentContext(), a[0]), m, u, h, body, (jboolean)a[5]->BooleanValue(iso));
   e->DeleteLocalRef(m);

@@ -79,7 +79,10 @@ public final class Host {
     // ------------------------------------------------------------ files and network
 
     /** The title is there with everything it needs. */
-    void loaded() { rt.postUi(() -> rt.activity.reportFullyDrawn()); }
+    void loaded() {
+        rt.postUi(() -> rt.activity.reportFullyDrawn());
+        files.execute(() -> Boot.checkUserAgent(boot.ctx));
+    }
 
     /** "width,height" in CSS px; the first call may wait for the layout. */
     String viewport() { return rt.viewport(); }
@@ -90,7 +93,13 @@ public final class Host {
         return route != null && !route.manual ? route.path : null;
     }
 
-    /** Every http(s) request of the page; NetPolicy says what becomes of it. Status 0 is a network error. */
+    /** For a request that a stored game file answers: its path and the answer's headers, "path\nheaders"; else null. */
+    String storedAnswer(String url) {
+        String path = storedPath(url);
+        return path != null ? path + "\n" + ownHeaders(StoredFiles.mimeTypeFor(path)) : null;
+    }
+
+    /** Every other http(s) request of the page; NetPolicy says what becomes of it. Status 0 is a network error. */
     void request(int id, String method, String url, String headers, byte[] body, boolean credentials) {
         NetPolicy.Decision d = NetPolicy.decide(url);
         run(d.answer == NetPolicy.Answer.NETWORK ? network : files, () -> {
@@ -127,8 +136,11 @@ public final class Host {
 
     /** An answer from the app itself, like the WebView's interceptor gives. */
     private static HttpRequest.Response own(int status, String type, byte[] body) {
-        return new HttpRequest.Response(status,
-                "Access-Control-Allow-Origin: " + NetPolicy.ORIGIN + "\r\nCache-Control: no-store\r\nContent-Type: " + type, body);
+        return new HttpRequest.Response(status, ownHeaders(type), body);
+    }
+
+    private static String ownHeaders(String type) {
+        return "Access-Control-Allow-Origin: " + NetPolicy.ORIGIN + "\r\nCache-Control: no-store\r\nContent-Type: " + type;
     }
 
     private static final HttpRequest.Cookies WEBVIEW_COOKIES = new HttpRequest.Cookies() {

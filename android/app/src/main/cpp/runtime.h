@@ -54,6 +54,7 @@ v8::Local<v8::String> v8str(v8::Isolate* iso, const std::string& s);  // whole s
 // Calls __rt[name](args...) and returns the result (empty on exception).
 v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* argv);
 bool runScript(v8::Local<v8::String> src, const std::string& name);
+bool runScript(v8::Local<v8::Script> script, const std::string& name);
 void afterTask();  // microtasks and V8's own tasks, after each entry into JavaScript
 
 // ---- host_fns.cc: the __host object
@@ -78,9 +79,10 @@ extern Stats gStats;
 void presentSetWindow(ANativeWindow* win);  // takes over the reference; nullptr: the surface goes
 void presentReset();                        // the runtime ends
 void composite();
-void requestComposite();  // something visible changed outside an animation frame
-void applySc();           // after gDiag.sc / scFail / scFast or the display's refresh rate changed
-void applyFrameRate();    // after gDiag.pacing changed
+void requestComposite();         // something visible changed outside an animation frame
+void presentDisplay(double hz);  // what the system says before the first frames tell (the buffers are made for it)
+void applySc();                  // after gDiag.sc / scFail / scFast or the display's refresh rate changed
+void applyFrameRate();           // after gDiag.pacing changed
 // One Choreographer frame at time ts (CLOCK_MONOTONIC ms). Bits: 1 more frames are wanted, 2
 // something was drawn, 4 the native side reports the work to ADPF (or nothing does).
 int runFrame(double ts);

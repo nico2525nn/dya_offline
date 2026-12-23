@@ -26,8 +26,8 @@ public final class Boot {
     /** For the prelude. */
     final String json;
     /** V8's worker threads (the "v8workers" switch); 0: V8 decides. */
-    final int v8Workers;
-    private final Context ctx;
+    public final int v8Workers;
+    final Context ctx;
 
     static String acceptLanguage() {
         Locale l = Locale.getDefault();
@@ -65,19 +65,22 @@ public final class Boot {
 
     /**
      * The WebView's user agent, which the page must see in both engines. Asking for it loads the WebView, so
-     * the answer is kept until the installed WebView or the system changes.
+     * the answer is kept; checkUserAgent() drops it when the WebView or the system has changed.
      */
     private static String userAgent(Context ctx) {
-        String key = webViewKey(), ua = keptUserAgent(ctx, key);
+        SharedPreferences prefs = prefs(ctx);
+        String ua = prefs.getString("userAgent", null);
         if (ua != null) return ua;
         ua = WebSettings.getDefaultUserAgent(ctx);
-        prefs(ctx).edit().putString("userAgentOf", key).putString("userAgent", ua).apply();
+        prefs.edit().putString("userAgentOf", webViewKey()).putString("userAgent", ua).apply();
         return ua;
     }
 
-    private static String keptUserAgent(Context ctx, String key) {
+    /** After a start, off the UI thread: another WebView than the kept user agent's makes the next start ask again. */
+    static void checkUserAgent(Context ctx) {
         SharedPreferences prefs = prefs(ctx);
-        return key != null && key.equals(prefs.getString("userAgentOf", null)) ? prefs.getString("userAgent", null) : null;
+        String key = webViewKey();
+        if (key == null || !key.equals(prefs.getString("userAgentOf", null))) prefs.edit().remove("userAgent").apply();
     }
 
     private static String webViewKey() {
@@ -89,7 +92,17 @@ public final class Boot {
 
     /** False: a Boot loads the WebView, which works only while the UI thread is not waiting for it. */
     public static boolean withoutWebView(Context ctx) {
-        return CookieStore.isOwn(ctx) && keptUserAgent(ctx, webViewKey()) != null;
+        return CookieStore.isOwn(ctx) && prefs(ctx).getString("userAgent", null) != null;
+    }
+
+    /** The game view's size when the window was last like this (a description of it), {width, height}; or null. */
+    public static int[] lastLayout(Context ctx, String window) {
+        SharedPreferences prefs = prefs(ctx);
+        return window.equals(prefs.getString("window", null)) ? new int[] {prefs.getInt("viewWidth", 1), prefs.getInt("viewHeight", 1)} : null;
+    }
+
+    public static void keepLayout(Context ctx, String window, int width, int height) {
+        prefs(ctx).edit().putString("window", window).putInt("viewWidth", width).putInt("viewHeight", height).apply();
     }
 
     void saveCookies(String json) { CookieStore.save(ctx, json); }

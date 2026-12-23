@@ -134,9 +134,11 @@ XMLHttpRequest.prototype.send = function (body) {
     }
   }
   if (type && !headers.some(function (h) { return h[0].toLowerCase() === 'content-type'; })) headers.push(['Content-Type', type]);
+  var stored;
   try {
-    H.request(id, this._method, this._url, headers.map(function (h) { return h[0] + ': ' + h[1]; }).join('\n'), data, !!this.withCredentials);
+    stored = H.request(id, this._method, this._url, headers.map(function (h) { return h[0] + ': ' + h[1]; }).join('\n'), data, !!this.withCredentials);
   } catch (e) { this._drop(); throw e; }   // no memory for the body
+  if (stored) setTimeoutInternal(function () { onHttp(id, stored[0], stored[1], stored[2]); });
   if (this.timeout > 0) {
     var to = this.timeout;
     G.setTimeout(function () { if (self._id === id) { self._drop(); self._end('timeout'); } }, to);

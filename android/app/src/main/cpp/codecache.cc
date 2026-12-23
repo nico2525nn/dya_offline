@@ -92,7 +92,7 @@ void codeBegin(v8::Isolate* iso) {
     if (k->task) gKept.push_back(std::move(k));
   }
   closedir(d);
-  for (auto& k : gKept) earlyRun([k] { readBack(k); });
+  for (auto& k : gKept) earlyRun([k] { readBack(k); }, true);
 }
 
 v8::MaybeLocal<v8::Script> codeCompile(v8::Local<v8::Context> ctx, v8::Local<v8::String> src, const std::string& name) {

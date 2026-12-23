@@ -56,6 +56,13 @@ online lobby). Only the members below were touched.
   Chrome 160) with JIT, built from source by `tools/build_v8.sh` (see "Building V8" below; not
   committed). Without that build, the APK build falls back to the older prebuilt V8 10.0.139.9
   (v8-android-buildscripts, fetched by tools/fetch_v8.sh); the host code builds with both.
+- **The start** begins with the process, not with the window (`Prestart`): `nPrepare` makes everything that
+  does not depend on the page (V8, the context with the prelude, EGL), `nCreate`/`nStart` begin the page as
+  soon as its data is there, and the window joins later. What the next start can use is kept in
+  `code_cache/start/` (`early.cc`): the compiled code of the scripts (`codecache.cc`) and which pictures
+  the page asks for (`pictures.cc`, decoded ahead on other threads). A start that ended before the page
+  had loaded leaves the file `starting` behind; the next one then takes nothing from there.
+  `tools/lab/boot.py` shows the timeline.
 - One JS/GL thread with a Looper; Choreographer drives requestAnimationFrame. Each canvas is a
   GL framebuffer; at the end of a frame the WebGL canvas and the 2D canvas are composited onto
   one SurfaceView surface the way the WebView's compositor stacks them.

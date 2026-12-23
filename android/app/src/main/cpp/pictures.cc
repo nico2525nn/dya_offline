@@ -26,30 +26,31 @@ namespace {
 struct Place {
   std::string file;
   size_t at = 0, size = 0;
-
-  bool operator<(const Place& o) const { return std::tie(file, at, size) < std::tie(o.file, o.at, o.size); }
+  bool premul = false;  // drawn on a 2D canvas, which takes it premultiplied
 };
 
 struct Ahead {
   Place place;
   Mapped file;
   const uint8_t* data = nullptr;
-  bool done = false;             // under gLock from here
-  std::unique_ptr<Image> image;  // null: broken, or given away
-  std::vector<int> asked;        // ids waiting for it
+  bool done = false;                                  // under gLock from here
+  std::unique_ptr<Image> image;                       // null: broken, or given away
+  std::function<void(std::unique_ptr<Image>)> asked;  // the page waits for it
 };
 
 struct Asked {  // not decoded ahead: where it came from is found out when the page has loaded
+  int id;
   std::shared_ptr<std::vector<uint8_t>> bytes;
 };
 
 std::mutex gLock;
+jclass gHostClass = nullptr;
 int gPage = 1;  // results for an earlier page are dropped
 std::vector<std::shared_ptr<Ahead>> gAhead;
 std::map<int, std::unique_ptr<Image>> gReady;
 std::string gGameDir;
 // JS thread
-std::set<Place> gUsed;
+std::map<int, Place> gUsed;  // by image id
 std::vector<Asked> gAsked;
 bool gKept = false;
 size_t gPlanned = 0;
@@ -152,14 +153,10 @@ struct HostRef {
   ~HostRef() { Java(vm).e->DeleteGlobalRef(host); }
 };
 
-std::unique_ptr<Image> decode(const HostRef& h, const uint8_t* data, size_t size) {
+std::unique_ptr<Image> decode(JavaVM* vm, const uint8_t* data, size_t size) {
   static const Ndk ndk;
   if (ndk.ok) return decodeNdk(ndk, data, size);
-  Java j(h.vm);
-  jclass c = j.e->GetObjectClass(h.host);
-  auto img = decodeJava(j.e, c, data, size);
-  j.e->DeleteLocalRef(c);
-  return img;
+  return decodeJava(Java(vm).e, gHostClass, data, size);
 }
 
 void ready(const HostRef& h, int id, int page, std::unique_ptr<Image> img) {
@@ -189,24 +186,26 @@ int hourNow() {
 
 // ---------------------------------------------------------------- ahead of the page
 
+void picturesInit(JNIEnv* e) {
+  jclass c = e->FindClass("jp/dya/offline/rt/Host");
+  gHostClass = (jclass)e->NewGlobalRef(c);
+  e->DeleteLocalRef(c);
+}
+
 void picturesBegin(const std::string& gameDir) {
   gGameDir = gameDir;
   if (earlyDir().empty()) return;
   Mapped list(listOf(hourNow()));
   if (!list.size()) list = Mapped(listOf(-1));
-  auto host = std::make_shared<HostRef>();
-  int page;
-  {
-    std::lock_guard<std::mutex> l(gLock);
-    page = gPage;
-  }
-  // lines "offset size file"; the runtime wrote them itself, and only places inside the game's files count
+  // lines "offset size premultiplied file"; the runtime wrote them itself, and only places inside the game's files
+  // count
   std::string text((const char*)list.data(), list.size());
   for (size_t at = 0, end; (end = text.find('\n', at)) != std::string::npos; at = end + 1) {
     std::string line = text.substr(at, end - at);
     auto a = std::make_shared<Ahead>();
-    int used = 0;
-    if (sscanf(line.c_str(), "%zu %zu %n", &a->place.at, &a->place.size, &used) < 2 || !used) continue;
+    int used = 0, premul = 0;
+    if (sscanf(line.c_str(), "%zu %zu %d %n", &a->place.at, &a->place.size, &premul, &used) < 3 || !used) continue;
+    a->place.premul = premul != 0;
     a->place.file = line.substr(used);
     if (a->place.file.find("..") != std::string::npos) continue;
     a->file = Mapped(gGameDir + "/" + a->place.file, false);
@@ -216,18 +215,19 @@ void picturesBegin(const std::string& gameDir) {
       std::lock_guard<std::mutex> l(gLock);
       gAhead.push_back(a);
     }
-    earlyRun([a, host, page] {
+    earlyRun([a, vm = gRt->vm] {
       bootMark("decode ahead", a->place.file.c_str());
-      auto img = decode(*host, a->data, a->place.size);
+      auto img = decode(vm, a->data, a->place.size);
+      if (img && a->place.premul) img->premul = premultiplied(img->rgba);
       bootMark("decoded ahead", a->place.file.c_str());
-      std::vector<int> asked;
+      std::function<void(std::unique_ptr<Image>)> asked;
       {
         std::lock_guard<std::mutex> l(gLock);
         a->done = true;
         asked.swap(a->asked);
-        if (asked.empty()) a->image = std::move(img);
+        if (!asked) a->image = std::move(img);
       }
-      if (!asked.empty()) ready(*host, asked[0], page, std::move(img));
+      if (asked) asked(std::move(img));
     });
   }
   gPlanned = gAhead.size();
@@ -246,11 +246,11 @@ void pictureAsk(int id, const uint8_t* data, size_t n) {
       if (a->place.size != n || memcmp(a->data, data, n) != 0) continue;
       found = true;
       done = a->done;
-      gUsed.insert(a->place);
+      gUsed[id] = a->place;
       if (done)
         img = std::move(a->image);
       else
-        a->asked.push_back(id);
+        a->asked = [host, id, page](std::unique_ptr<Image> i) { ready(*host, id, page, std::move(i)); };
       gAhead.erase(it);                 // for this one; the same image again is decoded again
       if (done && !img) found = false;  // broken there: decoded once more, in the ordinary way
       break;
@@ -261,12 +261,14 @@ void pictureAsk(int id, const uint8_t* data, size_t n) {
     return;
   }
   auto bytes = std::make_shared<std::vector<uint8_t>>(data, data + n);
-  if (!gKept && !earlyDir().empty()) gAsked.push_back({bytes});
-  earlyRun([host, id, page, bytes] {
-    bootMark("decode");
-    ready(*host, id, page, decode(*host, bytes->data(), bytes->size()));
-    bootMark("decoded");
-  });
+  if (!gKept && !earlyDir().empty()) gAsked.push_back({id, bytes});
+  earlyRun(
+      [host, id, page, bytes] {
+        bootMark("decode");
+        ready(*host, id, page, decode(host->vm, bytes->data(), bytes->size()));
+        bootMark("decoded");
+      },
+      true);
 }
 
 std::unique_ptr<Image> pictureTake(int id, int page) {
@@ -284,6 +286,13 @@ void picturesKeep() {
   if (gKept) return;
   gKept = true;
   bool asPlanned = gAsked.empty() && gUsed.size() == gPlanned;
+  std::set<int> premul;
+  for (auto& i : gRt->images)
+    if (i.second->premulTex) premul.insert(i.first);
+  for (auto& u : gUsed) {
+    if (premul.count(u.first) != u.second.premul) asPlanned = false;
+    u.second.premul = premul.count(u.first) > 0;
+  }
   {
     std::lock_guard<std::mutex> l(gLock);
     gAhead.clear();
@@ -293,30 +302,33 @@ void picturesKeep() {
     gAsked.clear();
     return;
   }
-  earlyRun([used = std::move(gUsed), asked = std::move(gAsked), dir = gGameDir, hour]() mutable {
-    for (const char* sub : {"", "images/"}) {
-      DIR* d = asked.empty() ? nullptr : opendir((dir + "/" + sub).c_str());
-      while (dirent* f = d ? readdir(d) : nullptr) {
-        std::string file = std::string(sub) + f->d_name;
-        Mapped m(dir + "/" + file);
-        for (size_t i = 0; m.size() && i < asked.size(); i++) {
-          auto& b = *asked[i].bytes;
-          auto p = (const uint8_t*)(b.empty() ? nullptr : memmem(m.data(), m.size(), b.data(), b.size()));
-          if (!p) continue;
-          used.insert({file, (size_t)(p - m.data()), b.size()});
-          asked.erase(asked.begin() + i--);
+  earlyRun(
+      [used = std::move(gUsed), asked = std::move(gAsked), premul = std::move(premul), dir = gGameDir, hour]() mutable {
+        for (const char* sub : {"", "images/"}) {
+          DIR* d = asked.empty() ? nullptr : opendir((dir + "/" + sub).c_str());
+          while (dirent* f = d ? readdir(d) : nullptr) {
+            std::string file = std::string(sub) + f->d_name;
+            Mapped m(dir + "/" + file);
+            for (size_t i = 0; m.size() && i < asked.size(); i++) {
+              auto& b = *asked[i].bytes;
+              auto p = (const uint8_t*)(b.empty() ? nullptr : memmem(m.data(), m.size(), b.data(), b.size()));
+              if (!p) continue;
+              used[asked[i].id] = {file, (size_t)(p - m.data()), b.size(), premul.count(asked[i].id) > 0};
+              asked.erase(asked.begin() + i--);
+            }
+          }
+          if (d) closedir(d);
         }
-      }
-      if (d) closedir(d);
-    }
-    // the largest first: they decide when all are done
-    std::vector<Place> places(used.begin(), used.end());
-    std::sort(places.begin(), places.end(), [](const Place& a, const Place& b) { return a.size > b.size; });
-    std::string text;
-    for (auto& p : places) text += std::to_string(p.at) + " " + std::to_string(p.size) + " " + p.file + "\n";
-    writeWhole(listOf(hour), text, "", 0);
-    writeWhole(listOf(-1), text, "", 0);
-  });
+        // the largest first: they decide when all are done
+        std::vector<Place> places;
+        for (auto& u : used) places.push_back(u.second);
+        std::sort(places.begin(), places.end(), [](const Place& a, const Place& b) { return a.size > b.size; });
+        std::string text;
+        for (auto& p : places)
+          text += std::to_string(p.at) + " " + std::to_string(p.size) + (p.premul ? " 1 " : " 0 ") + p.file + "\n";
+        writeWhole(listOf(hour), text, "", 0);
+        writeWhole(listOf(-1), text, "", 0);
+      });
   gUsed.clear();
   gAsked.clear();
 }

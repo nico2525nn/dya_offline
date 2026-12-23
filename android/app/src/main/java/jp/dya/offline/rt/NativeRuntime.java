@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.res.AssetManager;
 import android.os.Build;
+import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -14,6 +15,7 @@ import android.util.Log;
 import android.view.Choreographer;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.Display;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -51,7 +53,6 @@ public final class NativeRuntime {
     private final ArrayList<Runnable> untilAttached = new ArrayList<>();
     private boolean failed;   // UI thread: the start failed before attach()
     final String siteDir;
-    private volatile Host host;   // null until start()
     /** The viewport in CSS px, "width,height"; the JS thread waits for it when the page first asks. */
     private final CompletableFuture<String> viewport = new CompletableFuture<>();
     private final HandlerThread thread;
@@ -149,23 +150,52 @@ public final class NativeRuntime {
         return viewport.join();
     }
 
-    /** Starts the page. */
-    public void start(Boot boot, boolean debug) {
-        final Host h = host = new Host(this, boot, new File(siteDir));
+    /** From start(); null: it ends without one. */
+    private final CompletableFuture<Host> page = new CompletableFuture<>();
+    private String bootJson;   // set before page is complete
+
+    /**
+     * Begins with everything that can be made before the page is known, then waits for start() or destroy().
+     * One task, so that whatever else is posted to the JS thread finds the page there.
+     */
+    public void prepare(boolean debug, int v8Workers) {
         js.post(() -> {
             choreographer = Choreographer.getInstance();
-            AssetManager am = app.getAssets();
-            if (!load() || !nCreate(am, h, siteDir, new File(app.getCodeCacheDir(), "start").getPath(), density, boot.json, debug, boot.v8Workers)) {
+            boolean ok = !closing && load()
+                    && nPrepare(app.getAssets(), siteDir, new File(app.getCodeCacheDir(), "start").getPath(), density, displayHz(), debug, v8Workers);
+            Host h = page.join();
+            if (h == null) {   // destroy() came first
+                destroyed = true;
+                if (ok) nDestroy();
+            } else if (!ok || !nCreate(h, bootJson)) {
                 Log.e(TAG, "runtime failed to start");
                 destroyed = true;
                 ui.post(() -> {
                     failed = true;
                     if (shell != null) shell.onRuntimeFailed();
                 });
-                return;
+            } else {
+                nStart();
             }
-            nStart();
         });
+    }
+
+    private float displayHz() {
+        Display d = app.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        return d != null ? d.getRefreshRate() : 0;
+    }
+
+    /** Starts the page, after prepare(); any thread. */
+    public void start(Boot boot) {
+        Host h = new Host(this, boot, new File(siteDir));
+        bootJson = boot.json;
+        if (!page.complete(h)) h.close();
+    }
+
+    /** Any thread: nobody will start() this one, and no more is made of it than has been. destroy() must follow. */
+    public void abandon() {
+        closing = true;
+        page.complete(null);
     }
 
     /** Waits for the latch (seconds 0: without limit). An interrupt ends the wait and stays set. */
@@ -207,7 +237,7 @@ public final class NativeRuntime {
     /** Ends the page (navigation away or app exit). Blocks until the JS thread is done. */
     public void destroy() {
         // a JS thread blocked in alert/confirm/prompt is released (the dialog counts as cancelled)
-        closing = true;
+        abandon();
         viewport.complete("1,1");   // a page still waiting for it ends
         CountDownLatch w = dialogWait;
         if (w != null) w.countDown();
@@ -218,8 +248,8 @@ public final class NativeRuntime {
         final CountDownLatch done = new CountDownLatch(1);
         js.post(() -> {
             if (!destroyed) {
-                nEvent("unload", "");   // errors of the page stay in the page
                 destroyed = true;
+                nEvent("unload", "");   // errors of the page stay in the page
                 if (hints != null) hints.close();
                 js.removeCallbacks(timerTask);
                 nDestroy();
@@ -227,7 +257,8 @@ public final class NativeRuntime {
             done.countDown();
         });
         if (!await(done, 3)) Log.w(TAG, "the JS thread is still busy; it ends the page when it gets to it");
-        if (host != null) host.close();
+        Host h = page.join();
+        if (h != null) h.close();
         thread.quitSafely();
     }
 
@@ -412,7 +443,8 @@ public final class NativeRuntime {
 
     // ------------------------------------------------------------ natives (libdyart)
 
-    static native boolean nCreate(AssetManager assets, Host host, String siteDir, String keepDir, float density, String bootJson, boolean debug, int v8Workers);
+    static native boolean nPrepare(AssetManager assets, String siteDir, String keepDir, float density, float hz, boolean debug, int v8Workers);
+    static native boolean nCreate(Host host, String bootJson);
     static native void nStart();
     static native void nSurface(Surface surface);
     /** Bit 0: more frames wanted; bit 1: something was drawn (composited). */

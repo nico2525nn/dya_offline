@@ -87,6 +87,7 @@ static bool sourcePixels(v8::Isolate* iso, Local<Value> src, WebGL* g, int* w, i
     }
   } else if (o->Get(ctx, v8str(iso, "__canvasId")).ToLocal(&v) && v->IsNumber()) {
     Canvas* c = canvasById((int)num(ctx, v));
+    if (c) canvasMake(c);
     if (!c || !c->tex) return false;
     if (c->kind == CanvasKind::C2D)
       canvasResolve(c);

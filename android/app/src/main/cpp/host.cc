@@ -62,12 +62,16 @@ extern "C" {
 JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
   gVm = vm;
   bootMark("JNI_OnLoad");
+  picturesInit(env());
+  earlyRun(gfxInitDisplay, true);
   return JNI_VERSION_1_6;
 }
 
 #define RTFN(name) Java_jp_dya_offline_rt_NativeRuntime_##name
 
-// Frees everything nCreate made (also after it failed half way).
+static v8::Global<v8::Script> gPrelude;  // from nPrepare to nCreate
+
+// Frees everything nPrepare and nCreate made (also after it failed half way).
 static void destroyRuntime(JNIEnv* e) {
   if (gDiag.glThread) {
     c2dFlush();
@@ -97,6 +101,7 @@ static void destroyRuntime(JNIEnv* e) {
   diagReset();
   if (iso) {
     codeReset();
+    gPrelude.Reset();
     {
       v8::HandleScope hs(iso);
       gRt->rtObj.Reset();
@@ -149,9 +154,10 @@ static bool startV8(AAssetManager* am, int workers) {
   return true;
 }
 
-// boot: the JSON the prelude reads. debug: the app is debuggable. v8Workers: V8's worker pool (0: default).
-JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobject host, jstring siteDir,
-    jstring keepDir, jfloat density, jstring boot, jboolean debug, jint v8Workers) {
+// What a page needs that does not depend on it: V8, GL, an empty context with the bindings, and what can be
+// done ahead. debug: the app is debuggable. v8Workers: V8's worker pool (0: default).
+JNIEXPORT jboolean JNICALL RTFN(nPrepare)(JNIEnv* e, jclass, jobject assets, jstring siteDir, jstring keepDir,
+    jfloat density, jfloat hz, jboolean debug, jint v8Workers) {
   // One runtime per process: a previous one that is still alive (its thread blocked) is not
   // reused from another thread; the caller falls back to the WebView.
   if (gRt) {
@@ -164,21 +170,15 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobj
     return JNI_FALSE;
   }
   AAssetManager* am = AAssetManager_fromJava(e, assets);
-  bootMark("nCreate");
+  bootMark("prepare");
   earlyBegin(fromJ(e, keepDir));
   if (!startV8(am, v8Workers)) return JNI_FALSE;
   bootMark("V8 ready");
-  if (!gfxInitContext()) {
-    gfxDestroy();
-    return JNI_FALSE;
-  }
-  bootMark("GL ready");
+  thrSet(0, gettid());  // now: V8's own threads, made above, are not to take its place on the fast cores
   gRt = new Runtime();
   gRt->vm = gVm;
-  gRt->host = e->NewGlobalRef(host);
   gRt->density = density;
   gRt->siteDir = fromJ(e, siteDir);
-  gRt->t0 = monoMs();
   picturesBegin(gRt->siteDir + "/game");
   v8::Isolate::CreateParams p;
   p.array_buffer_allocator = gRt->allocator = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
@@ -186,13 +186,12 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobj
   gRt->iso->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
   gRt->iso->Enter();
   codeBegin(gRt->iso);
-  v8::HandleScope hs(gRt->iso);
-  auto ctx = v8::Context::New(gRt->iso);
-  gRt->ctx.Reset(gRt->iso, ctx);
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  auto ctx = v8::Context::New(iso);
+  gRt->ctx.Reset(iso, ctx);
   ctx->Enter();
   bootMark("isolate, context");
-  auto iso = gRt->iso;
-  std::string bootJson = fromJ(e, boot);
   auto api = v8::Object::New(iso);
   installHostFns(iso, api);
   if (gDebugLog) installDiagFns(iso, api);
@@ -200,22 +199,49 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jobj
   installCanvas2D(iso, api);
   installAudio(iso, api);
   ctx->Global()->Set(ctx, v8str(iso, "__host"), api).Check();
-  // boot parameters (JSON) for the prelude
-  ctx->Global()->Set(ctx, v8str(iso, "__boot"), v8str(iso, bootJson)).Check();
   bootMark("bindings");
   std::string prelude = readAsset(am, "runtime/prelude.js");
+  v8::Local<v8::Script> script;
+  if (prelude.empty() || !codeCompile(ctx, v8str(iso, prelude), "dya-runtime/prelude.js").ToLocal(&script)) {
+    LOGE("prelude failed");
+    destroyRuntime(e);
+    return JNI_FALSE;
+  }
+  gPrelude.Reset(iso, script);
+  bootMark("prelude ready");
+  // last: another thread is loading the driver meanwhile (gfxInitDisplay)
+  if (!gfxInitContext()) {
+    destroyRuntime(e);
+    return JNI_FALSE;
+  }
+  bootMark("GL ready");
+  // SurfaceControl presentation (default): hardware-buffer canvases where the device can show them
+  presentDisplay(hz);
+  gfxSetScBuffers(gDiag.sc == 1 && (!displayInfo().fast || gDiag.scFast) && scSupported() && gfxRgbxOpaque());
+  bootMark("prepared");
+  return JNI_TRUE;
+}
+
+// The page's environment, after nPrepare. boot: the JSON the prelude reads.
+JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject host, jstring boot) {
+  if (!gRt) return JNI_FALSE;
+  bootMark("nCreate");
+  gRt->host = e->NewGlobalRef(host);
+  gRt->t0 = monoMs();
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  auto ctx = iso->GetCurrentContext();
+  ctx->Global()->Set(ctx, v8str(iso, "__boot"), v8str(iso, fromJ(e, boot))).Check();
   v8::Local<v8::Value> rtv;
-  if (prelude.empty() || !runScript(v8str(iso, prelude), "dya-runtime/prelude.js") ||
-      !ctx->Global()->Get(ctx, v8str(iso, "__rt")).ToLocal(&rtv) || !rtv->IsObject()) {
+  bool ok = runScript(gPrelude.Get(iso), "dya-runtime/prelude.js") &&
+            ctx->Global()->Get(ctx, v8str(iso, "__rt")).ToLocal(&rtv) && rtv->IsObject();
+  gPrelude.Reset();
+  if (!ok) {
     LOGE("prelude failed");
     destroyRuntime(e);
     return JNI_FALSE;
   }
   gRt->rtObj.Reset(iso, rtv.As<v8::Object>());
-  bootMark("prelude done");
-  thrSet(0, gettid());
-  // SurfaceControl presentation (default): hardware-buffer canvases where the device can show them
-  gfxSetScBuffers(gDiag.sc == 1 && scSupported() && gfxRgbxOpaque());
   // debuggable builds: switches given at start (boot "diag")
   if (gDebugLog)
     runScript(v8str(iso, "{const d=JSON.parse(__boot).diag; if(d) __host.log(0, JSON.stringify(__host.diag(d)));}"),

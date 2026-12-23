@@ -322,7 +322,9 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
         manualInWebView = false;
         if (web != null) web.hide();
         NativeRuntime rt = new NativeRuntime(this, SiteSync.siteDir(this).getPath());
-        rt.start(new Boot(this, isOnline(), debuggable, url, runtimeDiag), debuggable);
+        Boot boot = new Boot(this, isOnline(), debuggable, url, runtimeDiag);
+        rt.prepare(debuggable, boot.v8Workers);
+        rt.start(boot);
         show(rt);
     }
 
@@ -331,6 +333,9 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
         runtime = rt;
         rt.attach(this, this);
         root.addView(rt.view, web != null ? 1 : 0, matchParent());
+        String window = windowKey();
+        int[] last = window != null ? Boot.lastLayout(this, window) : null;
+        if (last != null) rt.layout(last[0], last[1]);   // it will be the same; if not, the page gets a resize event
         rt.view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override
             public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
@@ -338,8 +343,16 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
                 v.removeOnLayoutChangeListener(this);
                 BootTrace.mark("laid out");
                 rt.layout(r - l, b - t);
+                if (window != null && (last == null || last[0] != r - l || last[1] != b - t)) Boot.keepLayout(MainActivity.this, window, r - l, b - t);
             }
         });
+    }
+
+    /** All that the game view's size depends on, known before the layout; null before Android 11. */
+    private String windowKey() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null;
+        return getWindowManager().getCurrentWindowMetrics().getBounds() + " " + isInMultiWindowMode() + " "
+                + getResources().getDisplayMetrics().densityDpi + " " + Build.FINGERPRINT;
     }
 
     private void stopNative() {

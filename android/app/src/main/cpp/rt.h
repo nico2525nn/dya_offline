@@ -62,7 +62,8 @@ namespace rt {
 struct Image {
   int w = 0, h = 0;
   std::vector<uint8_t> rgba;
-  GLuint premulTex = 0;  // premultiplied texture for Canvas2D, made on first use
+  std::vector<uint8_t> premul;  // the same premultiplied, if made ahead; gone once premulTex is made
+  GLuint premulTex = 0;         // premultiplied texture for Canvas2D, made on first use
 };
 
 // ---- canvases: every <canvas> has a GL framebuffer once it has a context
@@ -104,6 +105,7 @@ struct Canvas {
   bool presentDirty = true;  // drawn since the last presentation
   bool needClear = false;    // WebGL: the drawing buffer is to be cleared before its next use (done lazily)
   bool dsInvalid = false;    // WebGL: depth/stencil discarded (gDiag.invalidate) since the last clear of them
+  bool unmade = false;       // WebGL: the drawing buffer has no storage yet (canvasMake)
   void* ctx = nullptr;       // Canvas2D* or WebGL*
 };
 
@@ -122,10 +124,12 @@ extern int gWebglRestores;
 bool gfxInitContext();           // EGL context with a pbuffer surface
 void gfxDestroy();               // drops the context (and every GL object)
 void canvasAllocate(Canvas* c);  // (re)create GL storage for the current size and kind
+void canvasMake(Canvas* c);      // before a WebGL drawing buffer is used: its storage
 void canvasResolve(Canvas* c);   // MSAA -> tex for 2D canvases
 void canvasFree(Canvas* c);
 void canvasFreeShow(Canvas* c);  // 2D: drops the presentation copies
 GLuint imagePremulTexture(Image* img);
+std::vector<uint8_t> premultiplied(const std::vector<uint8_t>& rgba);
 
 // Draw a texture into the bound framebuffer: dst rect in framebuffer pixels (y down), src in texels.
 struct Quad {
@@ -309,6 +313,7 @@ extern Diag gDiag;
 // threads.cc
 void thrSet(int slot, int tid);  // 0: JS thread, 1: GL thread, 2: compositor (0 tid: gone)
 void thrApply();
+void thrAnyCore();  // for a thread made by a pinned one, which inherits its cores
 void thrRefresh();  // pins again what the system unpinned (affinity)
 std::vector<int> thrTids();
 std::string thrDescribe();

@@ -7,8 +7,11 @@
 
 #include <cmath>
 #include <cstring>
+#include <mutex>
 
+#include "early.h"
 #include "rt.h"
+#include "runtime.h"
 #include <EGL/eglext.h>
 #include <GLES2/gl2ext.h>
 
@@ -47,11 +50,22 @@ static EGLContext gContext = EGL_NO_CONTEXT;
 static EGLConfig gConfig = nullptr;
 static EGLSurface gPbuffer = EGL_NO_SURFACE;
 
+static std::once_flag gDisplayOnce;
+static bool gDisplayOk = false;
+
+void gfxInitDisplay() {
+  std::call_once(gDisplayOnce, [] {
+    gDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    gDisplayOk = eglInitialize(gDisplay, nullptr, nullptr);
+    bootMark("EGL ready");
+  });
+}
+
 // The JS thread's context draws canvases offscreen (pbuffer); the compositor thread shares it.
 bool gfxInitContext() {
   if (gContext != EGL_NO_CONTEXT) return eglGetCurrentContext() == gContext;
-  gDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-  if (!eglInitialize(gDisplay, nullptr, nullptr)) {
+  gfxInitDisplay();  // waits for the other thread's
+  if (!gDisplayOk) {
     LOGE("eglInitialize failed");
     return false;
   }
@@ -188,6 +202,19 @@ void releaseDoneWait() {
   releaseDone(std::move(d));
 }
 
+// The first hardware buffer of a process loads the allocator's libraries (10 to 20 ms): not on the JS thread
+static void warmBuffers() {
+  earlyRun([] {
+    AHardwareBuffer_Desc d = {};
+    d.width = d.height = 16;
+    d.layers = 1;
+    d.format = AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
+    d.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+    AHardwareBuffer* b = nullptr;
+    if (AHardwareBuffer_allocate(&d, &b) == 0) AHardwareBuffer_release(b);
+  });
+}
+
 // Whether an R8G8B8X8 hardware buffer drawn by GL reads back with alpha 1 (as an RGB8 texture does:
 // WebGL alpha:false). Some (emulated) buffers keep the alpha written: no SurfaceControl there.
 bool gfxRgbxOpaque() {
@@ -195,6 +222,17 @@ bool gfxRgbxOpaque() {
   if (ok >= 0) return ok == 1;
   ok = 0;
   if (!imageFns()) return false;
+  // asking the GPU takes 5 to 20 ms: the answer is kept for this driver
+  std::string kept = earlyDir() + "/rgbx", driver = std::string((const char*)glGetString(GL_VERSION)) + "\n";
+  if (!earlyDir().empty()) {
+    Mapped m(kept);
+    std::string s((const char*)m.data(), m.size());
+    if (s == driver + "0" || s == driver + "1") {
+      ok = s.back() == '1';
+      if (ok) warmBuffers();
+      return ok == 1;
+    }
+  }
   AHardwareBuffer_Desc d = {};
   d.width = d.height = 4;
   d.layers = 1;
@@ -226,6 +264,7 @@ bool gfxRgbxOpaque() {
     glq::finish(false);
     pDestroyImage(gDisplay, img);
     LOGI("RGBX hardware buffers read back alpha %d: %s", px[3], ok ? "opaque" : "not opaque (no SurfaceControl)");
+    if (!earlyDir().empty()) writeWhole(kept, driver + (ok ? "1" : "0"), "", 0);
   }
   AHardwareBuffer_release(ahb);
   return ok == 1;
@@ -325,7 +364,7 @@ void canvasFree(Canvas* c) {
   c->back = 0;
   c->shown = -1;
   c->presentDirty = true;
-  c->needClear = false;
+  c->needClear = c->unmade = false;
 }
 
 // 2D: the presentation copies go (made again, of the kind gfxScBuffers() asks for, when shown).
@@ -379,6 +418,7 @@ static int freeShowIndex(Canvas* c, int avoid1, int avoid2) {
 // The texture showing this canvas now; references it for the frame being built.
 GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
   if (c->kind == CanvasKind::WebGL) {
+    canvasMake(c);
     if (c->presentDirty || c->shown < 0) {
       // the back buffer is shown; a free one becomes the new back buffer, cleared
       int next = freeShowIndex(c, c->back, -1);
@@ -429,6 +469,17 @@ GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
   return c->show[c->shown].tex;
 }
 
+void canvasMake(Canvas* c) {
+  if (!c->unmade) return;
+  c->unmade = false;
+  webglRestoreState();
+  allocShow(c, c->show[0], true);
+  c->back = 0;
+  c->tex = c->show[0].tex;
+  c->fbo = c->show[0].fbo;
+  c->depthStencil = c->show[0].ds;
+}
+
 void canvasAllocate(Canvas* c) {
   c2dFlush();
   webglRestoreState();  // we change bindings below
@@ -436,11 +487,7 @@ void canvasAllocate(Canvas* c) {
   canvasFree(c);
   int w = c->w > 0 ? c->w : 1, h = c->h > 0 ? c->h : 1;
   if (c->kind == CanvasKind::WebGL) {
-    allocShow(c, c->show[0], true);
-    c->back = 0;
-    c->tex = c->show[0].tex;
-    c->fbo = c->show[0].fbo;
-    c->depthStencil = c->show[0].ds;
+    c->unmade = true;  // a page sets the width, then the height, then more: only the last size is made
     c->msDirty = false;
     c->changed = true;
     c->presentDirty = true;
@@ -529,17 +576,24 @@ void canvasResolve(Canvas* c) {
   c->msDirty = false;
 }
 
-GLuint imagePremulTexture(Image* img) {
-  if (img->premulTex) return img->premulTex;
-  std::vector<uint8_t> p(img->rgba.size());
+std::vector<uint8_t> premultiplied(const std::vector<uint8_t>& rgba) {
+  std::vector<uint8_t> p(rgba.size());
   for (size_t i = 0; i + 3 < p.size(); i += 4) {
-    unsigned a = img->rgba[i + 3];
+    unsigned a = rgba[i + 3];
     // Same rounding as Skia's premultiply: (c * a + 127) / 255
-    p[i] = (uint8_t)((img->rgba[i] * a + 127) / 255);
-    p[i + 1] = (uint8_t)((img->rgba[i + 1] * a + 127) / 255);
-    p[i + 2] = (uint8_t)((img->rgba[i + 2] * a + 127) / 255);
+    p[i] = (uint8_t)((rgba[i] * a + 127) / 255);
+    p[i + 1] = (uint8_t)((rgba[i + 1] * a + 127) / 255);
+    p[i + 2] = (uint8_t)((rgba[i + 2] * a + 127) / 255);
     p[i + 3] = (uint8_t)a;
   }
+  return p;
+}
+
+GLuint imagePremulTexture(Image* img) {
+  if (img->premulTex) return img->premulTex;
+  std::vector<uint8_t> p;
+  p.swap(img->premul);
+  if (p.empty()) p = premultiplied(img->rgba);
   webglRestoreState();
   glActiveTexture(GL_TEXTURE0);
   glGenTextures(1, &img->premulTex);

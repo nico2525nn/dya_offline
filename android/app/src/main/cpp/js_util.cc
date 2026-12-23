@@ -127,19 +127,30 @@ v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* ar
   return hs.Escape(r);
 }
 
-bool runScript(v8::Local<v8::String> src, const std::string& name) {
+bool runScript(v8::Local<v8::Script> script, const std::string& name) {
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
-  auto ctx = iso->GetCurrentContext();
   v8::TryCatch tc(iso);
-  v8::Local<v8::Script> script;
   v8::Local<v8::Value> r;
-  bool ok = codeCompile(ctx, src, name).ToLocal(&script);
-  bootMark("compiled", name.c_str());
-  ok = ok && script->Run(ctx).ToLocal(&r);
+  bool ok = script->Run(iso->GetCurrentContext()).ToLocal(&r);
   bootMark("ran", name.c_str());
   if (!ok) reportException(iso, tc);
   return ok;
+}
+
+bool runScript(v8::Local<v8::String> src, const std::string& name) {
+  auto iso = gRt->iso;
+  v8::HandleScope hs(iso);
+  v8::Local<v8::Script> script;
+  {
+    v8::TryCatch tc(iso);
+    if (!codeCompile(iso->GetCurrentContext(), src, name).ToLocal(&script)) {
+      reportException(iso, tc);
+      return false;
+    }
+  }
+  bootMark("compiled", name.c_str());
+  return runScript(script, name);
 }
 
 }  // namespace rt

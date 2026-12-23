@@ -56,9 +56,25 @@ void applySc() {
   gRt->dirty = true;
 }
 
+void presentDisplay(double hz) {
+  gVsyncMs = hz > 20 ? 1000 / hz : 0;
+  gFastDisplay = gVsyncMs > 0 && gVsyncMs < 9.5;
+}
+
 DisplayInfo displayInfo() { return {gVsyncMs, gFastDisplay}; }
 
+static int gWindowSize[2];
+
 void presentSetWindow(ANativeWindow* win) {
+  // Some devices tell of the same window several times while the app opens
+  int size[2] = {win ? ANativeWindow_getWidth(win) : 0, win ? ANativeWindow_getHeight(win) : 0};
+  if (win && win == gWindow && size[0] == gWindowSize[0] && size[1] == gWindowSize[1] && compHasWindow()) {
+    ANativeWindow_release(win);  // gWindow has its own reference
+    gRt->dirty = true;
+    composite();
+    return;
+  }
+  gWindowSize[0] = size[0], gWindowSize[1] = size[1];
   forgetTimes();
   if (scActive()) {
     scSetWindow(nullptr);
@@ -145,7 +161,9 @@ void composite() {
     // same context: the canvases' own textures are drawn as they are, in order
     for (auto& l : gRt->layers) {
       Canvas* c = canvasById(l.canvas);
-      if (!c || c->kind == CanvasKind::None || !c->tex || l.w <= 0 || l.h <= 0) continue;
+      if (!c || l.w <= 0 || l.h <= 0) continue;
+      canvasMake(c);
+      if (!c->tex) continue;
       GLuint tex;
       if (c->kind == CanvasKind::C2D) {
         canvasResolve(c);

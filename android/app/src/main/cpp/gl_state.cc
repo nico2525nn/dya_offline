@@ -21,6 +21,7 @@ void applyFramebuffer(WebGL* g) { glBindFramebuffer(GL_FRAMEBUFFER, g->framebuff
 
 void restore(WebGL* g) {
   gWebglRestores++;
+  canvasMake(g->canvas);
   bool other = gCurGL != g;  // another WebGL context's state is in GL: everything it set goes
   applyFramebuffer(g);
   glBindVertexArray(0);

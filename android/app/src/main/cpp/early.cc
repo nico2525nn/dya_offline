@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -53,30 +54,40 @@ void earlyDone() {
 // ---------------------------------------------------------------- threads
 
 static std::mutex gLock;
-static std::deque<std::function<void()>> gJobs;
-static int gThreads = 0;
 
-static void work() {
+// Two queues with threads of their own: what is done ahead must neither take a core from the JS thread, which
+// it is for, nor hold up what that thread waits for.
+struct Queue {
+  std::deque<std::function<void()>> jobs;
+  int threads = 0;
+};
+
+static Queue gQueues[2];  // by urgent; guarded by gLock
+
+static void work(Queue* q) {
   pthread_setname_np(pthread_self(), "dya-early");
+  thrAnyCore();
+  if (q == &gQueues[0]) setpriority(PRIO_PROCESS, 0, 0);  // the starter's priority is inherited
   std::unique_lock<std::mutex> l(gLock);
-  while (!gJobs.empty()) {
-    auto job = std::move(gJobs.front());
-    gJobs.pop_front();
+  while (!q->jobs.empty()) {
+    auto job = std::move(q->jobs.front());
+    q->jobs.pop_front();
     l.unlock();
     job();
     job = nullptr;
     l.lock();
   }
-  gThreads--;
+  q->threads--;
 }
 
-void earlyRun(std::function<void()> job) {
+void earlyRun(std::function<void()> job, bool urgent) {
   std::lock_guard<std::mutex> l(gLock);
-  gJobs.push_back(std::move(job));
-  static const int most = std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 4);
-  if (gThreads < most) {
-    gThreads++;
-    std::thread(work).detach();
+  Queue& q = gQueues[urgent];
+  q.jobs.push_back(std::move(job));
+  static const int cores = (int)std::thread::hardware_concurrency();
+  if (q.threads < (urgent ? 2 : std::clamp(cores / 2, 1, 4))) {
+    q.threads++;
+    std::thread(work, &q).detach();
   }
 }
 
