@@ -32,10 +32,6 @@ if(V8_MONOLITH)
   # hot.order: what a frame runs lies together (tools/lab/order.py)
   target_link_options(dyart PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--icf=all -Wl,--pack-dyn-relocs=android
     -Wl,--symbol-ordering-file=${CMAKE_CURRENT_SOURCE_DIR}/hot.order -Wl,--no-warn-symbol-ordering)
-  if(EXISTS ${V8_DIR}/${ANDROID_ABI}/libclang_rt.profile.a)   # tools/build_v8.sh record: writes down what of V8 runs
-    target_compile_definitions(dyart PRIVATE DYA_V8_RECORD)
-    target_link_libraries(dyart ${V8_DIR}/${ANDROID_ABI}/libclang_rt.profile.a)
-  endif()
   target_link_libraries(dyart v8monolith android nativewindow log EGL GLESv3 jnigraphics aaudio z)
 else()
   add_library(v8android SHARED IMPORTED)

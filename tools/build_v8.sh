@@ -3,7 +3,6 @@
 # Builds the V8 used by the native runtime from source (nothing of V8 is committed).
 #
 #   tools/build_v8.sh [sync|gen|build|dist|clean|all]   (default: all)
-#   tools/build_v8.sh record | profile DIR              (after a new V8 version, see tools/v8-profile/README.md)
 #
 # Checkout and build output live outside the repo, in $DYA_V8_HOME (default ~/.cache/dya-v8):
 #   depot_tools/   Chromium's tools (gclient, gn, ninja)
@@ -42,7 +41,6 @@ cpu_of() { case "$1" in arm64-v8a) echo arm64 ;; x86_64) echo x64 ;; *) echo "un
 do_sync() {
   echo "== sync V8 $V8_VERSION ($V8_REV)"
   mkdir -p "$HOME_DIR"; cd "$HOME_DIR"
-  [ ! -d v8 ] || git -C v8 checkout -q -- src
   [ -d depot_tools ] || git clone -q --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
   check_disk
   cat > .gclient <<EOF
@@ -65,19 +63,8 @@ EOF
   check_disk
 }
 
-# What the game runs of V8 (tools/v8-profile): V8 for phones is laid out and optimized for that. x86_64 is for
-# emulators only and stays as it is.
-PROFILE="$ROOT/tools/v8-profile"
-RECORD_DIR="$HOME_DIR/record"
-
 gn_args() {
   local cpu=$1
-  if [ "${2:-}" = record ]; then
-    printf 'chrome_pgo_phase = 1\nv8_enable_builtins_profiling = true\n'
-  elif [ "$cpu" = arm64 ] && [ -f "$PROFILE/arm64.profdata" ]; then
-    printf 'chrome_pgo_phase = 2\npgo_data_path = "%s"\nv8_builtins_profiling_log_file = "%s"\n' \
-      "$PROFILE/arm64.profdata" "$PROFILE/arm64.builtins"
-  fi
   cat <<EOF
 target_os = "android"
 target_cpu = "$cpu"
@@ -108,16 +95,7 @@ default_min_sdk_version = 26
 EOF
 }
 
-# Changes to V8 itself (tools/v8-patches/*.patch, each says why).
-do_patch() {
-  local p
-  for p in "$ROOT"/tools/v8-patches/*.patch; do
-    git -C "$HOME_DIR/v8" apply --reverse --check "$p" 2>/dev/null || git -C "$HOME_DIR/v8" apply "$p"
-  done
-}
-
 do_gen() {
-  do_patch
   cd "$HOME_DIR/v8"
   for abi in "${ABIS[@]}"; do
     local cpu; cpu=$(cpu_of "$abi")
@@ -160,37 +138,6 @@ do_dist() {
   cat "$dist/SHA256SUMS"
 }
 
-# A V8 that writes down what runs, for phones: an app built with it ($RECORD_DIR as DYA_V8_HOME) leaves the
-# recording in its cache directory when the page ends.
-do_record() {
-  local out=out/record-arm64-v8a d="$RECORD_DIR/dist/arm64-v8a"
-  do_patch
-  cd "$HOME_DIR/v8"
-  check_disk
-  mkdir -p "$out"
-  gn_args arm64 record > "$out/args.gn"
-  buildtools/linux64/gn gen "$out"
-  nice third_party/ninja/ninja -C "$out" v8_monolith
-  rm -rf "$RECORD_DIR/dist"; mkdir -p "$d"
-  cp -r include "$RECORD_DIR/dist/"
-  cp "$HOME_DIR/dist/VERSION" "$HOME_DIR/dist/LIBCPP_VERSION" "$RECORD_DIR/dist/"
-  cp "$out/obj/libv8_monolith.a" "$HOME_DIR/dist/arm64-v8a/defines.txt" "$d/"
-  cp third_party/llvm-build/Release+Asserts/lib/clang/*/lib/linux/libclang_rt.profile-aarch64-android.a "$d/libclang_rt.profile.a"
-  (cd "$RECORD_DIR/dist" && sha256sum */libv8_monolith.a > SHA256SUMS)
-}
-
-# profile DIR: what the build uses from recordings (DIR/*.profraw, DIR/*.builtins)
-do_profile() {
-  local dir; dir=$(realpath "$1")
-  [ -x "$HOME_DIR/pgo-tools/bin/llvm-profdata" ] ||
-    python3 "$HOME_DIR/v8/tools/clang/scripts/update.py" --package=coverage_tools --output-dir="$HOME_DIR/pgo-tools"
-  mkdir -p "$PROFILE"
-  "$HOME_DIR/pgo-tools/bin/llvm-profdata" merge --sparse -o "$PROFILE/arm64.profdata" "$dir"/*.profraw
-  local log all="$dir/all.hints"; log=$(ls -S "$dir"/*.builtins | head -1)
-  python3 "$HOME_DIR/v8/tools/builtins-pgo/get_hints.py" "$log" "$all"
-  awk -F, -f "$PROFILE/whole.awk" "$all" "$all" > "$PROFILE/arm64.builtins"
-}
-
 # Keeps dist/ and the checkout; removes the object files of the build directories.
 do_clean() {
   cd "$HOME_DIR/v8"
@@ -204,8 +151,6 @@ case "${1:-all}" in
   build) do_build ;;
   dist) do_dist ;;
   clean) do_clean ;;
-  record) do_record ;;
-  profile) do_profile "${2:?profile DIR}" ;;
   all) do_sync; do_gen; do_build; do_dist ;;
-  *) echo "usage: $0 [sync|gen|build|dist|clean|all|record|profile DIR]" >&2; exit 2 ;;
+  *) echo "usage: $0 [sync|gen|build|dist|clean|all]" >&2; exit 2 ;;
 esac

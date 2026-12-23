@@ -71,17 +71,6 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
 
 static v8::Global<v8::Script> gPrelude;  // from nPrepare to nCreate
 
-#ifdef DYA_V8_RECORD  // a V8 of tools/build_v8.sh record: what ran, for the build that is optimized for it
-extern "C" void __llvm_profile_set_filename(const char*);
-extern "C" int __llvm_profile_write_file(void);
-
-static void recordWrite() {
-  static std::string path = earlyDir() + "/../v8.profraw";
-  __llvm_profile_set_filename(path.c_str());
-  LOGI("V8 recording %s: %d", path.c_str(), __llvm_profile_write_file());
-}
-#endif
-
 // Frees everything nPrepare and nCreate made (also after it failed half way).
 static void destroyRuntime(JNIEnv* e) {
   if (gDiag.glThread) {
@@ -125,9 +114,6 @@ static void destroyRuntime(JNIEnv* e) {
     gRt->ctx.Reset();
     iso->Exit();
     iso->Dispose();
-#ifdef DYA_V8_RECORD
-    recordWrite();
-#endif
   }
   delete gRt->allocator;
   gfxDestroy();

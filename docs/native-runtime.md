@@ -268,10 +268,10 @@ stay).
   uses the newest installed NDK, checks that its libc++ is at least the one V8 was built with
   (`dist/LIBCPP_VERSION`) and links it into `libdyart.so`. (With the prebuilt V8, a library of its
   own, both use a packaged `libc++_shared.so`.)
-- `tools/v8-patches` is applied to the checkout before `gen` and `record`. `large-functions.patch`: V8 gives functions
-  with more than 60 KB of bytecode no interrupts, so they never leave the baseline compiler. The game does most of a
-  frame's work in two such functions (115 and 85 KB); with the patch they reach Maglev, but not TurboFan.
-- `tools/v8-profile` (`record`, `profile`) is what V8 is laid out and optimized for: a match recorded on a phone.
+- Tried and not kept: V8 laid out and optimized for a recorded match (PGO), and a patch that lets the game's two
+  largest functions (115 and 85 KB of bytecode, V8's limit for more than baseline code is 60) reach Maglev. The JS
+  thread does 6 % less, but every new situation in a match throws the large functions' code away and compiles them
+  anew (55 ms each): 0 to 4 % in all, for an APK 23 % larger.
 - `tools/v8.sha256` holds the checksums of the libraries built here; the APK build says so when
   a rebuild (other host or toolchain) gives different bytes. `DYA_V8=source|prebuilt` forces
   one V8.
@@ -313,8 +313,7 @@ question of Play Protect whether to send the app to Google is answered with no.
 
 About half of the JS thread's cycles are such waits: a frame runs through much code (the GL driver, V8, the page's
 two functions of 180 KB) rather than through long loops. So what counts is fewer calls, and code that lies
-together: `cpp/hot.order` (made by `order.py`) tells the linker which functions a frame runs, and V8 is built
-for what the game uses of it (`tools/v8-profile`).
+together: `cpp/hot.order` (made by `order.py`) tells the linker which functions a frame runs.
 
 `latency.py` measures how far the bat lags behind the finger: a virtual touch panel (the device's
 `hid` command, so touches take the real way through the kernel) moves up and down, the runtime logs
