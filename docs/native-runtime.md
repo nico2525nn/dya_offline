@@ -112,7 +112,8 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   state) and while nothing of it changed only computes the matrices, in three.js' own arithmetic, and hands them to
   `gl_replay.cc`, which repeats the recorded draws and gives GL what differs from one to the next. Whatever it
   does not know (an effect, a new object, a changed material) goes through three.js' renderer, and is recorded for the
-  next frame. `73-mixer.js` does the same for animations: an action finds its place among the key times once for
+  next frame; before three.js draws, each program gets back the uniform values three.js believes it to have.
+  `73-mixer.js` does the same for animations: an action finds its place among the key times once for
   all its 70 tracks. Players out of the picture (10 of 13 at bat) get their bones turned only when somebody looks: the
   camera sees where they could reach, the page asks for an object by name, a ray is cast. Which animations may wait and
   what is made good afterwards is decided in `73-mixer.js`, who is in the picture in `74-three.js`. Everything drawn or
@@ -302,6 +303,13 @@ through the menus into batting or fielding (`px.py`, compared with `pxcmp.py`), 
 be checked for identical output. `perf.py` measures the same session: JS thread CPU per frame,
 CPU per thread, V8 profile self time by script and function, heap and GC, and WebGL/Canvas2D calls
 per frame. Nothing of it goes into the APK; outputs go to `build/lab`.
+The game chooses one of four stadiums by the time of day when it loads: `HOUR` sets it for the page (default 16), and
+a change to drawing is to be compared in all four (`HOUR=7`, `12`, `16`, `22`).
+
+`replay.py` draws two small scenes with the page's renderer, once by three.js alone and once with repeated draws in
+between (`gl_replay.cc`, above), and compares every pixel. Unlike a match, it goes back and forth between the two ways.
+
+`scenes.py` gives the CPU cycles per frame of a release build by scene: title, menu, at bat, with a moving finger, in play.
 
 `__host.diag({c2dVerify:true})` draws every 2D canvas that was redrawn in parts again as a whole, and counts the
 pixels that differ (`c2dWrong` in `__host.stats()`, expected 0). `__host.diag({query:true})` times 3D, 2D and

@@ -13,7 +13,7 @@ TEST = r"""(function () {
   function hash() {
     gl.readPixels(0, 0, W, H, 6408, 5121, px);
     var u = new Uint32Array(px.buffer), h = 0x811c9dc5 | 0;
-    for (var i = 0; i < u.length; i += 7) h = Math.imul(h ^ u[i], 16777619);
+    for (var i = 0; i < u.length; i++) h = Math.imul(h ^ u[i], 16777619);
     return h >>> 0;
   }
   function rnd(s) { return function () { s = (s + 0x6D2B79F5) >>> 0; var t = Math.imul(s ^ (s >>> 15), s | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -27,12 +27,16 @@ TEST = r"""(function () {
     var m = new T.Mesh(new T.BoxBufferGeometry(size, size, size), material);
     m.position.set(x, y, z); s.add(m); return m;
   }
+  // everything between -3.5 and 3.5 is seen, however narrow the screen
+  function camera() {
+    var c = new T.PerspectiveCamera(50, W / H, .1, 100); c.position.set(0, 1, 9 * Math.max(1, H / W)); return c;
+  }
   function base() {
     var s = new T.Scene(); s.background = new T.Color(0x203040); s.add(new T.AmbientLight(0xffffff, 1)); return s;
   }
   // a big object and a small one with the same program; the big one keeps still
   function ball() {
-    var s = base(), c = new T.PerspectiveCamera(50, W / H, .1, 100); c.position.set(0, 1, 9);
+    var s = base(), c = camera();
     var stadium = mesh(s, 3, new T.MeshBasicMaterial({ map: A }), -1.5, 0, 0);
     var b = mesh(s, 1, new T.MeshBasicMaterial({ map: A }), 2, 0, 1);
     return function (n) {
@@ -44,7 +48,7 @@ TEST = r"""(function () {
   }
   // two see-through materials of one program, everything at random
   function shadows(seed) {
-    var r = rnd(seed), s = base(), c = new T.PerspectiveCamera(50, W / H, .1, 100); c.position.set(0, 1, 9);
+    var r = rnd(seed), s = base(), c = camera();
     var mats = [0, 1].map(function (i) { return new T.MeshBasicMaterial({ map: i ? A : B, transparent: true, opacity: i ? .3 : .7, color: i ? 0x40ff80 : 0xffffff }); });
     var list = [0, 1, 2, 3].map(function (i) { return mesh(s, 1.5, mats[i % 2], i * 1.6 - 2.4, 0, -i); });
     return function () {

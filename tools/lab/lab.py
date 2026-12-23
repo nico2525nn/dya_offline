@@ -5,11 +5,12 @@
 The stored copy of m.html on the device gets lab_early.js as its first script (seeded Math.random,
 no animation frames until the game has loaded); lab.js then replaces the clocks with a virtual one
 (60 Hz: 17, 17, 16 ms) and runs one game step per vsync, with touches at fixed steps. Two runs of the
-same build give the same pixels and matrices (see px.py). Nothing here goes into the APK.
+same build give the same pixels and matrices (see px.py). $HOUR (default 16) is the time of day for the page: the
+game has four stadiums, from 5, 10, 15 and 20 o'clock. Nothing here goes into the APK.
 Used by px.py and perf.py; outputs go to $LAB_OUT (default build/lab). Device: $D (default the emulator),
 debug socket forwarded to $PORT. When the site has a newer game than the stored copy, the app's update
 dialog can cover the page: run offline, or with the stored copy up to date."""
-import json, socket, subprocess, sys, time, os
+import json, socket, subprocess, sys, tempfile, time, os
 D = os.environ.get('D', 'emulator-5554'); PORT = int(os.environ.get('PORT', '9334'))
 S = os.path.dirname(os.path.abspath(__file__))
 OUT = os.environ.get('LAB_OUT') or os.path.join(S, '..', '..', 'build', 'lab')
@@ -26,7 +27,9 @@ def js(code):
     return r
 def early():
     """puts lab_early.js into the stored m.html (first script) unless it is there"""
-    adb('push', S + '/lab_early.js', '/data/local/tmp/lab_early.js')
+    with tempfile.NamedTemporaryFile('w', suffix='.js') as f:
+        f.write(open(S + '/lab_early.js').read().replace('HOUR', str(int(os.environ.get('HOUR', '16'))))); f.flush(); os.chmod(f.name, 0o644)
+        adb('push', f.name, '/data/local/tmp/lab_early.js')
     sh = ("cd files/site/game && cp /data/local/tmp/lab_early.js lab_early.js && "
           "(grep -q lab_early.js m.html || sed -i 's|<script src=\"images/three.min.js\">|<script src=\"lab_early.js\"></script><script src=\"images/three.min.js\">|' m.html) && grep -c lab_early.js m.html")
     return adb('shell', 'run-as', 'jp.dya.offline', 'sh', '-c', '"' + sh.replace('"', '\\"') + '"').strip()
