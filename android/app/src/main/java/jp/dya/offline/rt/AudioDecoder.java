@@ -8,20 +8,25 @@ import android.media.MediaFormat;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.ShortBuffer;
-import java.util.Arrays;
 
 /** decodeAudioData: MP3 (or whatever the device decodes) to 16-bit PCM with MediaCodec. */
 final class AudioDecoder {
 
-    /** Interleaved samples. */
-    static final class Pcm {
-        final short[] samples;
-        final int rate, channels;
+    /** Gets the interleaved samples as they are decoded: megabytes that need not be in the Java heap. */
+    interface Sink {
+        /** How many samples will come, about. */
+        void expect(int samples);
+        /** size bytes from offset on, in a direct buffer. */
+        void add(ByteBuffer out, int offset, int size);
+    }
 
-        Pcm(short[] samples, int rate, int channels) {
-            this.samples = samples;
+    /** What of the samples is the sound: count of them, from first on. */
+    static final class Pcm {
+        final int first, count, rate, channels;
+
+        Pcm(int first, int count, int rate, int channels) {
+            this.first = first;
+            this.count = count;
             this.rate = rate;
             this.channels = channels;
         }
@@ -30,7 +35,7 @@ final class AudioDecoder {
     private AudioDecoder() { }
 
     /** Decodes the first audio track. The encoder delay and padding are trimmed, as in browsers. */
-    static Pcm decode(byte[] data) throws IOException {
+    static Pcm decode(byte[] data, Sink sink) throws IOException {
         MediaExtractor ex = new MediaExtractor();
         MediaCodec codec = null;
         try {
@@ -45,7 +50,7 @@ final class AudioDecoder {
             codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME));
             codec.configure(fmt, null, null, 0);
             codec.start();
-            return trim(run(ex, codec, fmt), delay, padding);
+            return trim(run(ex, codec, fmt, sink), delay, padding);
         } catch (IllegalStateException | IllegalArgumentException e) {   // MediaCodec's own failures
             throw new IOException("cannot decode", e);
         } finally {
@@ -70,11 +75,14 @@ final class AudioDecoder {
         throw new IOException("no audio track");
     }
 
-    private static Pcm run(MediaExtractor ex, MediaCodec codec, MediaFormat fmt) throws IOException {
+    private static Pcm run(MediaExtractor ex, MediaCodec codec, MediaFormat fmt, Sink sink) throws IOException {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        ShortBuffer pcm = ShortBuffer.allocate(1 << 20);
+        int samples = 0;
         int rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);
         int channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+        if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+            sink.expect((int) Math.min(1 << 28, (fmt.getLong(MediaFormat.KEY_DURATION) / 1e6 + .2) * rate * channels));
+        }
         for (boolean fed = false; ; ) {
             int ib = fed ? -1 : codec.dequeueInputBuffer(10000);
             if (ib >= 0) {
@@ -90,34 +98,19 @@ final class AudioDecoder {
             } else if (ob >= 0) {
                 ByteBuffer out = codec.getOutputBuffer(ob);
                 if (info.size > 0 && out == null) throw new IOException("the decoder gave no buffer");
-                if (info.size > 0) pcm = append(pcm, out, info);
+                if (info.size > 0) sink.add(out, info.offset, info.size);
+                samples += info.size / 2;
                 codec.releaseOutputBuffer(ob, false);
                 if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
             }
         }
-        short[] samples = new short[pcm.position()];
-        pcm.flip();
-        pcm.get(samples);
-        return new Pcm(samples, rate, channels);
-    }
-
-    private static ShortBuffer append(ShortBuffer pcm, ByteBuffer out, MediaCodec.BufferInfo info) {
-        out.position(info.offset);
-        out.limit(info.offset + info.size);
-        ShortBuffer s = out.order(ByteOrder.nativeOrder()).asShortBuffer();
-        if (pcm.remaining() < s.remaining()) {
-            ShortBuffer bigger = ShortBuffer.allocate(Math.max(pcm.capacity() * 2, pcm.position() + s.remaining()));
-            pcm.flip();
-            bigger.put(pcm);
-            pcm = bigger;
-        }
-        return pcm.put(s);
+        return new Pcm(0, samples, rate, channels);
     }
 
     private static Pcm trim(Pcm p, int delayFrames, int paddingFrames) {
-        int start = Math.min(p.samples.length, delayFrames * p.channels);
-        int end = Math.max(start, p.samples.length - paddingFrames * p.channels);
-        return new Pcm(Arrays.copyOfRange(p.samples, start, end), p.rate, p.channels);
+        int start = Math.min(p.count, delayFrames * p.channels);
+        int end = Math.max(start, p.count - paddingFrames * p.channels);
+        return new Pcm(start, end - start, p.rate, p.channels);
     }
 
     private static final class Bytes extends MediaDataSource {

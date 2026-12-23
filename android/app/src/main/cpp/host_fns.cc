@@ -48,7 +48,7 @@ static bool safeRel(const std::string& rel) {
 
 // A stored game file: like Java's resolveInside, the canonical path (links resolved) must stay
 // inside the canonical game directory.
-static bool readGameFile(const std::string& rel, std::string* out) {
+bool readGameFile(const std::string& rel, std::string* out) {
   if (!safeRel(rel)) return false;
   char dir[PATH_MAX], file[PATH_MAX];
   if (!realpath((gRt->siteDir + "/game").c_str(), dir)) return false;
@@ -157,7 +157,7 @@ static void H_setWake(const v8::FunctionCallbackInfo<v8::Value>& a) {
 }
 
 // Null when v has no bytes, or Java has no memory for them.
-static jbyteArray newBytes(JNIEnv* e, const void* data, size_t n) {
+jbyteArray newBytes(JNIEnv* e, const void* data, size_t n) {
   jbyteArray b = n <= INT32_MAX ? e->NewByteArray((jsize)n) : nullptr;
   if (javaThrew(e, "NewByteArray") || !b) return nullptr;
   e->SetByteArrayRegion(b, 0, (jsize)n, (const jbyte*)data);
@@ -209,12 +209,21 @@ static void H_request(const v8::FunctionCallbackInfo<v8::Value>& a) {
   if (body) e->DeleteLocalRef(body);
 }
 
+// decodeImage(id, stored game file | bytes) -> nImageDone
 static void H_decodeImage(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
-  JNIEnv* e = env();
-  jbyteArray b = bytesOf(e, iso, a[1]);
-  callHost("decodeImage", "(I[B)V", (jint)num(iso->GetCurrentContext(), a[0]), b);
-  if (b) e->DeleteLocalRef(b);
+  int id = (int)num(iso->GetCurrentContext(), a[0]);
+  if (a[1]->IsString()) {
+    imageDecode(id, str(iso, a[1]), {});
+    return;
+  }
+  std::vector<uint8_t> bytes;
+  if (a[1]->IsArrayBufferView()) {
+    auto view = a[1].As<v8::ArrayBufferView>();
+    bytes.resize(view->ByteLength());
+    view->CopyContents(bytes.data(), bytes.size());
+  }
+  imageDecode(id, "", std::move(bytes));
 }
 
 static void H_wsOpen(const v8::FunctionCallbackInfo<v8::Value>& a) {
@@ -389,11 +398,7 @@ static void H_imageInfo(const v8::FunctionCallbackInfo<v8::Value>& a) {
 }
 
 static void H_imageFree(const v8::FunctionCallbackInfo<v8::Value>& a) {
-  int id = (int)num(a.GetIsolate()->GetCurrentContext(), a[0]);
-  Image* im = imageById(id);
-  if (!im) return;
-  if (im->premulTex) glDeleteTextures(1, &im->premulTex);
-  gRt->images.erase(id);
+  imageFree((int)num(a.GetIsolate()->GetCurrentContext(), a[0]));
 }
 
 static void H_randomBytes(const v8::FunctionCallbackInfo<v8::Value>& a) {

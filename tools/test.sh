@@ -8,8 +8,10 @@ OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 
 node tools/test/js/prelude_test.js
-g++ -std=c++17 -Wall -O1 -o "$OUT/finger_test" tools/test/cpp/finger_test.cc
-"$OUT/finger_test"
+for t in finger_test pixels_test; do
+  g++ -std=c++17 -Wall -O1 -o "$OUT/$t" "tools/test/cpp/$t.cc"
+  "$OUT/$t"
+done
 
 J=android/app/src/main/java/jp/dya/offline
 javac --release 11 -encoding UTF-8 -Xlint:-options -d "$OUT" \

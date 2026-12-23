@@ -529,30 +529,6 @@ void canvasResolve(Canvas* c) {
   c->msDirty = false;
 }
 
-GLuint imagePremulTexture(Image* img) {
-  if (img->premulTex) return img->premulTex;
-  std::vector<uint8_t> p(img->rgba.size());
-  for (size_t i = 0; i + 3 < p.size(); i += 4) {
-    unsigned a = img->rgba[i + 3];
-    // Same rounding as Skia's premultiply: (c * a + 127) / 255
-    p[i] = (uint8_t)((img->rgba[i] * a + 127) / 255);
-    p[i + 1] = (uint8_t)((img->rgba[i + 1] * a + 127) / 255);
-    p[i + 2] = (uint8_t)((img->rgba[i + 2] * a + 127) / 255);
-    p[i + 3] = (uint8_t)a;
-  }
-  webglRestoreState();
-  glActiveTexture(GL_TEXTURE0);
-  glGenTextures(1, &img->premulTex);
-  glBindTexture(GL_TEXTURE_2D, img->premulTex);
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img->w, img->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, p.data());
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-  return img->premulTex;
-}
-
 // ---------------------------------------------------------------- shaders
 
 GLuint compileProgram(const char* vs, const char* fs) {

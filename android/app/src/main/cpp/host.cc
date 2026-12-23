@@ -2,7 +2,6 @@
 // The runtime's life: V8 and page setup, teardown, and the JNI entry points Java calls on the JS
 // thread. Everything they lead to is in host_fns, host_diag, js_util and present.
 #include <android/asset_manager_jni.h>
-#include <android/bitmap.h>
 #include <android/native_window_jni.h>
 #include <libplatform/libplatform.h>
 #include <sys/system_properties.h>
@@ -90,7 +89,7 @@ static void destroyRuntime(JNIEnv* e) {
     c->ctx = nullptr;
   }
   gRt->canvases.clear();
-  gRt->images.clear();
+  imagesReset();
   webglReset();
   c2dReset();
   diagReset();
@@ -302,24 +301,9 @@ JNIEXPORT void JNICALL RTFN(nImageDone)(JNIEnv* e, jclass, jint id, jobject bitm
   if (!gRt) return;
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
-  bool ok = false;
-  int w = 0, h = 0;
-  if (bitmap) {
-    AndroidBitmapInfo info;
-    void* px = nullptr;
-    if (AndroidBitmap_getInfo(e, bitmap, &info) == 0 && info.format == ANDROID_BITMAP_FORMAT_RGBA_8888 &&
-        AndroidBitmap_lockPixels(e, bitmap, &px) == 0) {
-      auto img = std::make_unique<Image>();
-      img->w = w = (int)info.width;
-      img->h = h = (int)info.height;
-      img->rgba.resize((size_t)w * h * 4);
-      for (int row = 0; row < h; row++)
-        memcpy(&img->rgba[(size_t)row * w * 4], (uint8_t*)px + (size_t)row * info.stride, (size_t)w * 4);
-      AndroidBitmap_unlockPixels(e, bitmap);
-      gRt->images[id] = std::move(img);
-      ok = true;
-    }
-  }
+  Image* img = imageDecoded(id, bitmap);
+  bool ok = img != nullptr;
+  int w = ok ? img->w : 0, h = ok ? img->h : 0;
   v8::Local<v8::Value> a[] = {
       v8::Integer::New(iso, id), v8::Boolean::New(iso, ok), v8::Integer::New(iso, w), v8::Integer::New(iso, h)};
   callRt("onImage", 4, a);

@@ -60,6 +60,8 @@ void afterTask();  // microtasks and V8's own tasks, after each entry into JavaS
 void installHostFns(v8::Isolate* iso, v8::Local<v8::Object> host);
 void hostFnsReset();
 void callHost(const char* name, const char* sig, ...);  // a void method of Host
+bool readGameFile(const std::string& rel, std::string* out);
+jbyteArray newBytes(JNIEnv* e, const void* data, size_t n);  // null: Java has no memory for them
 
 // ---- host_diag.cc: measurements (debuggable builds)
 void installDiagFns(v8::Isolate* iso, v8::Local<v8::Object> host);

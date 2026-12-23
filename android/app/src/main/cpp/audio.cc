@@ -16,7 +16,8 @@ namespace rt {
 
 struct PcmBuffer {
   int rate = 48000, channels = 2;
-  std::vector<float> data;
+  bool mono = false;          // both channels are the same: data holds one
+  std::vector<int16_t> data;  // as decoded: half the size of floats
   size_t frames = 0;
 };
 
@@ -29,6 +30,7 @@ struct Voice {
 
 static std::mutex gMu;
 static std::map<int, std::shared_ptr<PcmBuffer>> gBuffers;
+static std::map<int, std::vector<int16_t>> gDecoding;  // under way
 static std::vector<Voice> gVoices;
 static AAudioStream* gStream = nullptr;
 static int gOutRate = 48000;
@@ -42,17 +44,18 @@ static aaudio_data_callback_result_t mix(AAudioStream*, void*, void* out, int32_
   if (!lk.owns_lock()) return AAUDIO_CALLBACK_RESULT_CONTINUE;
   for (auto& v : gVoices) {
     const PcmBuffer& b = *v.buf;
-    const float* d = b.data.data();
+    const int16_t* s = b.data.data();
+    auto d = [s](size_t i) { return s[i] / 32768.f; };
     for (int32_t i = 0; i < frames && v.pos < v.end; i++) {
       size_t i0 = (size_t)v.pos;
       float t = (float)(v.pos - i0);
       size_t i1 = std::min(i0 + 1, b.frames - 1);
       float l, r;
-      if (b.channels == 1) {
-        l = r = d[i0] + (d[i1] - d[i0]) * t;
+      if (b.mono) {
+        l = r = d(i0) + (d(i1) - d(i0)) * t;
       } else {
-        l = d[i0 * 2] + (d[i1 * 2] - d[i0 * 2]) * t;
-        r = d[i0 * 2 + 1] + (d[i1 * 2 + 1] - d[i0 * 2 + 1]) * t;
+        l = d(i0 * 2) + (d(i1 * 2) - d(i0 * 2)) * t;
+        r = d(i0 * 2 + 1) + (d(i1 * 2 + 1) - d(i0 * 2 + 1)) * t;
       }
       o[i * 2] += l * v.gain;
       o[i * 2 + 1] += r * v.gain;
@@ -111,6 +114,7 @@ void audioReset() {
   std::lock_guard<std::mutex> lk(gMu);
   gVoices.clear();
   gBuffers.clear();
+  gDecoding.clear();
 }
 
 void audioPause(bool paused) {
@@ -207,6 +211,13 @@ static void A_active(const v8::FunctionCallbackInfo<v8::Value>& a) {
   a.GetReturnValue().Set(on);
 }
 
+double audioBytes() {
+  std::lock_guard<std::mutex> lk(gMu);
+  double n = 0;
+  for (auto& kv : gBuffers) n += kv.second->data.size() * 2.;
+  return n;
+}
+
 void installAudio(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "audioRate", A_rate);
   setFn(iso, host, "audioBufferInfo", A_info);
@@ -218,31 +229,48 @@ void installAudio(v8::Isolate* iso, v8::Local<v8::Object> host) {
 
 }  // namespace rt
 
-// Decoded PCM from Java (Host.decodeAudio -> MediaCodec): interleaved 16-bit samples.
-extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nAudioPcm(
-    JNIEnv* e, jclass, jint id, jint gen, jshortArray pcm, jint rate, jint channels) {
-  if (gen != rt::gAudioGen) return;  // decoded for a page that has ended
+// Decoded PCM from Java (Host.decodeAudio -> MediaCodec), on a worker thread: interleaved 16-bit samples in
+// parts, then which of them are the sound (count, from first on).
+#define AUDIOFN(name) extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nAudio##name
+
+AUDIOFN(Expect)(JNIEnv*, jclass, jint id, jint gen, jint samples) {
+  std::lock_guard<std::mutex> lk(rt::gMu);
+  if (gen == rt::gAudioGen && samples > 0) rt::gDecoding[id].reserve(samples);
+}
+
+AUDIOFN(Add)(JNIEnv* e, jclass, jint id, jint gen, jobject buffer, jint offset, jint size) {
+  auto* p = (const uint8_t*)e->GetDirectBufferAddress(buffer);
+  std::lock_guard<std::mutex> lk(rt::gMu);
+  if (gen != rt::gAudioGen || !p) return;
+  auto& d = rt::gDecoding[id];
+  size_t n = d.size();
+  d.resize(n + size / 2);
+  memcpy(&d[n], p + offset, size / 2 * 2);
+}
+
+AUDIOFN(Pcm)(JNIEnv*, jclass, jint id, jint gen, jint first, jint count, jint rate, jint channels) {
+  std::vector<int16_t> all;
+  {
+    std::lock_guard<std::mutex> lk(rt::gMu);
+    all.swap(rt::gDecoding[id]);
+    rt::gDecoding.erase(id);
+  }
+  if (channels < 1 || (size_t)first + count > all.size()) return;
   auto b = std::make_shared<rt::PcmBuffer>();
   b->rate = rate;
   b->channels = channels == 1 ? 1 : 2;
-  jsize n = e->GetArrayLength(pcm);
-  std::vector<jshort> s(n);
-  e->GetShortArrayRegion(pcm, 0, n, s.data());
-  if (channels > 2) {
-    // keep the first two channels
-    size_t frames = n / channels;
-    b->data.resize(frames * 2);
-    for (size_t i = 0; i < frames; i++) {
-      b->data[i * 2] = s[i * channels] / 32768.f;
-      b->data[i * 2 + 1] = s[i * channels + 1] / 32768.f;
-    }
-    b->frames = frames;
-  } else {
-    b->data.resize(n);
-    for (jsize i = 0; i < n; i++) b->data[i] = s[i] / 32768.f;
-    b->frames = n / b->channels;
-  }
+  b->frames = (size_t)count / channels;
+  const int16_t* s = all.data() + first;
+  b->mono = true;
+  for (size_t i = 0; channels > 1 && b->mono && i < b->frames; i++) b->mono = s[i * channels] == s[i * channels + 1];
+  int keep = b->mono ? 1 : 2;  // of more than two channels the first two
+  // in place: every sample moves towards the front
+  for (size_t i = 0; i < b->frames; i++)
+    for (int k = 0; k < keep; k++) all[i * keep + k] = s[i * channels + k];
+  all.resize(b->frames * keep);
+  all.shrink_to_fit();
+  b->data = std::move(all);
   std::lock_guard<std::mutex> lk(rt::gMu);
-  if (gen != rt::gAudioGen) return;
+  if (gen != rt::gAudioGen) return;  // decoded for a page that has ended
   rt::gBuffers[id] = b;
 }

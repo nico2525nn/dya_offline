@@ -58,12 +58,30 @@ inline uint8_t* viewData(v8::Local<v8::ArrayBufferView> v) {
 
 namespace rt {
 
-// ---- images decoded by the platform (unpremultiplied RGBA8, top row first)
+// ---- images decoded by the platform (images.cc)
+// The decoded pixels (a Java Bitmap) go as soon as they are in a texture: the large ones take 16 MB each.
+// What they were decoded from stays, for the rare second use.
 struct Image {
   int w = 0, h = 0;
-  std::vector<uint8_t> rgba;
-  GLuint premulTex = 0;  // premultiplied texture for Canvas2D, made on first use
+  jobject bitmap = nullptr;      // unpremultiplied RGBA8, top row first (global reference); null: not decoded now
+  std::string file;              // the stored game file it is decoded from, or
+  std::vector<uint8_t> encoded;  // the bytes (blob: and data: URLs)
+  GLuint premulTex = 0;          // premultiplied texture for Canvas2D, made on first use
 };
+
+// How the pixels of an upload differ from the image's.
+struct PixelLayout {
+  bool flipY = false, premultiply = false;
+  GLenum format = GL_RGBA;  // GL_RGBA, GL_RGB, GL_LUMINANCE_ALPHA, GL_LUMINANCE or GL_ALPHA; bytes
+};
+
+void imagesReset();
+void imageDecode(int id, std::string file, std::vector<uint8_t> encoded);  // answers with imageDecoded
+Image* imageDecoded(int id, jobject bitmap);                               // null: the image is broken
+void imageFree(int id);
+// The bound texture gets the image: storage (define) and pixels at x, y. false: no pixels.
+bool imageUpload(
+    Image* img, GLenum target, GLint level, bool define, GLint internalFormat, int x, int y, PixelLayout l);
 
 // ---- canvases: every <canvas> has a GL framebuffer once it has a context
 enum class CanvasKind { None, C2D, WebGL };
@@ -238,6 +256,7 @@ void c2dFlush();  // draws the pending batch (before a canvas is read)
 void installAudio(v8::Isolate* iso, v8::Local<v8::Object> host);
 void audioPause(bool paused);
 void audioReset();
+double audioBytes();  // measurement
 
 // host.cc, js_util.cc: helpers usable by the bindings
 Canvas* canvasById(int id);

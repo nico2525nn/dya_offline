@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -142,11 +143,13 @@ public final class Host {
         run(decode, () -> {
             Bitmap b = data != null ? decodeRgba(data) : null;
             rt.post(() -> {
-                NativeRuntime.nImageDone(id, b);   // null: the image is broken
-                if (b != null) b.recycle();
+                NativeRuntime.nImageDone(id, b);   // null: the image is broken. Native code recycles it
             });
         });
     }
+
+    /** An image whose pixels were dropped is needed again (JS thread). */
+    Bitmap decodeNow(byte[] data) { return decodeRgba(data); }
 
     private static Bitmap decodeRgba(byte[] data) {
         BitmapFactory.Options o = new BitmapFactory.Options();
@@ -183,8 +186,11 @@ public final class Host {
         run(decode, () -> {
             boolean ok = false;
             try {
-                AudioDecoder.Pcm pcm = AudioDecoder.decode(data);
-                NativeRuntime.nAudioPcm(id, gen, pcm.samples, pcm.rate, pcm.channels);
+                AudioDecoder.Pcm pcm = AudioDecoder.decode(data, new AudioDecoder.Sink() {
+                    @Override public void expect(int samples) { NativeRuntime.nAudioExpect(id, gen, samples); }
+                    @Override public void add(ByteBuffer out, int offset, int size) { NativeRuntime.nAudioAdd(id, gen, out, offset, size); }
+                });
+                NativeRuntime.nAudioPcm(id, gen, pcm.first, pcm.count, pcm.rate, pcm.channels);
                 ok = true;
             } catch (IOException | RuntimeException | OutOfMemoryError e) {   // a sound less, not the end of the app
                 Log.w(TAG, "audio not decoded", e);
