@@ -10,6 +10,7 @@
 namespace rt {
 
 static ANativeWindow* gWindow = nullptr;
+static ANativeWindow* gLayersWindow = nullptr;
 static double gLastVsync = 0, gVsyncMs = 0, gLastRun = 0;
 static bool gLastDrew = false;
 static bool gCompositeRequested = false;
@@ -36,6 +37,26 @@ static void forgetTimes() {
 // every frame); 2D canvases keep their contents (only their presentation copies change).
 static bool gFastDisplay = false;  // vsync under 9.5 ms
 
+// The window, and over it the SurfaceControl layers if they are wanted. The window then shows only black: its
+// buffers are smaller by a power of two, which SurfaceFlinger stretches (none at all is no choice, the window
+// would get no touches). Layers in it are stretched too, scSetWindow takes that back exactly.
+static void attachWindow() {
+  ANativeWindow_setBuffersGeometry(gWindow, 0, 0, 0);
+  bool sc = gfxScBuffers();
+  int w = ANativeWindow_getWidth(gWindow), h = ANativeWindow_getHeight(gWindow), small = 1;
+  if (sc && gLayersWindow && scCanScale())
+    while (small < 16 && w % (small * 2) == 0 && h % (small * 2) == 0) small *= 2;
+  if (small > 1) ANativeWindow_setBuffersGeometry(gWindow, w / small, h / small, 0);
+  compSetWindow(gWindow);
+  if (!sc || !compHasWindow()) return;
+  if (scSetWindow(gLayersWindow ? gLayersWindow : gWindow, small)) {
+    compClearWindow();
+    return;
+  }
+  ANativeWindow_setBuffersGeometry(gWindow, 0, 0, 0);  // composed after all
+  compSetWindow(gWindow);
+}
+
 void applySc() {
   forgetTimes();
   bool want = gDiag.sc == 1 && (!gFastDisplay || gDiag.scFast) && scSupported() && gfxRgbxOpaque();
@@ -52,24 +73,26 @@ void applySc() {
         canvasFreeShow(c);
     }
   }
-  if (want && gWindow && compHasWindow() && scSetWindow(gWindow)) compClearWindow();
+  if (gWindow) attachWindow();
   gRt->dirty = true;
 }
 
 DisplayInfo displayInfo() { return {gVsyncMs, gFastDisplay}; }
 
-void presentSetWindow(ANativeWindow* win) {
+void presentSetWindow(ANativeWindow* win, ANativeWindow* layers) {
   forgetTimes();
   if (scActive()) {
     scSetWindow(nullptr);
     releaseDone(compTakeDone(false));
   }
   glq::finish(false);  // the GL thread is done with the old window
-  compSetWindow(win);
+  if (!win) compSetWindow(nullptr);
   if (gWindow) ANativeWindow_release(gWindow);
+  if (gLayersWindow) ANativeWindow_release(gLayersWindow);
+  gLayersWindow = layers;
   gWindow = win;  // kept for the frame rate request and SurfaceControl
+  if (win) attachWindow();
   applyFrameRate();
-  if (win && gfxScBuffers() && compHasWindow() && scSetWindow(win)) compClearWindow();
   gRt->dirty = true;
   if (win) composite();
 }
@@ -81,6 +104,8 @@ void presentReset() {
     ANativeWindow_release(gWindow);
     gWindow = nullptr;
   }
+  if (gLayersWindow) ANativeWindow_release(gLayersWindow);
+  gLayersWindow = nullptr;
   gLastVsync = gVsyncMs = gLastRun = 0;
   gFastDisplay = gLastDrew = gCompositeRequested = false;
 }

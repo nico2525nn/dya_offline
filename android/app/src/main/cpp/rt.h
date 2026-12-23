@@ -200,8 +200,9 @@ struct ScLayer {
 };
 
 bool scSupported();
-bool scActive();                       // a SurfaceControl tree exists for the window
-bool scSetWindow(ANativeWindow* win);  // creates (or with nullptr tears down) the tree
+bool scActive();                                          // a SurfaceControl tree exists for the window
+bool scSetWindow(ANativeWindow* win, int stretched = 1);  // creates (or with nullptr tears down) the tree
+bool scCanScale();  // the window may be stretched (by a power of two), its layers are not
 // Shows the layers (refs are taken over); returns refs that can be released now (already shown).
 // defer: the transaction is applied by scApplyDeferred (the next vsync) instead of now.
 std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer = false);

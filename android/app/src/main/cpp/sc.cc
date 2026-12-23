@@ -47,7 +47,8 @@ static struct {
   int (*prevReleaseFence)(SStats*, SC*);
   int (*presentFence)(SStats*);
   int64_t (*latchTime)(SStats*);
-  void (*setFrameTimeline)(STx*, int64_t);  // API 33
+  void (*setFrameTimeline)(STx*, int64_t);    // API 33
+  void (*setScale)(STx*, SC*, float, float);  // API 31
 } F;
 
 static int64_t gVsyncId = 0;
@@ -96,6 +97,7 @@ bool scSupported() {
   sym(F.presentFence, "ASurfaceTransactionStats_getPresentFenceFd");
   sym(F.prevReleaseFence, "ASurfaceTransactionStats_getPreviousReleaseFenceFd");
   F.setFrameTimeline = (void (*)(STx*, int64_t))dlsym(h, "ASurfaceTransaction_setFrameTimeline");  // optional
+  F.setScale = (void (*)(STx*, SC*, float, float))dlsym(h, "ASurfaceTransaction_setScale");        // optional
   pCreateSync = (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
   pDestroySync = (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
   pDupFence = (PFNEGLDUPNATIVEFENCEFDANDROIDPROC)eglGetProcAddress("eglDupNativeFenceFDANDROID");
@@ -187,7 +189,9 @@ static void dropAll() {
   }
 }
 
-bool scSetWindow(ANativeWindow* win) {
+bool scCanScale() { return scSupported() && F.setScale; }
+
+bool scSetWindow(ANativeWindow* win, int stretched) {
   glq::finish(false);  // transactions still recorded for the GL thread go first
   scApplyDeferred();
   if (gParent) {
@@ -214,6 +218,12 @@ bool scSetWindow(ANativeWindow* win) {
   if (!gParent) {
     LOGE("ASurfaceControl_createFromWindow failed");
     return false;
+  }
+  if (stretched > 1) {
+    STx* t = F.txCreate();
+    F.setScale(t, gParent, 1.f / stretched, 1.f / stretched);
+    F.txApply(t);
+    F.txDelete(t);
   }
   return true;
 }

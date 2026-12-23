@@ -112,7 +112,7 @@ public final class Host {
             case EMPTY:
                 return own(204, "text/plain", new byte[0]);
             case NETWORK:
-                return new HttpRequest(boot.userAgent, Boot.acceptLanguage(), WEBVIEW_COOKIES, u -> (HttpURLConnection) u.openConnection())
+                return new HttpRequest(boot.userAgent, Boot.acceptLanguage(), webViewCookies, u -> (HttpURLConnection) u.openConnection())
                         .send(method, url, headers, body, credentials);
             default:
                 throw new IOException("blocked");
@@ -125,11 +125,13 @@ public final class Host {
                 "Access-Control-Allow-Origin: " + NetPolicy.ORIGIN + "\r\nCache-Control: no-store\r\nContent-Type: " + type, body);
     }
 
-    private static final HttpRequest.Cookies WEBVIEW_COOKIES = new HttpRequest.Cookies() {
+    /** For the online hosts: these cookies are only ever in the WebView, which is loaded for them. */
+    private final HttpRequest.Cookies webViewCookies = new HttpRequest.Cookies() {
         @Override public String get(String url) { return CookieManager.getInstance().getCookie(url); }
         @Override public void set(String url, List<String> setCookie) {
             for (String c : setCookie) CookieManager.getInstance().setCookie(url, c);
             CookieManager.getInstance().flush();
+            CookieJar.webViewChanged(rt.activity);   // some may be meant for the page
         }
     };
 
@@ -222,7 +224,7 @@ public final class Host {
 
     // ------------------------------------------------------------ cookies, navigation, dialogs
 
-    void saveCookies(String json) { boot.saveCookies(json); }
+    void saveCookies(String json) { boot.cookies.save(json); }
 
     void navigate(String url) {
         rt.postUi(() -> rt.shell.onNavigate(url));

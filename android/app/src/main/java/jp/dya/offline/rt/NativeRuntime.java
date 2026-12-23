@@ -14,8 +14,7 @@ import android.view.Choreographer;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.Surface;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
+import android.view.View;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -25,7 +24,7 @@ import java.util.concurrent.locks.LockSupport;
 
 /**
  * The native runtime: runs the stored game's JavaScript on V8 (libdyart) and draws its WebGL and
- * 2D canvases with GLES into one SurfaceView. All JavaScript runs on one thread ("dya-js"), which
+ * 2D canvases with GLES into one surface. All JavaScript runs on one thread ("dya-js"), which
  * also owns the GL context; Choreographer on that thread drives requestAnimationFrame.
  */
 public final class NativeRuntime {
@@ -39,12 +38,15 @@ public final class NativeRuntime {
         void onNavigate(String url);
         /** The runtime could not start (no GLES 3, a previous runtime still alive, ...). */
         void onRuntimeFailed();
+        /** The page has drawn for the first time. */
+        void onFirstFrame();
     }
 
     final Activity activity;
     final Shell shell;
     final String siteDir;
-    public final SurfaceView view;
+    private final View view;   // whose touches these are
+    private volatile boolean drawn;
     private Host host;   // UI thread; null until start()
     private final HandlerThread thread;
     final Handler js;
@@ -83,39 +85,51 @@ public final class NativeRuntime {
         return load();
     }
 
-    public NativeRuntime(Activity activity, String siteDir, Shell shell) {
+    public NativeRuntime(Activity activity, View view, String siteDir, Shell shell) {
         this.activity = activity;
         this.shell = shell;
         this.siteDir = siteDir;
         this.density = activity.getResources().getDisplayMetrics().density;
-        this.view = new SurfaceView(activity);
+        this.view = view;
         this.thread = new HandlerThread("dya-js", Process.THREAD_PRIORITY_DISPLAY);
         thread.start();
         this.js = new Handler(thread.getLooper());
-        view.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder h) { }
-            @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hgt) {
-                final Surface s = h.getSurface();
-                js.post(() -> { if (!destroyed) nSurface(s); });
-                // the viewport follows the view (split screen, folding): a resize event like the WebView's
-                int cw = (int) Math.floor(w / density + 1e-4), ch = (int) Math.floor(hgt / density + 1e-4);
-                if (viewW < 0) { viewW = cw; viewH = ch; }
-                else if (cw != viewW || ch != viewH) { viewW = cw; viewH = ch; event("resize", cw + "," + ch); }
-            }
-            @Override public void surfaceDestroyed(SurfaceHolder h) {
-                // Detach before the surface goes away. Nothing to wait for when the JS thread has
-                // ended, and it cannot answer while it is blocked in a dialog (which needs this
-                // thread); otherwise wait briefly.
-                final CountDownLatch done = new CountDownLatch(1);
-                if (!js.postAtFrontOfQueue(() -> { if (!destroyed) nSurface(null); done.countDown(); })) return;
-                if (closing || dialogWait != null) return;
-                await(done, 1);
-            }
-        });
-        view.setOnTouchListener((v, e) -> { onTouch(e); return true; });
     }
 
-    /** Starts the page once the view is laid out (the viewport size comes from it). */
+    /** The surface to draw into, or its new size (UI thread). layers: where layers can be added over it, or null. */
+    public void surfaceChanged(Surface s, Surface layers, int w, int h) {
+        js.post(() -> setSurface(s, layers));
+        // the viewport follows the window (split screen, folding): a resize event like the WebView's
+        int cw = (int) Math.floor(w / density + 1e-4), ch = (int) Math.floor(h / density + 1e-4);
+        if (viewW < 0) { viewW = cw; viewH = ch; }
+        else if (cw != viewW || ch != viewH) { viewW = cw; viewH = ch; event("resize", cw + "," + ch); }
+    }
+
+    /**
+     * Detaches before the surface goes away. Nothing to wait for when the JS thread has ended, and it cannot
+     * answer while it is blocked in a dialog (which needs this thread); otherwise waits briefly.
+     */
+    public void surfaceDestroyed() {
+        final CountDownLatch done = new CountDownLatch(1);
+        if (!js.postAtFrontOfQueue(() -> { setSurface(null, null); done.countDown(); })) return;
+        if (closing || dialogWait != null) return;
+        await(done, 1);
+    }
+
+    private Surface surface, layers;   // JS thread
+    private boolean created;
+
+    /** The window's surface is usually there before the runtime is. */
+    private void setSurface(Surface s, Surface l) {
+        surface = s;
+        layers = l;
+        if (created && !destroyed) nSurface(s, l);
+    }
+
+    /** Whether the page has drawn anything yet. */
+    public boolean hasDrawn() { return drawn; }
+
+    /** Starts the page (UI thread). */
     public void start(Boot boot, boolean debug) {
         final Host h = host = new Host(this, boot, new File(siteDir));
         js.post(() -> {
@@ -127,6 +141,8 @@ public final class NativeRuntime {
                 ui.post(shell::onRuntimeFailed);
                 return;
             }
+            created = true;
+            if (surface != null) nSurface(surface, layers);
             int comp = nCompositorTid();
             int[] tids = comp > 0 ? new int[] {Process.myTid(), comp} : new int[] {Process.myTid()};
             hints = FrameHints.start(activity, tids);
@@ -235,6 +251,7 @@ public final class NativeRuntime {
         nVsync(vsyncId, frameTimeNanos / 1e6);
         int r = nFrame(frameTimeNanos / 1e6);
         if (hints != null && (r & 4) == 0) hints.report(System.nanoTime() - t0);   // 4: native ADPF switch (debuggable builds)
+        if (!drawn && (r & 2) != 0) { drawn = true; ui.post(shell::onFirstFrame); }
         wantsFrames = (r & 1) != 0;
         if (wantsFrames) requestFrame();
     }
@@ -280,7 +297,7 @@ public final class NativeRuntime {
         view.requestUnbufferedDispatch(on ? InputDevice.SOURCE_CLASS_NONE : InputDevice.SOURCE_CLASS_POINTER);
     }
 
-    private void onTouch(MotionEvent e) {
+    public void onTouch(MotionEvent e) {
         if (touchLog != null) touchLog.add(e, SystemClock.uptimeMillis());
         int action = e.getActionMasked();
         // Android holds moves back until the UI thread's next vsync callback; the JS thread's frame of that
@@ -376,7 +393,7 @@ public final class NativeRuntime {
 
     static native boolean nCreate(AssetManager assets, Host host, String siteDir, float density, String bootJson, boolean debug, int v8Workers);
     static native void nStart();
-    static native void nSurface(Surface surface);
+    static native void nSurface(Surface surface, Surface layers);
     /** Bit 0: more frames wanted; bit 1: something was drawn (composited). */
     static native int nFrame(double frameTimeMs);
     static native void nVsync(long vsyncId, double frameMs);

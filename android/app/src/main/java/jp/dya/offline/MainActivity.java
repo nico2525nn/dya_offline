@@ -17,11 +17,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
-import android.view.Window;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.widget.FrameLayout;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
 
@@ -29,6 +25,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import jp.dya.offline.rt.Boot;
+import jp.dya.offline.rt.CookieJar;
 import jp.dya.offline.rt.NativeRuntime;
 
 /**
@@ -60,9 +57,10 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     private boolean debuggable = false;
     private String runtimeDiag;   // measurement switches for the native runtime (applyDebugExtras)
 
-    private FrameLayout root;
+    private GameSurface game;    // this Activity's window
+    private PageWindow pages;    // over it, when needed: the setup panel or the WebView
     private SetupPanel setup;
-    private GameWebView web;
+    private GameWebView web;     // null until something is opened in it: a WebView costs 20 to 30 MB
     private volatile NativeRuntime runtime;   // also read by the debug server's threads
     /** The WebView shows the manual while the native runtime is the engine. */
     private boolean manualInWebView = false;
@@ -80,15 +78,9 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
         getWindow().setBackgroundDrawableResource(android.R.color.black);
         applyDebugExtras(getIntent());
 
-        // No background on the root: the window background (black) is the only layer under the
-        // WebView, and hideSetup() drops that too (see there).
-        root = new FrameLayout(this);
-        web = new GameWebView(this, debuggable, this);
-        setup = new SetupPanel(this, () -> startSync(false), this::keepData, () -> startSync(true));
-        root.addView(web.view, matchParent());
-        root.addView(setup.view, matchParent());
-        setContentView(root);
-        enterImmersiveMode();
+        game = new GameSurface(this);
+        pages = new PageWindow(this, this::handleBack);
+        PageWindow.immersive(getWindow());
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             // Predictive back: the callback gets the system back gesture on API 33+.
@@ -107,10 +99,6 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
         }
     }
 
-    private static FrameLayout.LayoutParams matchParent() {
-        return new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
-    }
-
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -121,14 +109,14 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     protected void onResume() {
         super.onResume();
         if (runtime != null) runtime.resume();
-        else web.resume();
-        enterImmersiveMode();
+        else if (web != null) web.resume();
+        PageWindow.immersive(getWindow());
     }
 
     @Override
     protected void onPause() {
         if (runtime != null) runtime.pause();
-        web.pause();
+        if (web != null) web.pause();
         super.onPause();
     }
 
@@ -140,34 +128,15 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
         if (netCallback != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(netCallback);
         if (debugServer != null) debugServer.stop();
         if (exitDialog != null) exitDialog.dismiss();
-        web.destroy();
+        closeWeb();
+        pages.hide();
         super.onDestroy();
-    }
-
-    private void enterImmersiveMode() {
-        Window window = getWindow();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = window.getInsetsController();
-            if (controller != null) {
-                controller.hide(WindowInsets.Type.systemBars());
-                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            }
-        } else {
-            window.getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-        }
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) enterImmersiveMode();
+        if (hasFocus) PageWindow.immersive(getWindow());
     }
 
     @Override
@@ -181,23 +150,27 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     private void startSync(boolean force) {
         if (busy) return;
         busy = true;
-        setup.showPreparing();
+        // reading the installed copy takes no time worth a message
+        if (force) panel().showPreparing();
+        else ui.postDelayed(preparing, 400);
         worker.execute(() -> {
             try {
                 SiteSync.prepare(this, force, (done, total) -> ui.post(() -> {
-                    if (alive) setup.showProgress(done, total);
+                    ui.removeCallbacks(preparing);
+                    if (alive && busy) panel().showProgress(done, total);
                 }));
                 if (force) UpdatePrompt.fetched(prefs());
                 ui.post(() -> {
+                    ui.removeCallbacks(preparing);
                     if (!alive) return;
                     busy = false;
-                    hideSetup();
                     startGame();
                     checkForUpdate();
                 });
             } catch (Exception e) {
                 Log.w(TAG, "site sync failed", e);
                 ui.post(() -> {
+                    ui.removeCallbacks(preparing);
                     if (!alive) return;
                     busy = false;
                     showSyncError(e);
@@ -209,25 +182,26 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     private void showSyncError(Exception e) {
         String reason = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
         if (e instanceof SiteSync.UnreadableException) {
-            setup.showUnreadable(reason);
+            panel().showUnreadable(reason);
             return;
         }
         // a changed site (a patch anchor gone, a file renamed) needs a new app version; retrying will not help
         boolean siteChanged = e instanceof PatchEngine.PatchException || e instanceof SiteSync.FatalDownloadException;
-        setup.showFetchError(siteChanged, SiteSync.hasData(this), reason);
+        panel().showFetchError(siteChanged, SiteSync.hasData(this), reason);
     }
 
     private void keepData() {
-        hideSetup();
         startGame();
     }
 
-    private void hideSetup() {
-        setup.hide();
-        // The WebView now covers the whole window with an opaque black background of its own, so
-        // the window background would only be painted underneath it on every frame (a full-screen
-        // fill that is never seen). The setup panel brings its own black background when shown.
-        getWindow().setBackgroundDrawable(null);
+    private final Runnable preparing = () -> { if (alive && busy) panel().showPreparing(); };
+
+    /** The setup panel, on the screen. */
+    private SetupPanel panel() {
+        if (setup == null) setup = new SetupPanel(this, () -> startSync(false), this::keepData, () -> startSync(true));
+        pages.show(setup.view);
+        game.shown();
+        return setup;
     }
 
     private void refreshData() {
@@ -236,7 +210,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
             return;
         }
         stopNative();
-        web.unload();
+        closeWeb();
         startSync(true);
     }
 
@@ -282,7 +256,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
             startNative(null);
         } else {
             stopNative();
-            web.open(GameWebView.START_URL);
+            openWeb(GameWebView.START_URL);
         }
     }
 
@@ -290,28 +264,54 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     private void startNative(String url) {
         stopNative();
         manualInWebView = false;
-        web.hide();
-        NativeRuntime rt = new NativeRuntime(this, SiteSync.siteDir(this).getPath(), this);
+        closeWeb();
+        NativeRuntime rt = new NativeRuntime(this, game.view, SiteSync.siteDir(this).getPath(), this);
         runtime = rt;
-        root.addView(rt.view, 1, matchParent());
-        rt.view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+        game.attach(rt);
+        if (game.view.getWidth() > 0) open(rt, url);
+        else game.view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override
             public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                 if (r - l <= 0 || b - t <= 0) return;
                 v.removeOnLayoutChangeListener(this);
-                if (runtime == rt) rt.start(new Boot(MainActivity.this, r - l, b - t, isOnline(), debuggable, url, runtimeDiag), debuggable);
+                if (runtime == rt) open(rt, url);
             }
         });
+    }
+
+    private void open(NativeRuntime rt, String url) {
+        rt.start(new Boot(this, game.view.getWidth(), game.view.getHeight(), isOnline(), debuggable, url, runtimeDiag), debuggable);
+    }
+
+    private void openWeb(String url) {
+        CookieJar.giveToWebView(this);
+        if (web == null) web = new GameWebView(this, debuggable, this);
+        pages.show(web.view);
+        game.shown();
+        web.open(url);
+    }
+
+    private void closeWeb() {
+        if (web == null) return;
+        web.destroy();
+        web = null;
+    }
+
+    @Override
+    public void onFirstFrame() {
+        if (!alive || runtime == null) return;
+        game.shown();
+        pages.hide();
     }
 
     private void stopNative() {
         if (runtime == null) return;
         NativeRuntime rt = runtime;
         runtime = null;
-        // the view first: its surface is detached while the JS thread still runs (no wait on a
+        // the surface first: it is detached while the JS thread still runs (no wait on a
         // thread that has already quit), then the page ends
         long t0 = SystemClock.uptimeMillis();
-        root.removeView(rt.view);
+        game.attach(null);
         rt.destroy();
         if (debuggable) Log.d(TAG, "native engine stopped in " + (SystemClock.uptimeMillis() - t0) + " ms (UI thread)");
     }
@@ -339,7 +339,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
             // the manual (or another stored page) opens in the WebView, leaving the game
             stopNative();
             manualInWebView = true;
-            web.open(url);
+            openWeb(url);
         } else {
             openOutside(uri);
         }
@@ -404,7 +404,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
 
     private void handleBack() {
         if (!alive || (exitDialog != null && exitDialog.isShowing())) return;
-        if (web.goBackInManual(manualInWebView)) return;
+        if (web != null && web.goBackInManual(manualInWebView)) return;
         if (manualInWebView && nativeEngine()) {
             startNative(null);   // back from the manual to the game (the WebView engine goes back to m.html, reloading it)
             return;

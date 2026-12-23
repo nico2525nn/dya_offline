@@ -225,10 +225,11 @@ JNIEXPORT void JNICALL RTFN(nStart)(JNIEnv* e, jclass) {
   if (gRt->dirty) requestComposite();
 }
 
-JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
+JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface, jobject layers) {
   if (!gRt) return;
   v8::HandleScope hs(gRt->iso);
-  presentSetWindow(surface ? ANativeWindow_fromSurface(e, surface) : nullptr);
+  presentSetWindow(surface ? ANativeWindow_fromSurface(e, surface) : nullptr,
+      layers ? ANativeWindow_fromSurface(e, layers) : nullptr);
 }
 
 // The coming frame's vsync id (API 33+, 0 otherwise): SurfaceControl transactions carry it.

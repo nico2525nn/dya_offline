@@ -75,8 +75,9 @@ struct Stats {
 extern Stats gStats;
 
 // ---- present.cc: frames, pacing, compositing
-void presentSetWindow(ANativeWindow* win);  // takes over the reference; nullptr: the surface goes
-void presentReset();                        // the runtime ends
+// Takes over the references; win nullptr: the surface goes. layers: where SurfaceControls go, nullptr: into win.
+void presentSetWindow(ANativeWindow* win, ANativeWindow* layers);
+void presentReset();  // the runtime ends
 void composite();
 void requestComposite();  // something visible changed outside an animation frame
 void applySc();           // after gDiag.sc / scFail / scFast or the display's refresh rate changed
