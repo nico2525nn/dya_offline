@@ -424,7 +424,8 @@ void lateVsync(double interval, double period);
 double latePlanned();                                        // when the current frame was to start; < 0: none
 void lateSubmitted(int fenceFd, double planned, int logId);  // its GPU work; takes the fd over
 void lateLatched(double vsync, double latch);                // SurfaceFlinger picked it up
-double lateWait(double period);                              // ms the next frame can wait after its vsync
-std::string lateState();                                     // measurement
+bool lateHurry();                // the GPU should have the 3D scene before the 2D canvases are done
+double lateWait(double period);  // ms the next frame can wait after its vsync
+std::string lateState();         // measurement
 
 }  // namespace rt

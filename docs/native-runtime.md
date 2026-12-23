@@ -155,7 +155,8 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   the next frame looks at the touches (`loopNap`): what came until then is one event with a history. 0.4 instead of 1.2
   million cycles a frame on the Xperia, 0.8 instead of 2.7 on the tablet, for samples up to 2 ms older.
 - With SurfaceControl the GPU gets the 3D scene as soon as the page goes on to 2D (`drew` in `c2d_draw.cc`), not at the
-  frame's end.
+  frame's end. Not where frames are ready long before SurfaceFlinger picks them up anyway (`hurryLocked`): the second
+  submission is a tenth of a frame's CPU work.
 - What did not change is not shown again: a page that draws the same picture in every frame (the menus do) costs
   neither GPU nor display work.
 - three.js' physical material computes a light probe and environment reflections in every pixel, also without either.

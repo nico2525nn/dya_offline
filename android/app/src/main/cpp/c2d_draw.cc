@@ -345,7 +345,7 @@ static bool bringUpToDate(Canvas2D* c, Contents& have, unsigned serial, int buf)
       if (const GLuint fbo = patchTarget(cv, hasPaths(c->list))) {
         bindTarget(fbo, cv->w, cv->h);
         drawList(cv, c->list, 0, areas, true, true);
-        patchCopy(cv, buf, (const int(*)[4])areas.data(), areas.size());
+        patchCopy(cv, buf, (const int (*)[4])areas.data(), areas.size());
         patched = true;
       }
     }
@@ -388,7 +388,7 @@ static void drew(Canvas2D* c) {
   // are composed here: no gain was measured, and it costs about 0.5 ms of CPU.) A canvas that is not shown
   // may be drawn for a texture in the middle of the scene.
   if (gWebglDrew && cv->inLayers) {
-    if (gDiag.earlyFlush && scActive()) {
+    if (gDiag.earlyFlush && scActive() && lateHurry()) {
       webglLeaving();
       scEarlyFlush();
     }
