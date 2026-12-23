@@ -76,6 +76,8 @@ public final class Host {
 
     void requestFrame() { rt.requestFrame(); }
     void setWake(double delayMs) { rt.setWake(delayMs); }
+    /** Loading is over: the files that went through the Java heap are garbage now. */
+    void collectGarbage() { run(files, () -> Runtime.getRuntime().gc()); }
 
     // ------------------------------------------------------------ files and network
 

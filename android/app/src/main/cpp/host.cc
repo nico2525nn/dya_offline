@@ -94,6 +94,7 @@ static void destroyRuntime(JNIEnv* e) {
   webglReset();
   c2dReset();
   diagReset();
+  settleReset();
   sleepReset();
   if (iso) {
     {
@@ -136,6 +137,9 @@ static bool startV8(AAssetManager* am, int workers) {
   static v8::StartupData blob{snap.data(), (int)snap.size()};
   v8::V8::SetSnapshotDataBlob(&blob);
 #endif
+  // A frame's garbage is little and dead at once: 1 MB of young generation (instead of up to 16) stays in the
+  // CPU's cache and is collected just as quickly.
+  v8::V8::SetFlagsFromString("--min-semi-space-size=1 --max-semi-space-size=1");
   std::string flags = debugProp("v8flags");
   if (!flags.empty()) {
     LOGI("V8 flags: %s", flags.c_str());
@@ -288,6 +292,7 @@ JNIEXPORT void JNICALL RTFN(nFileDone)(JNIEnv* e, jclass, jint id, jint status, 
   v8::Local<v8::Value> b = v8::Null(iso);
   if (body) {
     jsize n = e->GetArrayLength(body);
+    if (n > 100000) settleLater();
     auto ab = v8::ArrayBuffer::New(iso, n);
     e->GetByteArrayRegion(body, 0, n, (jbyte*)abData(ab));
     b = ab;

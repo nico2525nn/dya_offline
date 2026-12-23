@@ -212,6 +212,7 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
     flag("glCheck", &glq::gCheck);
     flag("scTimeline", &gDiag.scTimeline);
     number("adpf", &gDiag.adpf);
+    number("settle", &gDiag.settle);
     number("showBufs", &gDiag.showBufs);
     if (flag("handOver", &gDiag.handOver)) canvasesAgain();
     number("scUsage", &gDiag.scUsage);  // before sc

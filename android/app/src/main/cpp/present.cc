@@ -57,6 +57,16 @@ static void attachWindow() {
   compSetWindow(gWindow);
 }
 
+// While loading, a frame now and then finds all the window's buffers busy and gets one more, and the window keeps
+// it for good. Attached again it starts with as few as it needs.
+void presentSpareBuffers() {
+  if (!gWindow || gfxScBuffers()) return;
+  double t0 = monoMs();
+  attachWindow();
+  gRt->dirty = true;
+  if (gDebugLog) LOGI("window attached again in %.1f ms", monoMs() - t0);
+}
+
 void applySc() {
   forgetTimes();
   bool want = gDiag.sc == 1 && (!gFastDisplay || gDiag.scFast) && scSupported() && gfxRgbxOpaque();
@@ -310,6 +320,7 @@ int runFrame(double ts) {
   adpfFrame(drew, wall, gVsyncMs);
   if (((int)gStats.frames & 255) == 0) thrRefresh();
   if (((int)gStats.frames & 31) == 0) {
+    settle(monoMs());
     sleepTick();
   }
   // 4: the native side reports the work to ADPF (or nothing is reported): Java does not

@@ -36,6 +36,7 @@ static jbyteArray source(JNIEnv* e, const Image& img) {
 }
 
 void imageDecode(int id, std::string file, std::vector<uint8_t> encoded) {
+  settleLater();
   Image& img = gDecoding[id];
   img.file = std::move(file);
   img.encoded = std::move(encoded);
@@ -91,6 +92,7 @@ static bool decodeAgain(Image* img) {
 bool imageUpload(
     Image* img, GLenum target, GLint level, bool define, GLint internalFormat, int x, int y, PixelLayout l) {
   if (!img->bitmap && !decodeAgain(img)) return false;
+  settleLater();
   JNIEnv* e = env();
   AndroidBitmapInfo info;
   void* px = nullptr;

@@ -335,6 +335,7 @@ struct Diag {
   int jsNice = 99;
   int affinity = 1;  // default since 0.3.1 (nothing is pinned where fast cores cannot be told)
   int adpf = 0;
+  int settle = 15;       // what is given back after loading (settle.cc), bits: V8, Java, malloc, window
   int showBufs = 4;      // SurfaceControl: buffers a canvas may have
   bool sleep = true;     // unused 2D canvases are compressed (canvas_sleep.cc)
   bool handOver = true;  // SurfaceControl: a 2D canvas' own buffer is shown, not a copy

@@ -67,6 +67,11 @@ jbyteArray newBytes(JNIEnv* e, const void* data, size_t n);  // null: Java has n
 void sleepTick();
 void sleepReset();
 
+// ---- settle.cc
+void settleLater();  // something is being loaded
+void settle(double now);
+void settleReset();
+
 // ---- host_diag.cc: measurements (debuggable builds)
 void installDiagFns(v8::Isolate* iso, v8::Local<v8::Object> host);
 void diagReset();
@@ -85,9 +90,10 @@ extern Stats gStats;
 void presentSetWindow(ANativeWindow* win, ANativeWindow* layers);
 void presentReset();  // the runtime ends
 void composite();
-void requestComposite();  // something visible changed outside an animation frame
-void applySc();           // after gDiag.sc / scFail / scFast or the display's refresh rate changed
-void applyFrameRate();    // after gDiag.pacing changed
+void requestComposite();     // something visible changed outside an animation frame
+void applySc();              // after gDiag.sc / scFail / scFast or the display's refresh rate changed
+void presentSpareBuffers();  // after loading
+void applyFrameRate();       // after gDiag.pacing changed
 // One Choreographer frame at time ts (CLOCK_MONOTONIC ms). Bits: 1 more frames are wanted, 2
 // something was drawn, 4 the native side reports the work to ADPF (or nothing does).
 int runFrame(double ts);
