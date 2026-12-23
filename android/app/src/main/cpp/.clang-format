@@ -1,0 +1,18 @@
+# clang-format -i *.cc *.h (glq.h is generated: tools/glqgen.py)
+BasedOnStyle: Google
+Standard: c++20
+ColumnLimit: 120
+SortIncludes: Never
+DerivePointerAlignment: false
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: true
+AllowShortBlocksOnASingleLine: Empty
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortLambdasOnASingleLine: All
+BinPackArguments: true
+AlignTrailingComments: true
+AlignAfterOpenBracket: DontAlign
+ContinuationIndentWidth: 4
+FixNamespaceComments: true
+SeparateDefinitionBlocks: Always

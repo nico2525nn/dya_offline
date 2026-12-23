@@ -16,7 +16,7 @@
 namespace rt {
 
 static std::mutex gMu;
-static std::vector<int> gTids;   // JS thread first, then the GL thread (and the compositor)
+static std::vector<int> gTids;  // JS thread first, then the GL thread (and the compositor)
 static int gNiceApplied = kNiceKeep;
 static int gAffApplied = 0;
 static std::vector<int> gNiceBefore;
@@ -44,8 +44,15 @@ static const cpu_set_t& bigCores(int* n) {
       if (mx[i] > hi) hi = mx[i];
     }
     if (ok && hi > lo) {
-      for (int i = 0; i < cores; i++) if (mx[i] > lo) { CPU_SET(i, &s); cnt++; }
-      if (cnt == cores) { CPU_ZERO(&s); cnt = 0; }
+      for (int i = 0; i < cores; i++)
+        if (mx[i] > lo) {
+          CPU_SET(i, &s);
+          cnt++;
+        }
+      if (cnt == cores) {
+        CPU_ZERO(&s);
+        cnt = 0;
+      }
     }
     LOGI("fast cores: %d of %ld%s", cnt, cores, cnt ? "" : " (no pinning)");
   }
@@ -61,21 +68,34 @@ static void pin(int tid, bool on, bool slow = false) {
   const cpu_set_t& big = bigCores(&n);
   if (n == 0) return;
   cpu_set_t s;
-  if (on) s = big;
-  else { CPU_ZERO(&s); for (int c = 0; c < 64; c++) CPU_SET(c, &s); }
-  if (slow) { CPU_ZERO(&s); for (int c = 0; c < sysconf(_SC_NPROCESSORS_CONF); c++) if (!CPU_ISSET(c, &big)) CPU_SET(c, &s); }
-  sched_setaffinity(tid, sizeof s, &s);   // a failure leaves the thread as it was
+  if (on)
+    s = big;
+  else {
+    CPU_ZERO(&s);
+    for (int c = 0; c < 64; c++) CPU_SET(c, &s);
+  }
+  if (slow) {
+    CPU_ZERO(&s);
+    for (int c = 0; c < sysconf(_SC_NPROCESSORS_CONF); c++)
+      if (!CPU_ISSET(c, &big)) CPU_SET(c, &s);
+  }
+  sched_setaffinity(tid, sizeof s, &s);  // a failure leaves the thread as it was
 }
 
 static void applyLocked() {
   for (size_t i = 0; i < gTids.size(); i++) {
     int tid = gTids[i];
     if (tid <= 0) continue;
-    if (gDiag.jsNice != kNiceKeep) setpriority(PRIO_PROCESS, tid, gDiag.jsNice);
-    else if (gNiceApplied != kNiceKeep && i < gNiceBefore.size()) setpriority(PRIO_PROCESS, tid, gNiceBefore[i]);
-    if (gDiag.affinity == 1) pin(tid, true);
-    else if (gDiag.affinity == 2) pin(tid, true, true);
-    else if (gAffApplied != 0) pin(tid, false);
+    if (gDiag.jsNice != kNiceKeep)
+      setpriority(PRIO_PROCESS, tid, gDiag.jsNice);
+    else if (gNiceApplied != kNiceKeep && i < gNiceBefore.size())
+      setpriority(PRIO_PROCESS, tid, gNiceBefore[i]);
+    if (gDiag.affinity == 1)
+      pin(tid, true);
+    else if (gDiag.affinity == 2)
+      pin(tid, true, true);
+    else if (gAffApplied != 0)
+      pin(tid, false);
   }
   gNiceApplied = gDiag.jsNice;
   gAffApplied = gDiag.affinity;
@@ -95,28 +115,39 @@ void thrRefresh() {
     CPU_ZERO(&cur);
     if (sched_getaffinity(tid, sizeof cur, &cur) != 0) continue;
     bool outside = false;
-    for (int c = 0; c < 64; c++) if (CPU_ISSET(c, &cur) && !CPU_ISSET(c, &big)) { outside = true; break; }
+    for (int c = 0; c < 64; c++)
+      if (CPU_ISSET(c, &cur) && !CPU_ISSET(c, &big)) {
+        outside = true;
+        break;
+      }
     if (outside) pin(tid, true);
   }
 }
 
 void thrSet(int slot, int tid) {
   std::lock_guard<std::mutex> lk(gMu);
-  if ((int)gTids.size() <= slot) { gTids.resize(slot + 1, 0); gNiceBefore.resize(slot + 1, 0); }
+  if ((int)gTids.size() <= slot) {
+    gTids.resize(slot + 1, 0);
+    gNiceBefore.resize(slot + 1, 0);
+  }
   gTids[slot] = tid;
   if (tid > 0) gNiceBefore[slot] = getpriority(PRIO_PROCESS, tid);
   applyLocked();
 }
+
 void thrApply() {
   std::lock_guard<std::mutex> lk(gMu);
   applyLocked();
 }
+
 std::vector<int> thrTids() {
   std::lock_guard<std::mutex> lk(gMu);
   std::vector<int> v;
-  for (int t : gTids) if (t > 0) v.push_back(t);
+  for (int t : gTids)
+    if (t > 0) v.push_back(t);
   return v;
 }
+
 std::string thrDescribe() {
   std::lock_guard<std::mutex> lk(gMu);
   std::string s;
@@ -176,7 +207,10 @@ void adpfClose() {
 // frame step (16.7 ms). 0 / 3: no native session (0: the Java session as before, 3: none at all).
 void adpfFrame(bool drew, double workMs, double vsyncMs) {
   int mode = gDiag.adpf;
-  if (mode != 1 && mode != 2) { if (gSession) adpfClose(); return; }
+  if (mode != 1 && mode != 2) {
+    if (gSession) adpfClose();
+    return;
+  }
   if (!adpfFns() || vsyncMs <= 0) return;
   std::vector<int> tids = thrTids();
   int64_t target = (int64_t)((mode == 1 ? vsyncMs : std::max(vsyncMs, 1000.0 / 60)) * 1e6);
@@ -186,17 +220,25 @@ void adpfFrame(bool drew, double workMs, double vsyncMs) {
     PHM* m = pGetManager();
     if (!m) return;
     gSession = pCreate(m, t32.data(), t32.size(), target);
-    if (!gSession) { LOGW("APerformanceHint_createSession failed"); gDiag.adpf = 0; return; }
+    if (!gSession) {
+      LOGW("APerformanceHint_createSession failed");
+      gDiag.adpf = 0;
+      return;
+    }
     gSessionTids = tids;
     gTarget = target;
   }
-  if (std::abs(target - gTarget) > 200000) { pUpdate(gSession, target); gTarget = target; }
+  if (std::abs(target - gTarget) > 200000) {
+    pUpdate(gSession, target);
+    gTarget = target;
+  }
   gPendingMs += workMs;
   if (!drew) return;
   pReport(gSession, (int64_t)(std::max(0.01, gPendingMs) * 1e6));
   gReports++;
   gPendingMs = 0;
 }
+
 double adpfReports() { return gReports; }
 
 }  // namespace rt

@@ -20,16 +20,21 @@ bool gWebglDrew = false;
 // EXT_multisampled_render_to_texture: on tiling GPUs the samples stay in tile memory and are
 // resolved when the tile is written out, so there is no multisampled buffer or resolve blit.
 static int gMsrtt = -1;
-static int samples() { return gDiag.noMsaa ? 0 : 4; }   // 4x, close to Skia's path anti-aliasing
+
+static int samples() { return gDiag.noMsaa ? 0 : 4; }  // 4x, close to Skia's path anti-aliasing
+
 static PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC pFramebufferTexture2DMultisample = nullptr;
 static PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC pRenderbufferStorageMultisample = nullptr;
+
 static bool msrtt() {
   if (gMsrtt < 0) {
     const char* ext = (const char*)glGetString(GL_EXTENSIONS);
     gMsrtt = ext && strstr(ext, "GL_EXT_multisampled_render_to_texture") ? 1 : 0;
     if (gMsrtt) {
-      pFramebufferTexture2DMultisample = (PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC)eglGetProcAddress("glFramebufferTexture2DMultisampleEXT");
-      pRenderbufferStorageMultisample = (PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC)eglGetProcAddress("glRenderbufferStorageMultisampleEXT");
+      pFramebufferTexture2DMultisample =
+          (PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC)eglGetProcAddress("glFramebufferTexture2DMultisampleEXT");
+      pRenderbufferStorageMultisample =
+          (PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC)eglGetProcAddress("glRenderbufferStorageMultisampleEXT");
       if (!pFramebufferTexture2DMultisample || !pRenderbufferStorageMultisample) gMsrtt = 0;
     }
     LOGI("2D canvases: %s", gMsrtt ? "multisampled render to texture" : "multisampled renderbuffer + resolve");
@@ -46,18 +51,30 @@ static EGLSurface gPbuffer = EGL_NO_SURFACE;
 bool gfxInitContext() {
   if (gContext != EGL_NO_CONTEXT) return eglGetCurrentContext() == gContext;
   gDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-  if (!eglInitialize(gDisplay, nullptr, nullptr)) { LOGE("eglInitialize failed"); return false; }
+  if (!eglInitialize(gDisplay, nullptr, nullptr)) {
+    LOGE("eglInitialize failed");
+    return false;
+  }
   const EGLint attrs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
-                          EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 0,
-                          EGL_DEPTH_SIZE, 0, EGL_STENCIL_SIZE, 0, EGL_NONE};
+      EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 0, EGL_DEPTH_SIZE, 0, EGL_STENCIL_SIZE, 0,
+      EGL_NONE};
   EGLint n = 0;
-  if (!eglChooseConfig(gDisplay, attrs, &gConfig, 1, &n) || n < 1) { LOGE("no EGL config"); return false; }
+  if (!eglChooseConfig(gDisplay, attrs, &gConfig, 1, &n) || n < 1) {
+    LOGE("no EGL config");
+    return false;
+  }
   const EGLint ctxAttrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
   gContext = eglCreateContext(gDisplay, gConfig, EGL_NO_CONTEXT, ctxAttrs);
-  if (gContext == EGL_NO_CONTEXT) { LOGE("eglCreateContext failed 0x%x", eglGetError()); return false; }
+  if (gContext == EGL_NO_CONTEXT) {
+    LOGE("eglCreateContext failed 0x%x", eglGetError());
+    return false;
+  }
   const EGLint pb[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
   gPbuffer = eglCreatePbufferSurface(gDisplay, gConfig, pb);
-  if (gPbuffer == EGL_NO_SURFACE || !eglMakeCurrent(gDisplay, gPbuffer, gPbuffer, gContext)) { LOGE("eglMakeCurrent failed"); return false; }
+  if (gPbuffer == EGL_NO_SURFACE || !eglMakeCurrent(gDisplay, gPbuffer, gPbuffer, gContext)) {
+    LOGE("eglMakeCurrent failed");
+    return false;
+  }
   LOGI("GL %s / %s", glGetString(GL_VERSION), glGetString(GL_RENDERER));
   const char* r = (const char*)glGetString(GL_RENDERER);
   bool threaded = r && (strstr(r, "SwiftShader") || strstr(r, "Emulator"));
@@ -80,14 +97,18 @@ void gfxDestroy() {
 }
 
 EGLDisplay gfxDisplay() { return gDisplay; }
+
 EGLContext gfxContext() { return gContext; }
 
 // ---------------------------------------------------------------- canvases
 
 // AHardwareBuffer-backed show buffers (SurfaceControl presentation)
 static bool gScBuffers = false;
+
 bool gfxScBuffers() { return gScBuffers; }
+
 void gfxSetScBuffers(bool on) { gScBuffers = on; }
+
 static PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC pGetNativeClientBuffer = nullptr;
 static PFNEGLCREATEIMAGEKHRPROC pCreateImage = nullptr;
 static PFNEGLDESTROYIMAGEKHRPROC pDestroyImage = nullptr;
@@ -95,10 +116,12 @@ static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC pImageTargetTexture = nullptr;
 static PFNEGLCREATESYNCKHRPROC pCreateSync = nullptr;
 static PFNEGLDESTROYSYNCKHRPROC pDestroySync = nullptr;
 static PFNEGLWAITSYNCKHRPROC pWaitSync = nullptr;
+
 static bool imageFns() {
   static int ok = -1;
   if (ok < 0) {
-    pGetNativeClientBuffer = (PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC)eglGetProcAddress("eglGetNativeClientBufferANDROID");
+    pGetNativeClientBuffer =
+        (PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC)eglGetProcAddress("eglGetNativeClientBufferANDROID");
     pCreateImage = (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
     pDestroyImage = (PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
     pImageTargetTexture = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
@@ -115,15 +138,24 @@ static bool imageFns() {
 static void waitFenceFd(int fd) {
   if (fd < 0) return;
   pollfd p = {fd, POLLIN, 0};
-  if (poll(&p, 1, 0) == 1) { close(fd); return; }
+  if (poll(&p, 1, 0) == 1) {
+    close(fd);
+    return;
+  }
   imageFns();
   if (pCreateSync && pWaitSync) {
     // (on the GL thread when GL runs there: the wait goes into its context)
     GLQ({
       const EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fd, EGL_NONE};
-      EGLSyncKHR s = pCreateSync(gDisplay, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs);   // owns fd now
-      if (s != EGL_NO_SYNC_KHR) { pWaitSync(gDisplay, s, 0); pDestroySync(gDisplay, s); }
-      else { pollfd q = {fd, POLLIN, 0}; poll(&q, 1, 1000); close(fd); }
+      EGLSyncKHR s = pCreateSync(gDisplay, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs);  // owns fd now
+      if (s != EGL_NO_SYNC_KHR) {
+        pWaitSync(gDisplay, s, 0);
+        pDestroySync(gDisplay, s);
+      } else {
+        pollfd q = {fd, POLLIN, 0};
+        poll(&q, 1, 1000);
+        close(fd);
+      }
     });
     return;
   }
@@ -133,16 +165,26 @@ static void waitFenceFd(int fd) {
 
 void releaseDone(std::vector<CompDone>&& done) {
   for (auto& d : done) {
-    if (d.fence) { glWaitSync(d.fence, 0, GL_TIMEOUT_IGNORED); glDeleteSync(d.fence); }
+    if (d.fence) {
+      glWaitSync(d.fence, 0, GL_TIMEOUT_IGNORED);
+      glDeleteSync(d.fence);
+    }
     waitFenceFd(d.fenceFd);
     d.fenceFd = -1;
-    for (auto& r : d.refs) { Canvas* rc = canvasById(r.canvas); if (rc) canvasRelease(rc, r); }
+    for (auto& r : d.refs) {
+      Canvas* rc = canvasById(r.canvas);
+      if (rc) canvasRelease(rc, r);
+    }
   }
 }
+
 void releaseDoneWait() {
-  glq::flush();   // a transaction recorded for the GL thread may be what gives buffers back
+  glq::flush();  // a transaction recorded for the GL thread may be what gives buffers back
   auto d = compTakeDone(true);
-  if (d.empty() && scActive()) { scForceOldest(); d = compTakeDone(false); }
+  if (d.empty() && scActive()) {
+    scForceOldest();
+    d = compTakeDone(false);
+  }
   releaseDone(std::move(d));
 }
 
@@ -161,7 +203,8 @@ bool gfxRgbxOpaque() {
   AHardwareBuffer* ahb = nullptr;
   if (AHardwareBuffer_allocate(&d, &ahb) != 0) return false;
   const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
-  EGLImageKHR img = pCreateImage(gDisplay, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, pGetNativeClientBuffer(ahb), attrs);
+  EGLImageKHR img =
+      pCreateImage(gDisplay, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, pGetNativeClientBuffer(ahb), attrs);
   if (img != EGL_NO_IMAGE_KHR) {
     webglRestoreState();
     GLuint tex = 0, fbo = 0;
@@ -198,6 +241,7 @@ static void freeShow(ShowBuf& b) {
   if (b.ahb) AHardwareBuffer_release((AHardwareBuffer*)b.ahb);
   b = ShowBuf();
 }
+
 static unsigned gSerial = 0;
 
 // A colour texture with a framebuffer (and depth/stencil for WebGL drawing buffers), cleared.
@@ -214,13 +258,18 @@ static void allocShow(Canvas* c, ShowBuf& b, bool depthStencil) {
     d.height = h;
     d.layers = 1;
     d.format = rgb ? AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-    d.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT | (1ULL << 11) /* COMPOSER_OVERLAY */ | (uint64_t)(uint32_t)gDiag.scUsage;
+    d.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
+              (1ULL << 11) /* COMPOSER_OVERLAY */ | (uint64_t)(uint32_t)gDiag.scUsage;
     AHardwareBuffer* ahb = nullptr;
     int ar = AHardwareBuffer_allocate(&d, &ahb);
-    if (ar != 0 && gDiag.scUsage) { d.usage &= ~(uint64_t)(uint32_t)gDiag.scUsage; ar = AHardwareBuffer_allocate(&d, &ahb); }
+    if (ar != 0 && gDiag.scUsage) {
+      d.usage &= ~(uint64_t)(uint32_t)gDiag.scUsage;
+      ar = AHardwareBuffer_allocate(&d, &ahb);
+    }
     if (ar == 0) {
       const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
-      EGLImageKHR img = pCreateImage(gDisplay, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, pGetNativeClientBuffer(ahb), attrs);
+      EGLImageKHR img =
+          pCreateImage(gDisplay, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, pGetNativeClientBuffer(ahb), attrs);
       if (img != EGL_NO_IMAGE_KHR) {
         GLQ(pImageTargetTexture(GL_TEXTURE_2D, (GLeglImageOES)img));
         b.ahb = ahb;
@@ -229,9 +278,12 @@ static void allocShow(Canvas* c, ShowBuf& b, bool depthStencil) {
         LOGE("eglCreateImageKHR 0x%x", eglGetError());
         AHardwareBuffer_release(ahb);
       }
-    } else LOGE("AHardwareBuffer_allocate %dx%d failed", w, h);
+    } else
+      LOGE("AHardwareBuffer_allocate %dx%d failed", w, h);
   }
-  if (!b.ahb) glTexImage2D(GL_TEXTURE_2D, 0, rgb ? GL_RGB8 : GL_RGBA8, w, h, 0, rgb ? GL_RGB : GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  if (!b.ahb)
+    glTexImage2D(
+        GL_TEXTURE_2D, 0, rgb ? GL_RGB8 : GL_RGBA8, w, h, 0, rgb ? GL_RGB : GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -261,7 +313,7 @@ void canvasFree(Canvas* c) {
   c2dFlush();
   webglRestoreState();
   for (auto& b : c->show) freeShow(b);
-  if (c->kind != CanvasKind::WebGL) {   // WebGL's tex/fbo/depthStencil are show[back]
+  if (c->kind != CanvasKind::WebGL) {  // WebGL's tex/fbo/depthStencil are show[back]
     if (c->fbo) glDeleteFramebuffers(1, &c->fbo);
     if (c->tex) glDeleteTextures(1, &c->tex);
     if (c->depthStencil) glDeleteRenderbuffers(1, &c->depthStencil);
@@ -319,7 +371,7 @@ static int freeShowIndex(Canvas* c, int avoid1, int avoid2) {
   }
   for (int i = 0; i < n; i++) {
     if (i == avoid1 || i == avoid2) continue;
-    if (!c->show[i].tex) return i;   // allocate another one
+    if (!c->show[i].tex) return i;  // allocate another one
   }
   return -1;
 }
@@ -338,8 +390,11 @@ GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
       webglRestoreState();
       // the new back buffer is cleared when it is next used (usually merged into the page's own
       // clear at the start of its next frame) rather than here, in a render pass of its own
-      if (!c->show[next].tex) { allocShow(c, c->show[next], true); c->needClear = false; }
-      else c->needClear = true;
+      if (!c->show[next].tex) {
+        allocShow(c, c->show[next], true);
+        c->needClear = false;
+      } else
+        c->needClear = true;
       c->back = next;
       c->tex = c->show[next].tex;
       c->fbo = c->show[next].fbo;
@@ -376,7 +431,7 @@ GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
 
 void canvasAllocate(Canvas* c) {
   c2dFlush();
-  webglRestoreState();   // we change bindings below
+  webglRestoreState();  // we change bindings below
   glActiveTexture(GL_TEXTURE0);
   canvasFree(c);
   int w = c->w > 0 ? c->w : 1, h = c->h > 0 ? c->h : 1;
@@ -418,10 +473,17 @@ void canvasAllocate(Canvas* c) {
     // 4x multisampling for path edges, close to Skia's anti-aliasing; stencil for path fills.
     glGenRenderbuffers(1, &c->msStencil);
     glBindRenderbuffer(GL_RENDERBUFFER, c->msStencil);
-    { int ns = samples(); GLQ(pRenderbufferStorageMultisample(GL_RENDERBUFFER, ns, GL_DEPTH24_STENCIL8, w, h)); }
+    {
+      int ns = samples();
+      GLQ(pRenderbufferStorageMultisample(GL_RENDERBUFFER, ns, GL_DEPTH24_STENCIL8, w, h));
+    }
     glGenFramebuffers(1, &c->msFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, c->msFbo);
-    { int ns = samples(); GLuint t = c->tex; GLQ(pFramebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0, ns)); }
+    {
+      int ns = samples();
+      GLuint t = c->tex;
+      GLQ(pFramebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0, ns));
+    }
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, c->msStencil);
     st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (st != GL_FRAMEBUFFER_COMPLETE) LOGE("canvas %d msrtt fbo incomplete 0x%x", c->id, st);
@@ -455,7 +517,10 @@ void canvasResolve(Canvas* c) {
   if (c->kind != CanvasKind::C2D) return;
   c2dFlush();
   if (!c->msDirty) return;
-  if (!c->msColor) { c->msDirty = false; return; }   // render-to-texture: resolved by the GPU
+  if (!c->msColor) {
+    c->msDirty = false;
+    return;
+  }  // render-to-texture: resolved by the GPU
   webglRestoreState();
   glBindFramebuffer(GL_READ_FRAMEBUFFER, c->msFbo);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, c->fbo);
@@ -497,7 +562,11 @@ GLuint compileProgram(const char* vs, const char* fs) {
     glCompileShader(s);
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) { char log[1024]; glGetShaderInfoLog(s, sizeof log, nullptr, log); LOGE("shader: %s", log); }
+    if (!ok) {
+      char log[1024];
+      glGetShaderInfoLog(s, sizeof log, nullptr, log);
+      LOGE("shader: %s", log);
+    }
     return s;
   };
   GLuint p = glCreateProgram();
@@ -509,23 +578,28 @@ GLuint compileProgram(const char* vs, const char* fs) {
   glLinkProgram(p);
   GLint ok = 0;
   glGetProgramiv(p, GL_LINK_STATUS, &ok);
-  if (!ok) { char log[1024]; glGetProgramInfoLog(p, sizeof log, nullptr, log); LOGE("link: %s", log); }
+  if (!ok) {
+    char log[1024];
+    glGetProgramInfoLog(p, sizeof log, nullptr, log);
+    LOGE("link: %s", log);
+  }
   glDeleteShader(v);
   glDeleteShader(f);
   return p;
 }
 
 // Draws texture (premultiplied) through the 2D affine transform m (canvas units -> framebuffer pixels).
-void drawTextured(GLuint tex, int texW, int texH, const float m[6], float sx, float sy, float sw, float sh,
-                  float dx, float dy, float dw, float dh, int fbW, int fbH, float alpha, bool opaque,
-                  bool flipSrcY, bool strict) {
+void drawTextured(GLuint tex, int texW, int texH, const float m[6], float sx, float sy, float sw, float sh, float dx,
+    float dy, float dw, float dh, int fbW, int fbH, float alpha, bool opaque, bool flipSrcY, bool strict) {
   if (!gTexProg) {
     gTexProg = compileProgram(
         "#version 300 es\nlayout(location=0) in vec2 aPos; layout(location=1) in vec2 aUV; out vec2 vUV;\n"
         "void main(){ vUV = aUV; gl_Position = vec4(aPos, 0.0, 1.0); }\n",
-        "#version 300 es\nprecision highp float; in vec2 vUV; uniform sampler2D uTex; uniform float uAlpha; uniform float uOpaque;\n"
+        "#version 300 es\nprecision highp float; in vec2 vUV; uniform sampler2D uTex; uniform float uAlpha; uniform "
+        "float uOpaque;\n"
         "uniform vec4 uClamp; out vec4 o;\n"
-        "void main(){ vec4 c = texture(uTex, clamp(vUV, uClamp.xy, uClamp.zw)); if (uOpaque > 0.5) c.a = 1.0; o = c * uAlpha; }\n");
+        "void main(){ vec4 c = texture(uTex, clamp(vUV, uClamp.xy, uClamp.zw)); if (uOpaque > 0.5) c.a = 1.0; o = c * "
+        "uAlpha; }\n");
     uAlpha = glGetUniformLocation(gTexProg, "uAlpha");
     uOpaque = glGetUniformLocation(gTexProg, "uOpaque");
     uClamp = glGetUniformLocation(gTexProg, "uClamp");
@@ -542,14 +616,17 @@ void drawTextured(GLuint tex, int texW, int texH, const float m[6], float sx, fl
   }
   float pts[4][2] = {{dx, dy}, {dx + dw, dy}, {dx, dy + dh}, {dx + dw, dy + dh}};
   float u0 = sx / texW, u1 = (sx + sw) / texW, v0 = sy / texH, v1 = (sy + sh) / texH;
-  if (flipSrcY) { v0 = 1.0f - v0; v1 = 1.0f - v1; }
+  if (flipSrcY) {
+    v0 = 1.0f - v0;
+    v1 = 1.0f - v1;
+  }
   float uv[4][2] = {{u0, v0}, {u1, v0}, {u0, v1}, {u1, v1}};
   float v[16];
   for (int i = 0; i < 4; i++) {
     float x = m[0] * pts[i][0] + m[2] * pts[i][1] + m[4];
     float y = m[1] * pts[i][0] + m[3] * pts[i][1] + m[5];
     v[i * 4] = x / fbW * 2.0f - 1.0f;
-    v[i * 4 + 1] = 1.0f - y / fbH * 2.0f;   // canvas y grows downwards; GL framebuffer row 0 is the bottom
+    v[i * 4 + 1] = 1.0f - y / fbH * 2.0f;  // canvas y grows downwards; GL framebuffer row 0 is the bottom
     v[i * 4 + 2] = uv[i][0];
     v[i * 4 + 3] = uv[i][1];
   }

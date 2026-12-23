@@ -19,11 +19,20 @@ namespace glq {
 bool gOn = false;
 pthread_t gJs;
 
-static constexpr size_t kChunk = 512 * 1024;   // bytes of commands and small copies
-static constexpr size_t kSmall = 64 * 1024;    // larger copies go to the heap
-static constexpr size_t kMaxQueued = 8;        // chunks waiting for the GL thread
-struct Hdr { ExecFn fn; uint32_t obj, next; };   // fn null: copied data
-struct Chunk { std::unique_ptr<uint8_t[]> mem; size_t used = 0; uint64_t seq = 0; };
+static constexpr size_t kChunk = 512 * 1024;  // bytes of commands and small copies
+static constexpr size_t kSmall = 64 * 1024;   // larger copies go to the heap
+static constexpr size_t kMaxQueued = 8;       // chunks waiting for the GL thread
+
+struct Hdr {
+  ExecFn fn;
+  uint32_t obj, next;
+};  // fn null: copied data
+
+struct Chunk {
+  std::unique_ptr<uint8_t[]> mem;
+  size_t used = 0;
+  uint64_t seq = 0;
+};
 
 static std::mutex gMu;
 static std::condition_variable gCv, gDoneCv;
@@ -39,11 +48,20 @@ static EGLDisplay gDpy = EGL_NO_DISPLAY;
 static EGLContext gCtx = EGL_NO_CONTEXT;
 static EGLSurface gDraw = EGL_NO_SURFACE, gRead = EGL_NO_SURFACE;
 
-static double nowMs() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
+static double nowMs() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
 
 static Chunk* takeFree() {
   std::unique_lock<std::mutex> lk(gMu);
-  if (!gFree.empty()) { Chunk* c = gFree.front(); gFree.pop_front(); c->used = 0; return c; }
+  if (!gFree.empty()) {
+    Chunk* c = gFree.front();
+    gFree.pop_front();
+    c->used = 0;
+    return c;
+  }
   lk.unlock();
   Chunk* c = new Chunk();
   c->mem.reset(new uint8_t[kChunk]);
@@ -53,7 +71,7 @@ static Chunk* takeFree() {
 void flush() {
   if (!gCur || gCur->used == 0) return;
   std::unique_lock<std::mutex> lk(gMu);
-  if (gQueue.size() >= kMaxQueued) {   // the GL thread is behind: wait instead of queueing more
+  if (gQueue.size() >= kMaxQueued) {  // the GL thread is behind: wait instead of queueing more
     double t0 = nowMs();
     gDoneCv.wait(lk, [] { return gQueue.size() < kMaxQueued; });
     gStats.waitMs += nowMs() - t0;
@@ -77,7 +95,11 @@ static void* bump(size_t size, size_t align, ExecFn fn) {
   };
   size_t h, o;
   if (!gCur) gCur = takeFree();
-  if (!place(gCur, &h, &o)) { flush(); gCur = takeFree(); place(gCur, &h, &o); }
+  if (!place(gCur, &h, &o)) {
+    flush();
+    gCur = takeFree();
+    place(gCur, &h, &o);
+  }
   Hdr* hd = (Hdr*)(gCur->mem.get() + h);
   hd->fn = fn;
   hd->obj = (uint32_t)o;
@@ -102,7 +124,10 @@ Blob copy(const void* src, size_t n) {
   }
   // the data and the command that uses it go into the same chunk
   if (!gCur) gCur = takeFree();
-  if (gCur->used + n + 1024 > kChunk) { flush(); gCur = takeFree(); }
+  if (gCur->used + n + 1024 > kChunk) {
+    flush();
+    gCur = takeFree();
+  }
   void* d = bump(n, 16, nullptr);
   memcpy(d, src, n);
   b.p = d;
@@ -121,9 +146,10 @@ static void execChunk(Chunk* c) {
 }
 
 static int gNice = 0;
+
 static void run() {
   prctl(PR_SET_NAME, "dya-gl");
-  setpriority(PRIO_PROCESS, 0, gNice);   // as the JS thread (THREAD_PRIORITY_DISPLAY)
+  setpriority(PRIO_PROCESS, 0, gNice);  // as the JS thread (THREAD_PRIORITY_DISPLAY)
   gTid = gettid();
   eglMakeCurrent(gDpy, gDraw, gRead, gCtx);
   std::unique_lock<std::mutex> lk(gMu);
@@ -139,7 +165,10 @@ static void run() {
     gStats.execMs += dt;
     gQueue.pop_front();
     gDoneSeq = c->seq;
-    if (gFree.size() < 4) gFree.push_back(c); else delete c;
+    if (gFree.size() < 4)
+      gFree.push_back(c);
+    else
+      delete c;
     gDoneCv.notify_all();
   }
   // the JS thread takes the context back with the surfaces it has now
@@ -175,6 +204,7 @@ void frameEnd() {
 }
 
 static void dropPool();
+
 bool start(EGLDisplay dpy, EGLContext ctx) {
   if (gOn) return true;
   gDpy = dpy;
@@ -226,6 +256,7 @@ bool gCheck = false;
 static GLenum gErr = GL_NO_ERROR;
 static int gErrLogs = 0;
 static uint64_t gCalls = 0;
+
 void chkSlow(const char* fn) {
   gCalls++;
   GLenum e = glGetError();
@@ -233,12 +264,18 @@ void chkSlow(const char* fn) {
   if (gErr == GL_NO_ERROR) gErr = e;
   if (gErrLogs++ < 40) LOGW("GL thread: error 0x%x after %s (call %llu)", e, fn, (unsigned long long)gCalls);
 }
-GLenum takeErr() { GLenum e = gErr; gErr = GL_NO_ERROR; return e; }
+
+GLenum takeErr() {
+  GLenum e = gErr;
+  gErr = GL_NO_ERROR;
+  return e;
+}
 
 // ---- pixel unpack state (recorded on the JS thread: copies need the size GL will read)
 static GLint gAlign = 4, gRowLen = 0, gSkipRows = 0, gSkipPix = 0;
+
 void unpackSet(GLenum p, GLint v) {
-  if (gOn && !pthread_equal(pthread_self(), gJs)) return;   // the GL thread runs what was recorded
+  if (gOn && !pthread_equal(pthread_self(), gJs)) return;  // the GL thread runs what was recorded
   switch (p) {
     case GL_UNPACK_ALIGNMENT: gAlign = v; break;
     case GL_UNPACK_ROW_LENGTH: gRowLen = v; break;
@@ -247,25 +284,40 @@ void unpackSet(GLenum p, GLint v) {
     default: break;
   }
 }
+
 static int comps(GLenum f) {
   switch (f) {
-    case GL_RGBA: case GL_RGBA_INTEGER: return 4;
-    case GL_RGB: case GL_RGB_INTEGER: return 3;
-    case GL_LUMINANCE_ALPHA: case GL_RG: case GL_RG_INTEGER: case GL_DEPTH_STENCIL: return 2;
+    case GL_RGBA:
+    case GL_RGBA_INTEGER: return 4;
+    case GL_RGB:
+    case GL_RGB_INTEGER: return 3;
+    case GL_LUMINANCE_ALPHA:
+    case GL_RG:
+    case GL_RG_INTEGER:
+    case GL_DEPTH_STENCIL: return 2;
     default: return 1;
   }
 }
+
 size_t unpackBytes(GLsizei w, GLsizei h, GLenum format, GLenum type) {
   if (w <= 0 || h <= 0) return 0;
   size_t bpp;
   switch (type) {
-    case GL_UNSIGNED_SHORT_5_6_5: case GL_UNSIGNED_SHORT_4_4_4_4: case GL_UNSIGNED_SHORT_5_5_5_1: bpp = 2; break;
-    case GL_UNSIGNED_INT_2_10_10_10_REV: case GL_UNSIGNED_INT_24_8: case GL_UNSIGNED_INT_10F_11F_11F_REV:
+    case GL_UNSIGNED_SHORT_5_6_5:
+    case GL_UNSIGNED_SHORT_4_4_4_4:
+    case GL_UNSIGNED_SHORT_5_5_5_1: bpp = 2; break;
+    case GL_UNSIGNED_INT_2_10_10_10_REV:
+    case GL_UNSIGNED_INT_24_8:
+    case GL_UNSIGNED_INT_10F_11F_11F_REV:
     case GL_UNSIGNED_INT_5_9_9_9_REV: bpp = 4; break;
     case GL_FLOAT_32_UNSIGNED_INT_24_8_REV: bpp = 8; break;
-    case GL_UNSIGNED_BYTE: case GL_BYTE: bpp = comps(format); break;
-    case GL_UNSIGNED_SHORT: case GL_SHORT: case GL_HALF_FLOAT: case 0x8D61 /* HALF_FLOAT_OES */: bpp = 2 * comps(format); break;
-    default: bpp = 4 * comps(format); break;   // (UNSIGNED_)INT, FLOAT
+    case GL_UNSIGNED_BYTE:
+    case GL_BYTE: bpp = comps(format); break;
+    case GL_UNSIGNED_SHORT:
+    case GL_SHORT:
+    case GL_HALF_FLOAT:
+    case 0x8D61 /* HALF_FLOAT_OES */: bpp = 2 * comps(format); break;
+    default: bpp = 4 * comps(format); break;  // (UNSIGNED_)INT, FLOAT
   }
   size_t rowPix = gRowLen > 0 ? (size_t)gRowLen : (size_t)w;
   size_t a = gAlign > 0 ? (size_t)gAlign : 1;
@@ -275,6 +327,7 @@ size_t unpackBytes(GLsizei w, GLsizei h, GLenum format, GLenum type) {
 
 // ---- object names, made ahead by the GL thread (glGen* would otherwise wait for it)
 static std::vector<GLuint> gPool[6];
+
 // Names still in the pool when the GL thread stops are deleted (with the JS thread current
 // again): they belong to this context, and a new context (a new page) must not get them.
 static void dropPool() {
@@ -293,6 +346,7 @@ static void dropPool() {
     p.clear();
   }
 }
+
 void genNames(int kind, GLsizei n, GLuint* out) {
   for (GLsizei i = 0; i < n; i++) {
     auto& p = gPool[kind];

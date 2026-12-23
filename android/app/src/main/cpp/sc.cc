@@ -23,10 +23,11 @@
 
 namespace rt {
 
-struct SC;   // ASurfaceControl
-struct STx;  // ASurfaceTransaction
+struct SC;      // ASurfaceControl
+struct STx;     // ASurfaceTransaction
 struct SStats;  // ASurfaceTransactionStats
 typedef void (*OnComplete)(void* ctx, SStats* stats);
+
 static struct {
   SC* (*createFromWindow)(ANativeWindow*, const char*);
   SC* (*create)(SC*, const char*);
@@ -46,11 +47,17 @@ static struct {
   int (*prevReleaseFence)(SStats*, SC*);
   int (*presentFence)(SStats*);
   int64_t (*latchTime)(SStats*);
-  void (*setFrameTimeline)(STx*, int64_t);   // API 33
+  void (*setFrameTimeline)(STx*, int64_t);  // API 33
 } F;
+
 static int64_t gVsyncId = 0;
 static double gVsyncTime = 0;
-void scSetVsync(int64_t id, double time) { gVsyncId = id; gVsyncTime = time; }
+
+void scSetVsync(int64_t id, double time) {
+  gVsyncId = id;
+  gVsyncTime = time;
+}
+
 static PFNEGLCREATESYNCKHRPROC pCreateSync = nullptr;
 static PFNEGLDESTROYSYNCKHRPROC pDestroySync = nullptr;
 static PFNEGLDUPNATIVEFENCEFDANDROIDPROC pDupFence = nullptr;
@@ -63,7 +70,13 @@ bool scSupported() {
   void* h = dlopen("libandroid.so", RTLD_NOW);
   if (!h) return false;
   bool all = true;
-  auto sym = [&](auto& dst, const char* name) { dst = (std::remove_reference_t<decltype(dst)>)dlsym(h, name); if (!dst) { all = false; LOGW("no %s", name); } };
+  auto sym = [&](auto& dst, const char* name) {
+    dst = (std::remove_reference_t<decltype(dst)>)dlsym(h, name);
+    if (!dst) {
+      all = false;
+      LOGW("no %s", name);
+    }
+  };
   sym(F.createFromWindow, "ASurfaceControl_createFromWindow");
   sym(F.create, "ASurfaceControl_create");
   sym(F.release, "ASurfaceControl_release");
@@ -82,7 +95,7 @@ bool scSupported() {
   sym(F.latchTime, "ASurfaceTransactionStats_getLatchTime");
   sym(F.presentFence, "ASurfaceTransactionStats_getPresentFenceFd");
   sym(F.prevReleaseFence, "ASurfaceTransactionStats_getPreviousReleaseFenceFd");
-  F.setFrameTimeline = (void (*)(STx*, int64_t))dlsym(h, "ASurfaceTransaction_setFrameTimeline");   // optional
+  F.setFrameTimeline = (void (*)(STx*, int64_t))dlsym(h, "ASurfaceTransaction_setFrameTimeline");  // optional
   pCreateSync = (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
   pDestroySync = (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
   pDupFence = (PFNEGLDUPNATIVEFENCEFDANDROIDPROC)eglGetProcAddress("eglDupNativeFenceFDANDROID");
@@ -95,12 +108,31 @@ bool scSupported() {
 }
 
 // A child surface per layer, bottom to top.
-struct Kid { SC* sc = nullptr; CompRef cur = {0, -1, 0}; bool has = false; ARect dst = {0, 0, 0, 0}; int bw = 0, bh = 0; int8_t opaque = -1; };
+struct Kid {
+  SC* sc = nullptr;
+  CompRef cur = {0, -1, 0};
+  bool has = false;
+  ARect dst = {0, 0, 0, 0};
+  int bw = 0, bh = 0;
+  int8_t opaque = -1;
+};
+
 static SC* gParent = nullptr;
 static std::vector<Kid> gKids;
+
 // In-flight transactions: buffers they replaced come back when SurfaceFlinger has presented them.
-struct Entry { SC* sc; CompRef ref; };
-struct Pending { std::vector<Entry> entries; bool forced = false; int logId = 0; double vsync = 0, planned = -1; };
+struct Entry {
+  SC* sc;
+  CompRef ref;
+};
+
+struct Pending {
+  std::vector<Entry> entries;
+  bool forced = false;
+  int logId = 0;
+  double vsync = 0, planned = -1;
+};
+
 static std::mutex gMu;
 static std::vector<Pending*> gInFlight;
 static ScStats gStats;
@@ -112,11 +144,19 @@ static void onComplete(void* ctx, SStats* stats) {
   F.getControls(stats, &list, &n);
   {
     std::lock_guard<std::mutex> lk(gMu);
-    for (auto it = gInFlight.begin(); it != gInFlight.end(); ++it) if (*it == p) { gInFlight.erase(it); break; }
+    for (auto it = gInFlight.begin(); it != gInFlight.end(); ++it)
+      if (*it == p) {
+        gInFlight.erase(it);
+        break;
+      }
     if (!p->forced) {
       for (auto& e : p->entries) {
         int fd = -1;
-        for (size_t i = 0; e.sc && i < n; i++) if (list[i] == e.sc) { fd = F.prevReleaseFence(stats, list[i]); break; }
+        for (size_t i = 0; e.sc && i < n; i++)
+          if (list[i] == e.sc) {
+            fd = F.prevReleaseFence(stats, list[i]);
+            break;
+          }
         CompDone d;
         d.refs.push_back(e.ref);
         d.fenceFd = fd;
@@ -139,12 +179,16 @@ static void dropAll() {
   for (Pending* p : gInFlight) {
     if (p->forced) continue;
     p->forced = true;
-    for (auto& e : p->entries) { CompDone d; d.refs.push_back(e.ref); compPushDone(std::move(d)); }
+    for (auto& e : p->entries) {
+      CompDone d;
+      d.refs.push_back(e.ref);
+      compPushDone(std::move(d));
+    }
   }
 }
 
 bool scSetWindow(ANativeWindow* win) {
-  glq::finish(false);   // transactions still recorded for the GL thread go first
+  glq::finish(false);  // transactions still recorded for the GL thread go first
   scApplyDeferred();
   if (gParent) {
     STx* t = F.txCreate();
@@ -153,7 +197,11 @@ bool scSetWindow(ANativeWindow* win) {
     F.txApply(t);
     F.txDelete(t);
     for (auto& k : gKids) {
-      if (k.has) { CompDone d; d.refs.push_back(k.cur); compPushDone(std::move(d)); }
+      if (k.has) {
+        CompDone d;
+        d.refs.push_back(k.cur);
+        compPushDone(std::move(d));
+      }
       F.release(k.sc);
     }
     gKids.clear();
@@ -163,7 +211,10 @@ bool scSetWindow(ANativeWindow* win) {
   }
   if (!win || !scSupported() || gDiag.scFail) return false;
   gParent = F.createFromWindow(win, "dya-canvases");
-  if (!gParent) { LOGE("ASurfaceControl_createFromWindow failed"); return false; }
+  if (!gParent) {
+    LOGE("ASurfaceControl_createFromWindow failed");
+    return false;
+  }
   return true;
 }
 
@@ -183,9 +234,14 @@ static int frameFence() {
   return -1;
 }
 
-static double nowMs() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
+static double nowMs() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
 
 static std::function<void()> gDeferred;
+
 void scApplyDeferred() {
   if (!gDeferred) return;
   auto f = std::move(gDeferred);
@@ -196,27 +252,42 @@ void scApplyDeferred() {
 std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer) {
   scApplyDeferred();
   std::vector<CompRef> now;
-  if (!gParent) { for (auto& l : layers) now.push_back(l.ref); return now; }
+  if (!gParent) {
+    for (auto& l : layers) now.push_back(l.ref);
+    return now;
+  }
   double t0 = nowMs();
   STx* t = nullptr;
   Pending* p = new Pending();
-  struct NewBuf { SC* sc; AHardwareBuffer* ahb; };
-  std::vector<NewBuf> bufs;   // set with the frame's acquire fence when the transaction is applied
-  auto tx = [&]() { if (!t) t = F.txCreate(); return t; };
+
+  struct NewBuf {
+    SC* sc;
+    AHardwareBuffer* ahb;
+  };
+
+  std::vector<NewBuf> bufs;  // set with the frame's acquire fence when the transaction is applied
+  auto tx = [&]() {
+    if (!t) t = F.txCreate();
+    return t;
+  };
   for (size_t i = 0; i < layers.size(); i++) {
     const ScLayer& l = layers[i];
     if (i >= gKids.size()) {
       Kid k;
       k.sc = F.create(gParent, "dya-canvas");
-      if (!k.sc) { now.push_back(l.ref); continue; }
+      if (!k.sc) {
+        now.push_back(l.ref);
+        continue;
+      }
       gKids.push_back(k);
     }
     Kid& k = gKids[i];
     bool same = k.has && k.cur.canvas == l.ref.canvas && k.cur.buf == l.ref.buf && k.cur.serial == l.ref.serial;
-    if (same) now.push_back(l.ref);   // still on screen: the surface keeps its reference
+    if (same)
+      now.push_back(l.ref);  // still on screen: the surface keeps its reference
     else {
       tx();
-      AHardwareBuffer_acquire((AHardwareBuffer*)l.ahb);   // until the transaction holds it
+      AHardwareBuffer_acquire((AHardwareBuffer*)l.ahb);  // until the transaction holds it
       bufs.push_back({k.sc, (AHardwareBuffer*)l.ahb});
       if (k.has) p->entries.push_back({k.sc, k.cur});
       k.cur = l.ref;
@@ -224,7 +295,8 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer) {
       gStats.buffers++;
     }
     // the display frame in whole pixels (the canvas buffer is scaled to it)
-    ARect dst = {(int32_t)lroundf(l.x), (int32_t)lroundf(l.y), (int32_t)lroundf(l.x + l.w), (int32_t)lroundf(l.y + l.h)};
+    ARect dst = {
+        (int32_t)lroundf(l.x), (int32_t)lroundf(l.y), (int32_t)lroundf(l.x + l.w), (int32_t)lroundf(l.y + l.h)};
     int8_t opaque = l.opaque ? 2 /* OPAQUE */ : 1 /* TRANSLUCENT */;
     if (dst.left != k.dst.left || dst.top != k.dst.top || dst.right != k.dst.right || dst.bottom != k.dst.bottom ||
         k.bw != l.bw || k.bh != l.bh || k.opaque != opaque) {
@@ -245,7 +317,7 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer) {
     Kid& k = gKids.back();
     F.reparent(tx(), k.sc, nullptr);
     if (k.has) p->entries.push_back({nullptr, k.cur});
-    F.release(k.sc);   // the transaction keeps its own reference
+    F.release(k.sc);  // the transaction keeps its own reference
     gKids.pop_back();
   }
   if (t) {
@@ -274,10 +346,13 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, bool defer) {
       // applied with the next vsync's frame (scApplyDeferred): its GPU work is under way now
       glFlush();
       gDeferred = std::move(apply);
-    } else if (glq::direct()) apply();
-    else glq::push(std::move(apply));
+    } else if (glq::direct())
+      apply();
+    else
+      glq::push(std::move(apply));
     gStats.txns++;
-  } else delete p;
+  } else
+    delete p;
   gStats.ms += nowMs() - t0;
   return now;
 }
@@ -289,7 +364,11 @@ void scForceOldest() {
   for (Pending* p : gInFlight) {
     if (p->forced) continue;
     p->forced = true;
-    for (auto& e : p->entries) { CompDone d; d.refs.push_back(e.ref); compPushDone(std::move(d)); }
+    for (auto& e : p->entries) {
+      CompDone d;
+      d.refs.push_back(e.ref);
+      compPushDone(std::move(d));
+    }
     gStats.releaseWaits++;
     return;
   }

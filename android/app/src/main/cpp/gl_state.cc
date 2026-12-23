@@ -5,23 +5,23 @@
 
 namespace rt::webgl {
 
-const GLenum kCaps[8] = {GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_SCISSOR_TEST, GL_POLYGON_OFFSET_FILL,
-                                GL_DITHER, GL_SAMPLE_ALPHA_TO_COVERAGE};
+const GLenum kCaps[8] = {GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_SCISSOR_TEST,
+    GL_POLYGON_OFFSET_FILL, GL_DITHER, GL_SAMPLE_ALPHA_TO_COVERAGE};
 WebGL* gCurGL = nullptr;
 int gLastGLId = -1;
 WebGL* gLastGL = nullptr;
 v8::Global<v8::FunctionTemplate> gCtxTpl;
 v8::Global<v8::ObjectTemplate> gObjTpl;
 
-void setErr(WebGL* g, GLenum e) { if (g->error == GL_NO_ERROR) g->error = e; }
-
-void applyFramebuffer(WebGL* g) {
-  glBindFramebuffer(GL_FRAMEBUFFER, g->framebuffer ? g->framebuffer : g->canvas->fbo);
+void setErr(WebGL* g, GLenum e) {
+  if (g->error == GL_NO_ERROR) g->error = e;
 }
+
+void applyFramebuffer(WebGL* g) { glBindFramebuffer(GL_FRAMEBUFFER, g->framebuffer ? g->framebuffer : g->canvas->fbo); }
 
 void restore(WebGL* g) {
   gWebglRestores++;
-  bool other = gCurGL != g;   // another WebGL context's state is in GL: everything it set goes
+  bool other = gCurGL != g;  // another WebGL context's state is in GL: everything it set goes
   applyFramebuffer(g);
   glBindVertexArray(0);
   glUseProgram(g->program);
@@ -33,20 +33,28 @@ void restore(WebGL* g) {
         glBindBuffer(GL_ARRAY_BUFFER, at.buffer);
         glVertexAttribPointer(i, at.size, at.type, at.normalized, at.stride, (const void*)(intptr_t)at.offset);
       }
-      if (at.enabled) glEnableVertexAttribArray(i); else glDisableVertexAttribArray(i);
+      if (at.enabled)
+        glEnableVertexAttribArray(i);
+      else
+        glDisableVertexAttribArray(i);
       glVertexAttribDivisor(i, at.divisor);
     }
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g->elementBuffer);
   }
   glBindBuffer(GL_ARRAY_BUFFER, g->arrayBuffer);
   glBindRenderbuffer(GL_RENDERBUFFER, g->renderbuffer);
-  for (int i = 0; i < (other ? 32 : 2); i++) {   // the runtime's own drawing only uses units 0 and 1
+  for (int i = 0; i < (other ? 32 : 2); i++) {  // the runtime's own drawing only uses units 0 and 1
     glActiveTexture(GL_TEXTURE0 + i);
     glBindTexture(GL_TEXTURE_2D, g->tex2d[i]);
     glBindTexture(GL_TEXTURE_CUBE_MAP, g->texCube[i]);
   }
   glActiveTexture(g->activeTexture);
-  for (int i = 0; i < 8; i++) { if (g->caps[i]) glEnable(kCaps[i]); else glDisable(kCaps[i]); }
+  for (int i = 0; i < 8; i++) {
+    if (g->caps[i])
+      glEnable(kCaps[i]);
+    else
+      glDisable(kCaps[i]);
+  }
   glBlendEquationSeparate(g->blendEqRGB, g->blendEqA);
   glBlendFuncSeparate(g->bSrcRGB, g->bDstRGB, g->bSrcA, g->bDstA);
   glBlendColor(g->blendColor[0], g->blendColor[1], g->blendColor[2], g->blendColor[3]);
@@ -133,6 +141,7 @@ using namespace webgl;
 int gWebglRestores = 0;
 
 void webglRestoreState() { gGLOwner = GL_OWNER_NONE; }
+
 void webglBeginCanvasUse(Canvas* c) { gGLOwner = GL_OWNER_NONE; }
 
 void webglReset() {
@@ -162,7 +171,7 @@ void* webglCreate(Canvas* c) {
   g->canvas = c;
   g->viewport[2] = g->scissor[2] = c->w;
   g->viewport[3] = g->scissor[3] = c->h;
-  g->caps[CAP_DITHER] = true;   // DITHER is on by default
+  g->caps[CAP_DITHER] = true;  // DITHER is on by default
   gGLOwner = GL_OWNER_NONE;
   return g;
 }
@@ -170,7 +179,10 @@ void* webglCreate(Canvas* c) {
 void webglDestroy(void* p) {
   WebGL* g = (WebGL*)p;
   if (!g) return;
-  if (gCurGL == g) { gCurGL = nullptr; gGLOwner = GL_OWNER_NONE; }
+  if (gCurGL == g) {
+    gCurGL = nullptr;
+    gGLOwner = GL_OWNER_NONE;
+  }
   gLastGLId = -1;
   gLastGL = nullptr;
   delete g;

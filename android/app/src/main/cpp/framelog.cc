@@ -13,13 +13,20 @@
 
 namespace rt {
 
-struct FrameRec { int id; double vsync, start, submit = 0, ready = 0, present = 0; EGLuint64KHR eglFrame = 0; bool hasEgl = false; };
+struct FrameRec {
+  int id;
+  double vsync, start, submit = 0, ready = 0, present = 0;
+  EGLuint64KHR eglFrame = 0;
+  bool hasEgl = false;
+};
+
 static std::mutex gMu;
-static std::deque<FrameRec> gFrames;   // the newest last
+static std::deque<FrameRec> gFrames;  // the newest last
 static int gNextId = 1;
 
 static FrameRec* find(int id) {
-  for (auto it = gFrames.rbegin(); it != gFrames.rend(); ++it) if (it->id == id) return &*it;
+  for (auto it = gFrames.rbegin(); it != gFrames.rend(); ++it)
+    if (it->id == id) return &*it;
   return nullptr;
 }
 
@@ -56,16 +63,23 @@ void flogPresentFence(int id, int fd) {
 // Swapping path: EGL_ANDROID_get_frame_timestamps, collected a few frames later.
 static PFNEGLGETNEXTFRAMEIDANDROIDPROC pNextId = nullptr;
 static PFNEGLGETFRAMETIMESTAMPSANDROIDPROC pTimestamps = nullptr;
+
 void flogSwap(EGLDisplay dpy, EGLSurface surface, int id) {
   if (!id) return;
   static EGLSurface enabled = EGL_NO_SURFACE;
   if (!pNextId) {
     pNextId = (PFNEGLGETNEXTFRAMEIDANDROIDPROC)eglGetProcAddress("eglGetNextFrameIdANDROID");
     pTimestamps = (PFNEGLGETFRAMETIMESTAMPSANDROIDPROC)eglGetProcAddress("eglGetFrameTimestampsANDROID");
-    if (!pNextId || !pTimestamps) { LOGW("no EGL frame timestamps"); return; }
+    if (!pNextId || !pTimestamps) {
+      LOGW("no EGL frame timestamps");
+      return;
+    }
   }
   if (!pTimestamps) return;
-  if (enabled != surface) { eglSurfaceAttrib(dpy, surface, EGL_TIMESTAMPS_ANDROID, EGL_TRUE); enabled = surface; }
+  if (enabled != surface) {
+    eglSurfaceAttrib(dpy, surface, EGL_TIMESTAMPS_ANDROID, EGL_TRUE);
+    enabled = surface;
+  }
   std::lock_guard<std::mutex> lk(gMu);
   if (FrameRec* r = find(id)) r->hasEgl = pNextId(dpy, surface, &r->eglFrame);
   int back = 0;
@@ -82,10 +96,15 @@ void H_frames(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   auto ctx = iso->GetCurrentContext();
   std::deque<FrameRec> f;
-  { std::lock_guard<std::mutex> lk(gMu); f.swap(gFrames); }
+  {
+    std::lock_guard<std::mutex> lk(gMu);
+    f.swap(gFrames);
+  }
   auto out = v8::Array::New(iso, (int)f.size() * 5);
   uint32_t i = 0;
-  for (auto& r : f) for (double v : {r.vsync, r.start, r.submit, r.ready, r.present}) out->Set(ctx, i++, v8::Number::New(iso, v)).Check();
+  for (auto& r : f)
+    for (double v : {r.vsync, r.start, r.submit, r.ready, r.present})
+      out->Set(ctx, i++, v8::Number::New(iso, v)).Check();
   a.GetReturnValue().Set(out);
 }
 

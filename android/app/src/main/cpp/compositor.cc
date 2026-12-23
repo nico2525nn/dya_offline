@@ -44,6 +44,7 @@ static EGLSurface gPb = EGL_NO_SURFACE, gWin = EGL_NO_SURFACE;
 static int gW = 0, gH = 0;
 static CompStats gStatsC;
 static std::atomic<int> gTid{0};
+
 int compTid() { return gTid.load(); }
 
 // ---- drawing (compositor context)
@@ -54,7 +55,8 @@ static void setupGL() {
   gProg = compileProgram(
       "#version 300 es\nlayout(location=0) in vec2 aPos; layout(location=1) in vec2 aUV; out vec2 vUV;\n"
       "void main(){ vUV = aUV; gl_Position = vec4(aPos, 0.0, 1.0); }\n",
-      "#version 300 es\nprecision highp float; in vec2 vUV; uniform sampler2D uTex; uniform float uOpaque; out vec4 o;\n"
+      "#version 300 es\nprecision highp float; in vec2 vUV; uniform sampler2D uTex; uniform float uOpaque; out vec4 "
+      "o;\n"
       "void main(){ vec4 c = texture(uTex, vUV); if (uOpaque > 0.5) c.a = 1.0; o = c; }\n");
   uOpaqueC = glGetUniformLocation(gProg, "uOpaque");
   glGenVertexArrays(1, &gVao);
@@ -74,11 +76,11 @@ static void draw(const CompFrame& f) {
   glDisable(GL_DEPTH_TEST);
   glDisable(GL_STENCIL_TEST);
   glDisable(GL_CULL_FACE);
-  glClearColor(0, 0, 0, 1);   // the page background
+  glClearColor(0, 0, 0, 1);  // the page background
   glClear(GL_COLOR_BUFFER_BIT);
   glEnable(GL_BLEND);
   glBlendEquation(GL_FUNC_ADD);
-  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // premultiplied source-over
+  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);  // premultiplied source-over
   glUseProgram(gProg);
   glBindVertexArray(gVao);
   glBindBuffer(GL_ARRAY_BUFFER, gVbo);
@@ -99,7 +101,11 @@ static void draw(const CompFrame& f) {
   }
 }
 
-static double nowMs() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
+static double nowMs() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
 
 static void run() {
   pthread_setname_np(pthread_self(), "dya-compositor");
@@ -114,15 +120,19 @@ static void run() {
       ANativeWindow* win = gWinNew;
       lk.unlock();
       eglMakeCurrent(gDpy, gPb, gPb, gCtx);
-      if (gWin != EGL_NO_SURFACE) { eglDestroySurface(gDpy, gWin); gWin = EGL_NO_SURFACE; }
+      if (gWin != EGL_NO_SURFACE) {
+        eglDestroySurface(gDpy, gWin);
+        gWin = EGL_NO_SURFACE;
+      }
       if (win) {
         gWin = eglCreateWindowSurface(gDpy, gCfg, win, nullptr);
-        if (gWin == EGL_NO_SURFACE) LOGE("eglCreateWindowSurface 0x%x", eglGetError());
+        if (gWin == EGL_NO_SURFACE)
+          LOGE("eglCreateWindowSurface 0x%x", eglGetError());
         else {
           eglMakeCurrent(gDpy, gWin, gWin, gCtx);
           eglQuerySurface(gDpy, gWin, EGL_WIDTH, &gW);
           eglQuerySurface(gDpy, gWin, EGL_HEIGHT, &gH);
-          eglSwapInterval(gDpy, 0);   // frames are paced by Choreographer on the JS thread
+          eglSwapInterval(gDpy, 0);  // frames are paced by Choreographer on the JS thread
         }
         ANativeWindow_release(win);
       }
@@ -171,7 +181,10 @@ bool compStart(EGLDisplay dpy, EGLConfig cfg, EGLContext share, EGLSurface share
   }
   const EGLint ctxAttrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
   gCtx = eglCreateContext(dpy, cfg, share, ctxAttrs);
-  if (gCtx == EGL_NO_CONTEXT) { LOGE("compositor context 0x%x", eglGetError()); return false; }
+  if (gCtx == EGL_NO_CONTEXT) {
+    LOGE("compositor context 0x%x", eglGetError());
+    return false;
+  }
   const EGLint pb[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
   gPb = eglCreatePbufferSurface(dpy, cfg, pb);
   gQuit = false;
@@ -205,7 +218,10 @@ void compStop() {
   gWin = gPb = EGL_NO_SURFACE;
   gCtx = EGL_NO_CONTEXT;
   gHasWindow = false;
-  if (gHavePending) { gHavePending = false; gPending = CompFrame(); }
+  if (gHavePending) {
+    gHavePending = false;
+    gPending = CompFrame();
+  }
   gDone.clear();
 }
 
@@ -213,16 +229,20 @@ void compStop() {
 void compSetWindow(ANativeWindow* win) {
   if (gInline) {
     eglMakeCurrent(gDpy, gPbA, gPbA, gCtx);
-    glq::finish(false);   // (GL thread) the old window is no longer current there
-    if (gWin != EGL_NO_SURFACE) { eglDestroySurface(gDpy, gWin); gWin = EGL_NO_SURFACE; }
+    glq::finish(false);  // (GL thread) the old window is no longer current there
+    if (gWin != EGL_NO_SURFACE) {
+      eglDestroySurface(gDpy, gWin);
+      gWin = EGL_NO_SURFACE;
+    }
     if (win) {
       gWin = eglCreateWindowSurface(gDpy, gCfg, win, nullptr);
-      if (gWin == EGL_NO_SURFACE) LOGE("eglCreateWindowSurface 0x%x", eglGetError());
+      if (gWin == EGL_NO_SURFACE)
+        LOGE("eglCreateWindowSurface 0x%x", eglGetError());
       else {
         eglMakeCurrent(gDpy, gWin, gWin, gCtx);
         eglQuerySurface(gDpy, gWin, EGL_WIDTH, &gW);
         eglQuerySurface(gDpy, gWin, EGL_HEIGHT, &gH);
-        eglSwapInterval(gDpy, 0);   // frames are paced by Choreographer
+        eglSwapInterval(gDpy, 0);  // frames are paced by Choreographer
       }
     }
     std::lock_guard<std::mutex> lk(gMu);
@@ -259,7 +279,10 @@ void compDrawInline(const CompFrame& f) {
   draw(f);
   glBindVertexArray(0);
   diagQueryEnd();
-  if (gDiag.finish) { glFinish(); gDiagStats.compFinishMs += nowMs() - tq; }
+  if (gDiag.finish) {
+    glFinish();
+    gDiagStats.compFinishMs += nowMs() - tq;
+  }
   double ts = nowMs();
   flogSwap(gDpy, gWin, flogSubmit());
   eglSwapBuffers(gDpy, gWin);
@@ -273,7 +296,7 @@ void compDrawInline(const CompFrame& f) {
 void compSubmit(CompFrame&& f) {
   std::lock_guard<std::mutex> lk(gMu);
   if (gHavePending) {
-    glDeleteSync(gPending.fence);   // called on the JS thread, in the same share group
+    glDeleteSync(gPending.fence);  // called on the JS thread, in the same share group
     gDone.push_back({std::move(gPending.refs), nullptr});
   }
   gPending = std::move(f);
@@ -299,7 +322,10 @@ void compPushDone(CompDone&& d) {
 // An empty frame: the page background only (the canvases are SurfaceControl layers above it).
 void compClearWindow() {
   if (!compHasWindow()) return;
-  if (gInline) { compDrawInline(CompFrame()); return; }
+  if (gInline) {
+    compDrawInline(CompFrame());
+    return;
+  }
   CompFrame f;
   f.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
   glFlush();

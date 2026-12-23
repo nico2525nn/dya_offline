@@ -20,10 +20,25 @@ static std::unique_ptr<v8::Platform> gPlatform;
 static JavaVM* gVm = nullptr;
 
 Runtime* current() { return gRt; }
-Canvas* canvasById(int id) { auto it = gRt->canvases.find(id); return it == gRt->canvases.end() ? nullptr : it->second.get(); }
-Image* imageById(int id) { auto it = gRt->images.find(id); return it == gRt->images.end() ? nullptr : it->second.get(); }
-JNIEnv* env() { JNIEnv* e = nullptr; gVm->GetEnv((void**)&e, JNI_VERSION_1_6); return e; }
+
+Canvas* canvasById(int id) {
+  auto it = gRt->canvases.find(id);
+  return it == gRt->canvases.end() ? nullptr : it->second.get();
+}
+
+Image* imageById(int id) {
+  auto it = gRt->images.find(id);
+  return it == gRt->images.end() ? nullptr : it->second.get();
+}
+
+JNIEnv* env() {
+  JNIEnv* e = nullptr;
+  gVm->GetEnv((void**)&e, JNI_VERSION_1_6);
+  return e;
+}
+
 jclass hostClass() { return gRt->host; }
+
 void markDirty() { gRt->dirty = true; }
 
 static std::string readAsset(AAssetManager* am, const char* path) {
@@ -37,29 +52,41 @@ static std::string readAsset(AAssetManager* am, const char* path) {
 void afterTask() {
   gRt->iso->PerformMicrotaskCheckpoint();
   while (v8::platform::PumpMessageLoop(gPlatform.get(), gRt->iso)) {}
-  glq::flush();   // GL thread: what the task recorded starts now
+  glq::flush();  // GL thread: what the task recorded starts now
 }
 
 // ---------------------------------------------------------------- JNI
 
 extern "C" {
 
-JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) { gVm = vm; return JNI_VERSION_1_6; }
+JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
+  gVm = vm;
+  return JNI_VERSION_1_6;
+}
 
 #define RTFN(name) Java_jp_dya_offline_rt_NativeRuntime_##name
 
 // Frees everything nCreate made (also after it failed half way).
 static void destroyRuntime(JNIEnv* e) {
-  if (gDiag.glThread) { c2dFlush(); glq::stop(); gDiag.glThread = false; }
+  if (gDiag.glThread) {
+    c2dFlush();
+    glq::stop();
+    gDiag.glThread = false;
+  }
   presentReset();
   adpfClose();
-  if (!gRt) { gfxDestroy(); return; }
+  if (!gRt) {
+    gfxDestroy();
+    return;
+  }
   auto iso = gRt->iso;
   audioReset();
-  for (auto& kv : gRt->canvases) {   // contexts (GL resources go with the context below)
+  for (auto& kv : gRt->canvases) {  // contexts (GL resources go with the context below)
     Canvas* c = kv.second.get();
-    if (c->kind == CanvasKind::C2D) c2dDestroy(c->ctx);
-    else if (c->kind == CanvasKind::WebGL) webglDestroy(c->ctx);
+    if (c->kind == CanvasKind::C2D)
+      c2dDestroy(c->ctx);
+    else if (c->kind == CanvasKind::WebGL)
+      webglDestroy(c->ctx);
     c->ctx = nullptr;
   }
   gRt->canvases.clear();
@@ -94,36 +121,51 @@ static std::string debugProp(const char* name) {
 // V8 itself is set up once per process.
 static bool startV8(AAssetManager* am, int workers) {
   if (gPlatform) return true;
-#ifndef DYA_V8_BUILTIN_SNAPSHOT   // the prebuilt V8 reads its startup snapshot from the assets
+#ifndef DYA_V8_BUILTIN_SNAPSHOT  // the prebuilt V8 reads its startup snapshot from the assets
 #if defined(__aarch64__)
   const char* snapPath = "v8/arm64-v8a/snapshot_blob.bin";
 #else
   const char* snapPath = "v8/x86_64/snapshot_blob.bin";
 #endif
   static std::string snap = readAsset(am, snapPath);
-  if (snap.empty()) { LOGE("missing %s", snapPath); return false; }
+  if (snap.empty()) {
+    LOGE("missing %s", snapPath);
+    return false;
+  }
   static v8::StartupData blob{snap.data(), (int)snap.size()};
   v8::V8::SetSnapshotDataBlob(&blob);
 #endif
   std::string flags = debugProp("v8flags");
-  if (!flags.empty()) { LOGI("V8 flags: %s", flags.c_str()); v8::V8::SetFlagsFromString(flags.c_str()); }
-  gPlatform = v8::platform::NewDefaultPlatform(workers);   // 0: V8's default, cores - 1
+  if (!flags.empty()) {
+    LOGI("V8 flags: %s", flags.c_str());
+    v8::V8::SetFlagsFromString(flags.c_str());
+  }
+  gPlatform = v8::platform::NewDefaultPlatform(workers);  // 0: V8's default, cores - 1
   v8::V8::InitializePlatform(gPlatform.get());
   v8::V8::Initialize();
   return true;
 }
 
 // boot: the JSON the prelude reads. debug: the app is debuggable. v8Workers: V8's worker pool (0: default).
-JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstring siteDir, jfloat density, jstring boot,
-                                         jboolean debug, jint v8Workers) {
+JNIEXPORT jboolean JNICALL RTFN(nCreate)(
+    JNIEnv* e, jclass, jobject assets, jstring siteDir, jfloat density, jstring boot, jboolean debug, jint v8Workers) {
   // One runtime per process: a previous one that is still alive (its thread blocked) is not
   // reused from another thread; the caller falls back to the WebView.
-  if (gRt) { LOGE("a previous runtime is still running"); return JNI_FALSE; }
+  if (gRt) {
+    LOGE("a previous runtime is still running");
+    return JNI_FALSE;
+  }
   gDebugLog = debug;
-  if (debugProp("failinit") == "1") { LOGE("start failure forced (debug.dyart.failinit)"); return JNI_FALSE; }
+  if (debugProp("failinit") == "1") {
+    LOGE("start failure forced (debug.dyart.failinit)");
+    return JNI_FALSE;
+  }
   AAssetManager* am = AAssetManager_fromJava(e, assets);
   if (!startV8(am, v8Workers)) return JNI_FALSE;
-  if (!gfxInitContext()) { gfxDestroy(); return JNI_FALSE; }
+  if (!gfxInitContext()) {
+    gfxDestroy();
+    return JNI_FALSE;
+  }
   gRt = new Runtime();
   gRt->vm = gVm;
   jclass hc = e->FindClass("jp/dya/offline/rt/Host");
@@ -165,7 +207,8 @@ JNIEXPORT jboolean JNICALL RTFN(nCreate)(JNIEnv* e, jclass, jobject assets, jstr
   gfxSetScBuffers(gDiag.sc == 1 && scSupported() && gfxRgbxOpaque());
   // debuggable builds: switches given at start (boot "diag")
   if (gDebugLog)
-    runScript("{const d=JSON.parse(__boot).diag; if(d) __host.log(0, JSON.stringify(__host.diag(d)));}", "dya-runtime/boot-diag.js");
+    runScript("{const d=JSON.parse(__boot).diag; if(d) __host.log(0, JSON.stringify(__host.diag(d)));}",
+        "dya-runtime/boot-diag.js");
   // The page cannot reach the host interface: the prelude keeps its own references. (Debuggable
   // builds keep them on the global for the debug channel's measurements.)
   if (!gDebugLog) {
@@ -193,7 +236,9 @@ JNIEXPORT void JNICALL RTFN(nSurface)(JNIEnv* e, jclass, jobject surface) {
 JNIEXPORT void JNICALL RTFN(nVsync)(JNIEnv* e, jclass, jlong vsyncId, jdouble frameMs) { scSetVsync(vsyncId, frameMs); }
 
 // How long the frame that is due can wait after its vsync (ms).
-JNIEXPORT jdouble JNICALL RTFN(nLateWait)(JNIEnv* e, jclass) { return gRt && scActive() ? lateWait(displayInfo().vsyncMs) : 0; }
+JNIEXPORT jdouble JNICALL RTFN(nLateWait)(JNIEnv* e, jclass) {
+  return gRt && scActive() ? lateWait(displayInfo().vsyncMs) : 0;
+}
 
 // One Choreographer frame (see runFrame).
 JNIEXPORT jint JNICALL RTFN(nFrame)(JNIEnv* e, jclass, jdouble ts) { return gRt ? runFrame(ts) : 0; }
@@ -210,7 +255,8 @@ JNIEXPORT jdouble JNICALL RTFN(nTimers)(JNIEnv* e, jclass) {
 
 // Touch: type 0 start, 1 move, 2 end, 3 cancel; arrays of all pointers (CSS px), the changed one, and
 // when the finger was there (CLOCK_MONOTONIC ms).
-JNIEXPORT void JNICALL RTFN(nTouch)(JNIEnv* e, jclass, jint type, jintArray ids, jfloatArray xs, jfloatArray ys, jint changed, jdouble time) {
+JNIEXPORT void JNICALL RTFN(nTouch)(
+    JNIEnv* e, jclass, jint type, jintArray ids, jfloatArray xs, jfloatArray ys, jint changed, jdouble time) {
   if (!gRt) return;
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
@@ -227,7 +273,8 @@ JNIEXPORT void JNICALL RTFN(nTouch)(JNIEnv* e, jclass, jint type, jintArray ids,
     arr->Set(ctx, i * 3 + 1, v8::Number::New(iso, x[i])).Check();
     arr->Set(ctx, i * 3 + 2, v8::Number::New(iso, y[i])).Check();
   }
-  v8::Local<v8::Value> a[] = {v8::Integer::New(iso, type), arr, v8::Integer::New(iso, changed), v8::Number::New(iso, time - gRt->t0)};
+  v8::Local<v8::Value> a[] = {
+      v8::Integer::New(iso, type), arr, v8::Integer::New(iso, changed), v8::Number::New(iso, time - gRt->t0)};
   callRt("touch", 4, a);
   afterTask();
   if (gRt->dirty) requestComposite();
@@ -266,13 +313,15 @@ JNIEXPORT void JNICALL RTFN(nImageDone)(JNIEnv* e, jclass, jint id, jobject bitm
       img->w = w = (int)info.width;
       img->h = h = (int)info.height;
       img->rgba.resize((size_t)w * h * 4);
-      for (int row = 0; row < h; row++) memcpy(&img->rgba[(size_t)row * w * 4], (uint8_t*)px + (size_t)row * info.stride, (size_t)w * 4);
+      for (int row = 0; row < h; row++)
+        memcpy(&img->rgba[(size_t)row * w * 4], (uint8_t*)px + (size_t)row * info.stride, (size_t)w * 4);
       AndroidBitmap_unlockPixels(e, bitmap);
       gRt->images[id] = std::move(img);
       ok = true;
     }
   }
-  v8::Local<v8::Value> a[] = {v8::Integer::New(iso, id), v8::Boolean::New(iso, ok), v8::Integer::New(iso, w), v8::Integer::New(iso, h)};
+  v8::Local<v8::Value> a[] = {
+      v8::Integer::New(iso, id), v8::Boolean::New(iso, ok), v8::Integer::New(iso, w), v8::Integer::New(iso, h)};
   callRt("onImage", 4, a);
   afterTask();
   if (gRt->dirty) requestComposite();
@@ -283,8 +332,7 @@ JNIEXPORT void JNICALL RTFN(nWsEvent)(JNIEnv* e, jclass, jint id, jint type, jst
   auto iso = gRt->iso;
   v8::HandleScope hs(iso);
   std::string d = fromJ(e, data);
-  v8::Local<v8::Value> a[] = {v8::Integer::New(iso, id), v8::Integer::New(iso, type),
-                              v8str(iso, d)};
+  v8::Local<v8::Value> a[] = {v8::Integer::New(iso, id), v8::Integer::New(iso, type), v8str(iso, d)};
   callRt("onWs", 3, a);
   afterTask();
   if (gRt->dirty) requestComposite();
@@ -321,8 +369,7 @@ JNIEXPORT jstring JNICALL RTFN(nEval)(JNIEnv* e, jclass, jstring code) {
   v8::Local<v8::Value> r;
   std::string out;
   v8::ScriptOrigin origin = DYA_SCRIPT_ORIGIN(iso, v8str(iso, "debug-eval"));
-  if (!v8::Script::Compile(ctx, v8str(iso, src), &origin).ToLocal(&s) ||
-      !s->Run(ctx).ToLocal(&r)) {
+  if (!v8::Script::Compile(ctx, v8str(iso, src), &origin).ToLocal(&s) || !s->Run(ctx).ToLocal(&r)) {
     out = "ERR " + str(iso, tc.Exception());
   } else {
     out = str(iso, r);

@@ -12,20 +12,32 @@ bool javaThrew(JNIEnv* e, const char* what) {
   return true;
 }
 
-std::string str(v8::Isolate* iso, v8::Local<v8::Value> v) { v8::String::Utf8Value s(iso, v); return *s ? std::string(*s, s.length()) : std::string(); }
-double num(v8::Local<v8::Context> ctx, v8::Local<v8::Value> v, double def) { double d; return v->NumberValue(ctx).To(&d) ? d : def; }
+std::string str(v8::Isolate* iso, v8::Local<v8::Value> v) {
+  v8::String::Utf8Value s(iso, v);
+  return *s ? std::string(*s, s.length()) : std::string();
+}
+
+double num(v8::Local<v8::Context> ctx, v8::Local<v8::Value> v, double def) {
+  double d;
+  return v->NumberValue(ctx).To(&d) ? d : def;
+}
+
 // Invalid UTF-8 becomes U+FFFD; the only failure is a string over V8's length limit (about 512 MB),
 // which becomes the empty string instead of ending the process.
 v8::Local<v8::String> v8str(v8::Isolate* iso, const std::string& s) {
   v8::Local<v8::String> r;
-  if (s.size() > (size_t)v8::String::kMaxLength || !v8::String::NewFromUtf8(iso, s.data(), v8::NewStringType::kNormal, (int)s.size()).ToLocal(&r)) {
+  if (s.size() > (size_t)v8::String::kMaxLength ||
+      !v8::String::NewFromUtf8(iso, s.data(), v8::NewStringType::kNormal, (int)s.size()).ToLocal(&r)) {
     LOGE("a string of %zu bytes is too long for V8", s.size());
     return v8::String::Empty(iso);
   }
   return r;
 }
+
 v8::Local<v8::String> v8str(v8::Isolate* iso, const char* s) { return v8str(iso, std::string(s)); }
-void setFn(v8::Isolate* iso, v8::Local<v8::Object> obj, const char* name, v8::FunctionCallback cb, v8::Local<v8::Value> data) {
+
+void setFn(
+    v8::Isolate* iso, v8::Local<v8::Object> obj, const char* name, v8::FunctionCallback cb, v8::Local<v8::Value> data) {
   auto ctx = iso->GetCurrentContext();
   obj->Set(ctx, v8str(iso, name), v8::FunctionTemplate::New(iso, cb, data)->GetFunction(ctx).ToLocalChecked()).Check();
 }
@@ -52,6 +64,7 @@ jstring jstr(JNIEnv* e, const std::string& s) {
   e->DeleteLocalRef(b);
   return r;
 }
+
 std::string fromJ(JNIEnv* e, jstring s) {
   if (!s) return std::string();
   static jmethodID gb = nullptr;
@@ -106,7 +119,10 @@ v8::Local<v8::Value> callRt(const char* name, int argc, v8::Local<v8::Value>* ar
   v8::Local<v8::Value> fn;
   if (!rt->Get(ctx, v8str(iso, name)).ToLocal(&fn) || !fn->IsFunction()) return {};
   v8::Local<v8::Value> r;
-  if (!fn.As<v8::Function>()->Call(ctx, rt, argc, argv).ToLocal(&r)) { reportException(iso, tc); return {}; }
+  if (!fn.As<v8::Function>()->Call(ctx, rt, argc, argv).ToLocal(&r)) {
+    reportException(iso, tc);
+    return {};
+  }
   return hs.Escape(r);
 }
 
@@ -119,9 +135,15 @@ bool runScript(const std::string& src, const std::string& name) {
   v8::Local<v8::String> s;
   if (!v8::String::NewFromUtf8(iso, src.data(), v8::NewStringType::kNormal, (int)src.size()).ToLocal(&s)) return false;
   v8::Local<v8::Script> script;
-  if (!v8::Script::Compile(ctx, s, &origin).ToLocal(&script)) { reportException(iso, tc); return false; }
+  if (!v8::Script::Compile(ctx, s, &origin).ToLocal(&script)) {
+    reportException(iso, tc);
+    return false;
+  }
   v8::Local<v8::Value> r;
-  if (!script->Run(ctx).ToLocal(&r)) { reportException(iso, tc); return false; }
+  if (!script->Run(ctx).ToLocal(&r)) {
+    reportException(iso, tc);
+    return false;
+  }
   return true;
 }
 

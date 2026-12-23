@@ -17,22 +17,34 @@ DiagStats gDiagStats;
 Stats gStats;
 
 // garbage collections on the JS thread (debuggable builds count them)
-static struct { double minor = 0, major = 0, ms = 0, t0 = 0; } gGc;
+static struct {
+  double minor = 0, major = 0, ms = 0, t0 = 0;
+} gGc;
+
 static void gcStart(v8::Isolate*, v8::GCType type, v8::GCCallbackFlags) {
-  if (type & v8::kGCTypeScavenge) gGc.minor++; else gGc.major++;
+  if (type & v8::kGCTypeScavenge)
+    gGc.minor++;
+  else
+    gGc.major++;
   gGc.t0 = monoMs();
 }
+
 static void gcEnd(v8::Isolate*, v8::GCType, v8::GCCallbackFlags) { gGc.ms += monoMs() - gGc.t0; }
 
 static double lagPct(double p) {
-  double n = 0; for (double v : gStats.lagHist) n += v;
+  double n = 0;
+  for (double v : gStats.lagHist) n += v;
   if (n <= 0) return 0;
   double acc = 0;
-  for (int i = 0; i < 200; i++) { acc += gStats.lagHist[i]; if (acc >= n * p) return i * 0.5 + 0.25; }
+  for (int i = 0; i < 200; i++) {
+    acc += gStats.lagHist[i];
+    if (acc >= n * p) return i * 0.5 + 0.25;
+  }
   return 100;
 }
 
-static void setNumbers(v8::Isolate* iso, v8::Local<v8::Object> o, std::initializer_list<std::pair<const char*, double>> values) {
+static void setNumbers(
+    v8::Isolate* iso, v8::Local<v8::Object> o, std::initializer_list<std::pair<const char*, double>> values) {
   auto ctx = iso->GetCurrentContext();
   for (auto& kv : values) o->Set(ctx, v8str(iso, kv.first), v8::Number::New(iso, kv.second)).Check();
 }
@@ -41,13 +53,20 @@ static void setNumbers(v8::Isolate* iso, v8::Local<v8::Object> o, std::initializ
 // results are collected a few frames later, when available.
 static const GLenum kTimeElapsed = 0x88BF;
 static int gHasTimer = -1;
-struct GpuQuery { GLuint id = 0; int stage = 0; bool pending = false; };
+
+struct GpuQuery {
+  GLuint id = 0;
+  int stage = 0;
+  bool pending = false;
+};
+
 static GpuQuery gQueries[16];
 static void (*pGenQueries)(GLsizei, GLuint*) = nullptr;
 static void (*pBeginQuery)(GLenum, GLuint) = nullptr;
 static void (*pEndQuery)(GLenum) = nullptr;
 static void (*pGetQueryObjectuiv)(GLuint, GLenum, GLuint*) = nullptr;
 static int gActiveQuery = -1;
+
 static void diagQueryPoll() {
   for (auto& q : gQueries) {
     if (!q.pending) continue;
@@ -61,6 +80,7 @@ static void diagQueryPoll() {
     q.pending = false;
   }
 }
+
 void diagQueryBegin(int stage) {
   if (!gDiag.query || gActiveQuery >= 0) return;
   if (gHasTimer < 0) {
@@ -81,13 +101,21 @@ void diagQueryBegin(int stage) {
   diagQueryPoll();
   for (int i = 0; i < 16; i++) {
     if (gQueries[i].pending) continue;
-    if (!gQueries[i].id) { GLuint id = 0; GLQ_SYNC(pGenQueries(1, &id)); gQueries[i].id = id; }
+    if (!gQueries[i].id) {
+      GLuint id = 0;
+      GLQ_SYNC(pGenQueries(1, &id));
+      gQueries[i].id = id;
+    }
     gQueries[i].stage = stage;
-    { GLuint id = gQueries[i].id; GLQ(pBeginQuery(kTimeElapsed, id)); }
+    {
+      GLuint id = gQueries[i].id;
+      GLQ(pBeginQuery(kTimeElapsed, id));
+    }
     gActiveQuery = i;
     return;
   }
 }
+
 void diagQueryEnd() {
   if (gActiveQuery < 0) return;
   GLQ(pEndQuery(kTimeElapsed));
@@ -125,28 +153,36 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
     flag("glCheck", &glq::gCheck);
     flag("scTimeline", &gDiag.scTimeline);
     number("adpf", &gDiag.adpf);
-    number("scUsage", &gDiag.scUsage);   // before sc
+    number("scUsage", &gDiag.scUsage);  // before sc
     if (number("pacing", &gDiag.pacing)) applyFrameRate();
     if (number("jsNice", &gDiag.jsNice) | number("affinity", &gDiag.affinity)) thrApply();
     if (flag("glThread", &gDiag.glThread)) {
       c2dFlush();
-      if (gDiag.glThread) glq::start(gfxDisplay(), gfxContext()); else glq::stop();
+      if (gDiag.glThread)
+        glq::start(gfxDisplay(), gfxContext());
+      else
+        glq::stop();
       gRt->dirty = true;
     }
     if (flag("scDefer", &gDiag.scDefer)) scApplyDeferred();
     if (flag("scFast", &gDiag.scFast) | flag("scFail", &gDiag.scFail) | number("sc", &gDiag.sc)) applySc();
-    if (flag("noMsaa", &gDiag.noMsaa)) {   // 2D canvases get their buffers again (contents are lost: the page redraws)
-      for (auto& kv : gRt->canvases) if (kv.second->kind == CanvasKind::C2D) { canvasAllocate(kv.second.get()); c2dResetGLState(); }
+    if (flag("noMsaa", &gDiag.noMsaa)) {  // 2D canvases get their buffers again (contents are lost: the page redraws)
+      for (auto& kv : gRt->canvases)
+        if (kv.second->kind == CanvasKind::C2D) {
+          canvasAllocate(kv.second.get());
+          c2dResetGLState();
+        }
       gRt->dirty = true;
     }
   }
   auto r = v8::Object::New(iso);
-  setNumbers(iso, r, {{"timerQuery", gHasTimer}, {"pacing", gDiag.pacing}, {"vsyncMs", displayInfo().vsyncMs}, {"sc", gDiag.sc},
-                      {"jsNice", gDiag.jsNice}, {"affinity", gDiag.affinity}, {"adpf", gDiag.adpf}});
-  std::pair<const char*, bool> flags[] = {
-      {"finish", gDiag.finish}, {"query", gDiag.query}, {"noMsaa", gDiag.noMsaa}, {"invalidate", gDiag.invalidate},
-      {"opaqueNoBlend", gDiag.opaqueNoBlend}, {"ring", gDiag.ring}, {"scDefer", gDiag.scDefer}, {"scFast", gDiag.scFast},
-      {"fastDisplay", displayInfo().fast}, {"glThread", gDiag.glThread}, {"scSupported", scSupported()}, {"scActive", scActive()}};
+  setNumbers(iso, r,
+      {{"timerQuery", gHasTimer}, {"pacing", gDiag.pacing}, {"vsyncMs", displayInfo().vsyncMs}, {"sc", gDiag.sc},
+          {"jsNice", gDiag.jsNice}, {"affinity", gDiag.affinity}, {"adpf", gDiag.adpf}});
+  std::pair<const char*, bool> flags[] = {{"finish", gDiag.finish}, {"query", gDiag.query}, {"noMsaa", gDiag.noMsaa},
+      {"invalidate", gDiag.invalidate}, {"opaqueNoBlend", gDiag.opaqueNoBlend}, {"ring", gDiag.ring},
+      {"scDefer", gDiag.scDefer}, {"scFast", gDiag.scFast}, {"fastDisplay", displayInfo().fast},
+      {"glThread", gDiag.glThread}, {"scSupported", scSupported()}, {"scActive", scActive()}};
   for (auto& f : flags) r->Set(ctx, v8str(iso, f.first), v8::Boolean::New(iso, f.second)).Check();
   r->Set(ctx, v8str(iso, "threads"), v8str(iso, thrDescribe())).Check();
   a.GetReturnValue().Set(r);
@@ -159,15 +195,17 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   bool reset = a.Length() > 0 && a[0]->BooleanValue(iso);
   const Stats& t = gStats;
   auto o = v8::Object::New(iso);
-  setNumbers(iso, o, {{"frames", t.frames}, {"composites", t.composites}, {"frameMs", t.frameMs}, {"compositeMs", t.compositeMs},
-                      {"cpuFrame", t.cpuFrame}, {"cpuJs", t.cpuJs}, {"cpuMicro", t.cpuMicro}, {"cpuComposite", t.cpuComposite},
-                      {"threadCpu", cpuMs()}, {"webglRestores", gWebglRestores}, {"renderFrames", t.renderFrames},
-                      {"cpuRender", t.cpuRender}, {"slow8", t.slow8}, {"slow12", t.slow12}, {"wallMax", t.wallMax},
-                      {"canvasSize", t.canvasSize}, {"canvasSameSize", t.canvasSameSize}, {"paced", t.paced}, {"empty", t.empty},
-                      {"lagP50", lagPct(0.5)}, {"lagP90", lagPct(0.9)}, {"lagP99", lagPct(0.99)}});
+  setNumbers(iso, o,
+      {{"frames", t.frames}, {"composites", t.composites}, {"frameMs", t.frameMs}, {"compositeMs", t.compositeMs},
+          {"cpuFrame", t.cpuFrame}, {"cpuJs", t.cpuJs}, {"cpuMicro", t.cpuMicro}, {"cpuComposite", t.cpuComposite},
+          {"threadCpu", cpuMs()}, {"webglRestores", gWebglRestores}, {"renderFrames", t.renderFrames},
+          {"cpuRender", t.cpuRender}, {"slow8", t.slow8}, {"slow12", t.slow12}, {"wallMax", t.wallMax},
+          {"canvasSize", t.canvasSize}, {"canvasSameSize", t.canvasSameSize}, {"paced", t.paced}, {"empty", t.empty},
+          {"lagP50", lagPct(0.5)}, {"lagP90", lagPct(0.9)}, {"lagP99", lagPct(0.99)}});
   v8::HeapStatistics hs;
   iso->GetHeapStatistics(&hs);
-  setNumbers(iso, o, {{"heapUsed", (double)hs.used_heap_size()}, {"gcMinor", gGc.minor}, {"gcMajor", gGc.major}, {"gcMs", gGc.ms}});
+  setNumbers(iso, o,
+      {{"heapUsed", (double)hs.used_heap_size()}, {"gcMinor", gGc.minor}, {"gcMajor", gGc.major}, {"gcMs", gGc.ms}});
 #if V8_MAJOR_VERSION >= 12
   setNumbers(iso, o, {{"heapAllocated", (double)hs.total_allocated_bytes()}});
 #endif
@@ -177,24 +215,35 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   ScStats ss = scStats(reset);
   glq::Stats qs = glq::stats(reset);
   auto dg = v8::Object::New(iso);
-  setNumbers(iso, dg, {{"frames", s.frames}, {"jsMs", s.jsMs}, {"drawFinishMs", s.drawFinishMs}, {"compMs", s.compMs},
-                       {"compFinishMs", s.compFinishMs}, {"swapMs", s.swapMs}, {"gpuDrawMs", s.gpuDrawMs}, {"gpuCompMs", s.gpuCompMs},
-                       {"gpuFrames", s.gpuFrames}, {"invalidated", s.invalidated}, {"unsafe", s.unsafe},
-                       {"glCmds", (double)qs.cmds}, {"glSyncs", (double)qs.syncs}, {"glChunks", (double)qs.chunks}, {"glBytes", (double)qs.bytes},
-                       {"glExecMs", qs.execMs}, {"glWaitMs", qs.waitMs}, {"glFrameWaits", (double)qs.frameWaits},
-                       {"scTxns", ss.txns}, {"scBuffers", ss.buffers}, {"scMs", ss.ms}, {"scForced", ss.releaseWaits}, {"adpfReports", adpfReports()}});
+  setNumbers(iso, dg,
+      {{"frames", s.frames}, {"jsMs", s.jsMs}, {"drawFinishMs", s.drawFinishMs}, {"compMs", s.compMs},
+          {"compFinishMs", s.compFinishMs}, {"swapMs", s.swapMs}, {"gpuDrawMs", s.gpuDrawMs},
+          {"gpuCompMs", s.gpuCompMs}, {"gpuFrames", s.gpuFrames}, {"invalidated", s.invalidated}, {"unsafe", s.unsafe},
+          {"glCmds", (double)qs.cmds}, {"glSyncs", (double)qs.syncs}, {"glChunks", (double)qs.chunks},
+          {"glBytes", (double)qs.bytes}, {"glExecMs", qs.execMs}, {"glWaitMs", qs.waitMs},
+          {"glFrameWaits", (double)qs.frameWaits}, {"scTxns", ss.txns}, {"scBuffers", ss.buffers}, {"scMs", ss.ms},
+          {"scForced", ss.releaseWaits}, {"adpfReports", adpfReports()}});
   o->Set(ctx, v8str(iso, "diag"), dg).Check();
-  if (reset) { gStats = {}; gGc = {}; gDiagStats = {}; }
+  if (reset) {
+    gStats = {};
+    gGc = {};
+    gDiagStats = {};
+  }
   a.GetReturnValue().Set(o);
 }
 
 // Debug: V8 CPU profile of the JS thread (self time by function), for finding hot spots.
 static v8::CpuProfiler* gProfiler = nullptr;
+
 static void H_profStart(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
-  if (!gProfiler) { gProfiler = v8::CpuProfiler::New(iso); gProfiler->SetSamplingInterval(250); }
+  if (!gProfiler) {
+    gProfiler = v8::CpuProfiler::New(iso);
+    gProfiler->SetSamplingInterval(250);
+  }
   gProfiler->StartProfiling(v8str(iso, "p"), true);
 }
+
 static void collect(const v8::CpuProfileNode* n, std::map<std::string, int>& self, v8::Isolate* iso) {
   std::string key = str(iso, n->GetFunctionName());
   if (key.empty()) key = "(anonymous)";
@@ -205,6 +254,7 @@ static void collect(const v8::CpuProfileNode* n, std::map<std::string, int>& sel
   self[key] += n->GetHitCount();
   for (int i = 0; i < n->GetChildrenCount(); i++) collect(n->GetChild(i), self, iso);
 }
+
 static void H_profStop(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   if (!gProfiler) return;
@@ -214,7 +264,10 @@ static void H_profStop(const v8::FunctionCallbackInfo<v8::Value>& a) {
   collect(p->GetTopDownRoot(), self, iso);
   std::vector<std::pair<int, std::string>> v;
   int total = 0;
-  for (auto& kv : self) { v.push_back({kv.second, kv.first}); total += kv.second; }
+  for (auto& kv : self) {
+    v.push_back({kv.second, kv.first});
+    total += kv.second;
+  }
   std::sort(v.rbegin(), v.rend());
   double ms = (p->GetEndTime() - p->GetStartTime()) / 1000.0;
   // self time by script too: three.min.js, dya.js, the prelude, natives (no script), ...
@@ -236,7 +289,7 @@ static void H_profStop(const v8::FunctionCallbackInfo<v8::Value>& a) {
   a.GetReturnValue().Set(v8str(iso, o.str()));
 }
 
-void H_frames(const v8::FunctionCallbackInfo<v8::Value>& a);   // framelog.cc
+void H_frames(const v8::FunctionCallbackInfo<v8::Value>& a);  // framelog.cc
 
 void installDiagFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "stats", H_stats);
@@ -244,14 +297,18 @@ void installDiagFns(v8::Isolate* iso, v8::Local<v8::Object> host) {
   setFn(iso, host, "profStop", H_profStop);
   setFn(iso, host, "diag", H_diag);
   setFn(iso, host, "frames", H_frames);
-  setFn(iso, host, "late", [](const v8::FunctionCallbackInfo<v8::Value>& a) { a.GetReturnValue().Set(v8str(a.GetIsolate(), lateState())); });
+  setFn(iso, host, "late",
+      [](const v8::FunctionCallbackInfo<v8::Value>& a) { a.GetReturnValue().Set(v8str(a.GetIsolate(), lateState())); });
   iso->AddGCPrologueCallback(gcStart);
   iso->AddGCEpilogueCallback(gcEnd);
 }
 
 void diagReset() {
-  if (gProfiler) { gProfiler->Dispose(); gProfiler = nullptr; }
-  for (auto& x : gQueries) x = GpuQuery();   // names of the GL context that is going away
+  if (gProfiler) {
+    gProfiler->Dispose();
+    gProfiler = nullptr;
+  }
+  for (auto& x : gQueries) x = GpuQuery();  // names of the GL context that is going away
   gActiveQuery = -1;
 }
 

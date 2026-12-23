@@ -23,6 +23,7 @@ struct BufInfo {
   std::vector<uint8_t> data;                        // ELEMENT_ARRAY_BUFFER only
   std::unordered_map<uint64_t, uint32_t> maxIndex;  // (type, offset, count) -> largest index
 };
+
 struct Attrib {
   bool enabled = false;
   GLuint buffer = 0;
@@ -33,11 +34,12 @@ struct Attrib {
   GLuint divisor = 0;
   bool normalized = false;
 };
-static const int kMaxAttribs = 16;   // WebGL reports at most this many (getParameter)
+
+static const int kMaxAttribs = 16;  // WebGL reports at most this many (getParameter)
 
 struct WebGL {
   Canvas* canvas = nullptr;
-  GLenum error = GL_NO_ERROR;   // first error found by the binding's own checks (getError reports it first)
+  GLenum error = GL_NO_ERROR;  // first error found by the binding's own checks (getError reports it first)
   GLuint elementBuffer = 0;
   std::unordered_map<GLuint, BufInfo> bufs;
   Attrib attribs[kMaxAttribs];
@@ -68,7 +70,8 @@ struct WebGL {
   bool alpha = false;
 };
 
-extern const GLenum kCaps[8];   // the capabilities WebGL::caps shadows, in its order
+extern const GLenum kCaps[8];  // the capabilities WebGL::caps shadows, in its order
+
 enum { CAP_BLEND = 0, CAP_CULL = 1, CAP_DEPTH = 2, CAP_STENCIL = 3, CAP_SCISSOR = 4, CAP_DITHER = 6 };
 
 // ---- gl_state.cc
@@ -79,14 +82,14 @@ extern WebGL* gCurGL;
 extern int gLastGLId;
 extern WebGL* gLastGL;
 extern v8::Global<v8::FunctionTemplate> gCtxTpl;
-extern v8::Global<v8::ObjectTemplate> gObjTpl;   // WebGLBuffer, WebGLTexture, ... (see wrap)
+extern v8::Global<v8::ObjectTemplate> gObjTpl;  // WebGLBuffer, WebGLTexture, ... (see wrap)
 void applyFramebuffer(WebGL* g);
-void restore(WebGL* g);      // puts the context's shadow state into GL
-void lazyClear(WebGL* g);    // the drawing buffer was presented and must read as cleared
-void setErr(WebGL* g, GLenum e);   // records an error like GL would (the first one until getError reads it)
-Local<v8::Object> wrap(v8::Isolate* iso, GLuint name, int kind);   // a WebGL object holding a GL name
-enum { K_BUFFER = 1, K_TEXTURE, K_PROGRAM, K_SHADER, K_FRAMEBUFFER, K_RENDERBUFFER, K_LOCATION };
+void restore(WebGL* g);           // puts the context's shadow state into GL
+void lazyClear(WebGL* g);         // the drawing buffer was presented and must read as cleared
+void setErr(WebGL* g, GLenum e);  // records an error like GL would (the first one until getError reads it)
+Local<v8::Object> wrap(v8::Isolate* iso, GLuint name, int kind);  // a WebGL object holding a GL name
 
+enum { K_BUFFER = 1, K_TEXTURE, K_PROGRAM, K_SHADER, K_FRAMEBUFFER, K_RENDERBUFFER, K_LOCATION };
 
 // The WebGL context of a call: from the receiver (a context object holds its canvas id) or, for
 // extension functions, from the function's data; null when the canvas is gone.
@@ -99,13 +102,14 @@ inline WebGL* glOf(const FunctionCallbackInfo<Value>& a) {
     if (!idv->IsInt32()) return nullptr;
   }
   int id = idv.As<v8::Int32>()->Value();
-  if (id == gLastGLId) return gLastGL;   // the same context as the last call (no canvas lookup)
+  if (id == gLastGLId) return gLastGL;  // the same context as the last call (no canvas lookup)
   Canvas* c = canvasById(id);
   if (!c || c->kind != CanvasKind::WebGL || !c->ctx) return nullptr;
   gLastGLId = id;
   gLastGL = (WebGL*)c->ctx;
   return gLastGL;
 }
+
 // The context for a WebGL call, with its GL state current; null (the call does nothing) when
 // there is none.
 inline WebGL* G(const FunctionCallbackInfo<Value>& a) {
@@ -114,6 +118,7 @@ inline WebGL* G(const FunctionCallbackInfo<Value>& a) {
   if (gGLOwner != GL_OWNER_WEBGL || gCurGL != g) restore(g);
   return g;
 }
+
 #define CTX auto ctx = a.GetIsolate()->GetCurrentContext()
 #define I(n) ((GLint)num(ctx, a[n]))
 #define U(n) ((GLuint)(int64_t)num(ctx, a[n]))
@@ -126,6 +131,7 @@ inline GLuint unwrap(Local<Value> v) {
   if (o->InternalFieldCount() < 2) return 0;
   return o->GetInternalField(0).As<v8::Value>().As<v8::Uint32>()->Value();
 }
+
 inline GLint unwrapLoc(Local<Value> v) {
   if (!v->IsObject()) return -1;
   auto o = v.As<v8::Object>();
@@ -134,7 +140,11 @@ inline GLint unwrapLoc(Local<Value> v) {
 }
 
 // The bytes an ArrayBuffer(View) argument covers (valid during the call).
-struct Bytes { const void* p = nullptr; size_t n = 0; };
+struct Bytes {
+  const void* p = nullptr;
+  size_t n = 0;
+};
+
 bool viewBytes(Local<Value> v, Bytes* b);
 
 // Drawing into the drawing buffer (not into a framebuffer object) changes what is shown.
@@ -150,17 +160,21 @@ inline void drew(WebGL* g) {
 bool checkDrawArrays(WebGL* g, GLint first, GLsizei count, GLsizei instances);
 bool checkDrawElements(WebGL* g, GLsizei count, GLenum type, int64_t offset, GLsizei instances);
 int typeSize(GLenum type);
-int64_t offsetOf(double d);   // a byte offset from the page; NaN and values no buffer can hold become -1
+int64_t offsetOf(double d);  // a byte offset from the page; NaN and values no buffer can hold become -1
 bool pixelBytes(GLenum format, GLenum type, GLsizei w, GLsizei h, int align, size_t* need);
 bool viewMatchesType(Local<Value> v, GLenum type);
-constexpr size_t kMaxUpload = (size_t)256 << 20;   // a single texture/buffer upload larger than this is refused
+constexpr size_t kMaxUpload = (size_t)256 << 20;  // a single texture/buffer upload larger than this is refused
 
 // ---- the methods each file implements, collected by installWebGL
-struct FnEntry { const char* name; v8::FunctionCallback fn; };
+struct FnEntry {
+  const char* name;
+  v8::FunctionCallback fn;
+};
+
 using FnList = std::vector<FnEntry>;
-FnList textureFns();   // gl_texture.cc
-FnList uniformFns();   // gl_uniform.cc
-FnList queryFns();     // gl_query.cc
+FnList textureFns();                 // gl_texture.cc
+FnList uniformFns();                 // gl_uniform.cc
+FnList queryFns();                   // gl_query.cc
 void textureReset();                 // the GL context is going away
 void textureForget(GLuint texture);  // a texture was deleted
 

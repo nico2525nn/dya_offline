@@ -14,8 +14,18 @@
 
 namespace rt {
 
-struct PcmBuffer { int rate = 48000, channels = 2; std::vector<float> data; size_t frames = 0; };
-struct Voice { int id; std::shared_ptr<PcmBuffer> buf; double pos, end, step; float gain; };
+struct PcmBuffer {
+  int rate = 48000, channels = 2;
+  std::vector<float> data;
+  size_t frames = 0;
+};
+
+struct Voice {
+  int id;
+  std::shared_ptr<PcmBuffer> buf;
+  double pos, end, step;
+  float gain;
+};
 
 static std::mutex gMu;
 static std::map<int, std::shared_ptr<PcmBuffer>> gBuffers;
@@ -38,8 +48,9 @@ static aaudio_data_callback_result_t mix(AAudioStream*, void*, void* out, int32_
       float t = (float)(v.pos - i0);
       size_t i1 = std::min(i0 + 1, b.frames - 1);
       float l, r;
-      if (b.channels == 1) { l = r = d[i0] + (d[i1] - d[i0]) * t; }
-      else {
+      if (b.channels == 1) {
+        l = r = d[i0] + (d[i1] - d[i0]) * t;
+      } else {
         l = d[i0 * 2] + (d[i1 * 2] - d[i0 * 2]) * t;
         r = d[i0 * 2 + 1] + (d[i1 * 2 + 1] - d[i0 * 2 + 1]) * t;
       }
@@ -48,8 +59,9 @@ static aaudio_data_callback_result_t mix(AAudioStream*, void*, void* out, int32_
       v.pos += v.step;
     }
   }
-  gVoices.erase(std::remove_if(gVoices.begin(), gVoices.end(), [](const Voice& v) { return v.pos >= v.end; }), gVoices.end());
-  for (int32_t i = 0; i < frames * 2; i++) o[i] = std::max(-1.0f, std::min(1.0f, o[i]));   // the destination clips
+  gVoices.erase(
+      std::remove_if(gVoices.begin(), gVoices.end(), [](const Voice& v) { return v.pos >= v.end; }), gVoices.end());
+  for (int32_t i = 0; i < frames * 2; i++) o[i] = std::max(-1.0f, std::min(1.0f, o[i]));  // the destination clips
   return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
@@ -66,7 +78,10 @@ static void openStream() {
   AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
   AAudioStreamBuilder_setDataCallback(b, mix, nullptr);
   AAudioStreamBuilder_setErrorCallback(b, errorCb, nullptr);
-  if (AAudioStreamBuilder_openStream(b, &gStream) != AAUDIO_OK) { gStream = nullptr; LOGW("AAudio open failed"); }
+  if (AAudioStreamBuilder_openStream(b, &gStream) != AAUDIO_OK) {
+    gStream = nullptr;
+    LOGW("AAudio open failed");
+  }
   AAudioStreamBuilder_delete(b);
   if (gStream) {
     gOutRate = AAudioStream_getSampleRate(gStream);
@@ -89,7 +104,7 @@ void audioReset() {
   gAudioGen++;
   if (gStream) {
     AAudioStream_requestStop(gStream);
-    AAudioStream_close(gStream);   // waits for a running callback
+    AAudioStream_close(gStream);  // waits for a running callback
     gStream = nullptr;
   }
   gReopen = false;
@@ -102,8 +117,10 @@ void audioPause(bool paused) {
   std::lock_guard<std::mutex> lk(gMu);
   gPaused = paused;
   if (!gStream) return;
-  if (paused) AAudioStream_requestPause(gStream);
-  else AAudioStream_requestStart(gStream);
+  if (paused)
+    AAudioStream_requestPause(gStream);
+  else
+    AAudioStream_requestStart(gStream);
 }
 
 static void ensureStream() {
@@ -119,13 +136,17 @@ static void A_rate(const v8::FunctionCallbackInfo<v8::Value>& a) {
   ensureStream();
   a.GetReturnValue().Set(gOutRate);
 }
+
 // audioBufferInfo(id) -> [length (frames at the context rate), channels] or null
 static void A_info(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   int id = (int)num(iso->GetCurrentContext(), a[0]);
   std::lock_guard<std::mutex> lk(gMu);
   auto it = gBuffers.find(id);
-  if (it == gBuffers.end()) { a.GetReturnValue().SetNull(); return; }
+  if (it == gBuffers.end()) {
+    a.GetReturnValue().SetNull();
+    return;
+  }
   auto arr = v8::Array::New(iso, 3);
   auto ctx = iso->GetCurrentContext();
   auto& b = *it->second;
@@ -134,6 +155,7 @@ static void A_info(const v8::FunctionCallbackInfo<v8::Value>& a) {
   arr->Set(ctx, 2, v8::Integer::New(iso, b.rate)).Check();
   a.GetReturnValue().Set(arr);
 }
+
 // audioPlay(bufferId, offsetSec, durationSec|-1, gain) -> voice id
 static void A_play(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto ctx = a.GetIsolate()->GetCurrentContext();
@@ -143,7 +165,10 @@ static void A_play(const v8::FunctionCallbackInfo<v8::Value>& a) {
   float gain = (float)num(ctx, a[3], 1);
   std::lock_guard<std::mutex> lk(gMu);
   auto it = gBuffers.find(id);
-  if (it == gBuffers.end()) { a.GetReturnValue().Set(0); return; }
+  if (it == gBuffers.end()) {
+    a.GetReturnValue().Set(0);
+    return;
+  }
   auto b = it->second;
   Voice v;
   v.id = gNextVoice++;
@@ -155,24 +180,30 @@ static void A_play(const v8::FunctionCallbackInfo<v8::Value>& a) {
   if (b->frames > 0 && v.pos < v.end) gVoices.push_back(v);
   a.GetReturnValue().Set(v.id);
 }
+
 static void A_stop(const v8::FunctionCallbackInfo<v8::Value>& a) {
   int id = (int)num(a.GetIsolate()->GetCurrentContext(), a[0]);
   std::lock_guard<std::mutex> lk(gMu);
-  gVoices.erase(std::remove_if(gVoices.begin(), gVoices.end(), [id](const Voice& v) { return v.id == id; }), gVoices.end());
+  gVoices.erase(
+      std::remove_if(gVoices.begin(), gVoices.end(), [id](const Voice& v) { return v.id == id; }), gVoices.end());
 }
+
 static void A_gain(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto ctx = a.GetIsolate()->GetCurrentContext();
   int id = (int)num(ctx, a[0]);
   float g = (float)num(ctx, a[1], 1);
   std::lock_guard<std::mutex> lk(gMu);
-  for (auto& v : gVoices) if (v.id == id) v.gain = g;
+  for (auto& v : gVoices)
+    if (v.id == id) v.gain = g;
 }
+
 // audioActive(voiceId) -> still playing
 static void A_active(const v8::FunctionCallbackInfo<v8::Value>& a) {
   int id = (int)num(a.GetIsolate()->GetCurrentContext(), a[0]);
   std::lock_guard<std::mutex> lk(gMu);
   bool on = false;
-  for (auto& v : gVoices) if (v.id == id) on = true;
+  for (auto& v : gVoices)
+    if (v.id == id) on = true;
   a.GetReturnValue().Set(on);
 }
 
@@ -188,9 +219,9 @@ void installAudio(v8::Isolate* iso, v8::Local<v8::Object> host) {
 }  // namespace rt
 
 // Decoded PCM from Java (Host.decodeAudio -> MediaCodec): interleaved 16-bit samples.
-extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nAudioPcm(JNIEnv* e, jclass, jint id, jint gen, jshortArray pcm,
-                                                                                 jint rate, jint channels) {
-  if (gen != rt::gAudioGen) return;   // decoded for a page that has ended
+extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nAudioPcm(
+    JNIEnv* e, jclass, jint id, jint gen, jshortArray pcm, jint rate, jint channels) {
+  if (gen != rt::gAudioGen) return;  // decoded for a page that has ended
   auto b = std::make_shared<rt::PcmBuffer>();
   b->rate = rate;
   b->channels = channels == 1 ? 1 : 2;
@@ -201,7 +232,10 @@ extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nAudioPcm
     // keep the first two channels
     size_t frames = n / channels;
     b->data.resize(frames * 2);
-    for (size_t i = 0; i < frames; i++) { b->data[i * 2] = s[i * channels] / 32768.f; b->data[i * 2 + 1] = s[i * channels + 1] / 32768.f; }
+    for (size_t i = 0; i < frames; i++) {
+      b->data[i * 2] = s[i * channels] / 32768.f;
+      b->data[i * 2 + 1] = s[i * channels + 1] / 32768.f;
+    }
     b->frames = frames;
   } else {
     b->data.resize(n);

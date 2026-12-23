@@ -20,7 +20,10 @@ static bool readFile(const std::string& path, std::string* out) {
   int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) return false;
   struct stat st;
-  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > (256 << 20)) { close(fd); return false; }
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > (256 << 20)) {
+    close(fd);
+    return false;
+  }
   out->resize((size_t)st.st_size);
   size_t got = 0;
   while (got < out->size()) {
@@ -29,13 +32,17 @@ static bool readFile(const std::string& path, std::string* out) {
     got += (size_t)r;
   }
   close(fd);
-  if (got != out->size()) { out->clear(); return false; }
+  if (got != out->size()) {
+    out->clear();
+    return false;
+  }
   return true;
 }
 
 // Rejects anything that could leave the site directory (the prelude only passes relative paths).
 static bool safeRel(const std::string& rel) {
-  if (rel.empty() || rel[0] == '/' || rel.find("..") != std::string::npos || rel.find('\0') != std::string::npos) return false;
+  if (rel.empty() || rel[0] == '/' || rel.find("..") != std::string::npos || rel.find('\0') != std::string::npos)
+    return false;
   return true;
 }
 
@@ -55,6 +62,7 @@ static bool readGameFile(const std::string& rel, std::string* out) {
 
 // Method IDs of Host's static callbacks, looked up once (name and sig are literals)
 static std::map<const char*, jmethodID> gMethods;
+
 static jmethodID hostMethod(JNIEnv* e, const char* name, const char* sig) {
   auto it = gMethods.find(name);
   if (it != gMethods.end()) return it->second;
@@ -82,29 +90,44 @@ static void H_log(const v8::FunctionCallbackInfo<v8::Value>& a) {
   if (!gDebugLog) return;
   int lvl = (int)num(iso->GetCurrentContext(), a[0], 0);
   std::string m = str(iso, a[1]);
-  __android_log_print(lvl >= 2 ? ANDROID_LOG_ERROR : lvl == 1 ? ANDROID_LOG_WARN : ANDROID_LOG_INFO, "DYAJS", "%s", m.c_str());
+  __android_log_print(lvl >= 2   ? ANDROID_LOG_ERROR
+                      : lvl == 1 ? ANDROID_LOG_WARN
+                                 : ANDROID_LOG_INFO,
+      "DYAJS", "%s", m.c_str());
 }
+
 static void H_now(const v8::FunctionCallbackInfo<v8::Value>& a) { a.GetReturnValue().Set(monoMs() - gRt->t0); }
+
 static void H_wallNow(const v8::FunctionCallbackInfo<v8::Value>& a) {
-  timespec t; clock_gettime(CLOCK_REALTIME, &t); a.GetReturnValue().Set(t.tv_sec * 1000.0 + t.tv_nsec / 1e6);
+  timespec t;
+  clock_gettime(CLOCK_REALTIME, &t);
+  a.GetReturnValue().Set(t.tv_sec * 1000.0 + t.tv_nsec / 1e6);
 }
 
 // Script loading: synchronous read of a stored game file (relative to the game directory).
 static void H_readText(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   std::string rel = str(iso, a[0]), s;
-  if (!readGameFile(rel, &s)) { a.GetReturnValue().SetNull(); return; }
+  if (!readGameFile(rel, &s)) {
+    a.GetReturnValue().SetNull();
+    return;
+  }
   if (s.size() >= 3 && (uint8_t)s[0] == 0xEF && (uint8_t)s[1] == 0xBB && (uint8_t)s[2] == 0xBF) s.erase(0, 3);
   a.GetReturnValue().Set(v8str(iso, s));
 }
+
 static void H_readBinary(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   std::string rel = str(iso, a[0]), s;
-  if (!readGameFile(rel, &s)) { a.GetReturnValue().SetNull(); return; }
+  if (!readGameFile(rel, &s)) {
+    a.GetReturnValue().SetNull();
+    return;
+  }
   auto ab = v8::ArrayBuffer::New(iso, s.size());
   memcpy(abData(ab), s.data(), s.size());
   a.GetReturnValue().Set(ab);
 }
+
 static void H_eval(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   a.GetReturnValue().Set(runScript(str(iso, a[0]), str(iso, a[1])));
@@ -123,6 +146,7 @@ static jbyteArray newBytes(JNIEnv* e, const void* data, size_t n) {
   e->SetByteArrayRegion(b, 0, (jsize)n, (const jbyte*)data);
   return b;
 }
+
 static jbyteArray bytesOf(JNIEnv* e, v8::Isolate* iso, v8::Local<v8::Value> v) {
   if (v->IsArrayBuffer()) {
     auto ab = v.As<v8::ArrayBuffer>();
@@ -146,26 +170,30 @@ static void H_readFileAsync(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
   std::string rel = str(iso, a[1]);
-  if (!safeRel(rel)) rel = "\x01";   // Java answers 404 for this
+  if (!safeRel(rel)) rel = "\x01";  // Java answers 404 for this
   jstring p = jstr(e, rel);
   callHost("readFileAsync", "(ILjava/lang/String;)V", (jint)num(iso->GetCurrentContext(), a[0]), p);
   e->DeleteLocalRef(p);
 }
+
 // HTTP(S) to the allowed online hosts: Host.http(id, method, url, headers "k: v\n...", body|null, credentials)
 static void H_http(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
   jbyteArray body = a[4]->IsNullOrUndefined() ? nullptr : bytesOf(e, iso, a[4]);
-  if (!body && !a[4]->IsNullOrUndefined()) {   // never sent without its body
+  if (!body && !a[4]->IsNullOrUndefined()) {  // never sent without its body
     iso->ThrowException(v8::Exception::RangeError(v8str(iso, "the request body is too large")));
     return;
   }
   jstring m = jstr(e, str(iso, a[1])), u = jstr(e, str(iso, a[2])), h = jstr(e, str(iso, a[3]));
-  callHost("http", "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ)V", (jint)num(iso->GetCurrentContext(), a[0]), m, u, h, body,
-           (jboolean)a[5]->BooleanValue(iso));
-  e->DeleteLocalRef(m); e->DeleteLocalRef(u); e->DeleteLocalRef(h);
+  callHost("http", "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ)V",
+      (jint)num(iso->GetCurrentContext(), a[0]), m, u, h, body, (jboolean)a[5]->BooleanValue(iso));
+  e->DeleteLocalRef(m);
+  e->DeleteLocalRef(u);
+  e->DeleteLocalRef(h);
   if (body) e->DeleteLocalRef(body);
 }
+
 static void H_decodeImage(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
@@ -173,6 +201,7 @@ static void H_decodeImage(const v8::FunctionCallbackInfo<v8::Value>& a) {
   callHost("decodeImage", "(I[B)V", (jint)num(iso->GetCurrentContext(), a[0]), b);
   if (b) e->DeleteLocalRef(b);
 }
+
 static void H_wsOpen(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
@@ -180,6 +209,7 @@ static void H_wsOpen(const v8::FunctionCallbackInfo<v8::Value>& a) {
   callHost("wsOpen", "(ILjava/lang/String;)V", (jint)num(iso->GetCurrentContext(), a[0]), u);
   e->DeleteLocalRef(u);
 }
+
 static void H_wsSend(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
@@ -187,31 +217,41 @@ static void H_wsSend(const v8::FunctionCallbackInfo<v8::Value>& a) {
   callHost("wsSend", "(ILjava/lang/String;)V", (jint)num(iso->GetCurrentContext(), a[0]), d);
   e->DeleteLocalRef(d);
 }
+
 static void H_wsClose(const v8::FunctionCallbackInfo<v8::Value>& a) {
   callHost("wsClose", "(I)V", (jint)num(a.GetIsolate()->GetCurrentContext(), a[0]));
 }
+
 static void H_saveCookies(const v8::FunctionCallbackInfo<v8::Value>& a) {
   JNIEnv* e = env();
   jstring s = jstr(e, str(a.GetIsolate(), a[0]));
   callHost("saveCookies", "(Ljava/lang/String;)V", s);
   e->DeleteLocalRef(s);
 }
+
 static void H_navigate(const v8::FunctionCallbackInfo<v8::Value>& a) {
   JNIEnv* e = env();
   jstring s = jstr(e, str(a.GetIsolate(), a[0]));
   callHost("navigate", "(Ljava/lang/String;)V", s);
   e->DeleteLocalRef(s);
 }
+
 // Blocking dialogs, like the WebView's: kind 0 alert, 1 confirm, 2 prompt.
 static void H_dialog(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
   jstring msg = jstr(e, str(iso, a[1])), def = jstr(e, a[2]->IsNullOrUndefined() ? "" : str(iso, a[2]));
   jmethodID m = hostMethod(e, "dialog", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
-  jstring r = !m ? nullptr : (jstring)e->CallStaticObjectMethod(gRt->host, m, (jint)num(iso->GetCurrentContext(), a[0]), msg, def);
+  jstring r =
+      !m ? nullptr
+         : (jstring)e->CallStaticObjectMethod(gRt->host, m, (jint)num(iso->GetCurrentContext(), a[0]), msg, def);
   if (javaThrew(e, "dialog")) r = nullptr;
-  if (r) a.GetReturnValue().Set(v8str(iso, fromJ(e, r))); else a.GetReturnValue().SetNull();
-  e->DeleteLocalRef(msg); e->DeleteLocalRef(def);
+  if (r)
+    a.GetReturnValue().Set(v8str(iso, fromJ(e, r)));
+  else
+    a.GetReturnValue().SetNull();
+  e->DeleteLocalRef(msg);
+  e->DeleteLocalRef(def);
   if (r) e->DeleteLocalRef(r);
 }
 
@@ -223,6 +263,7 @@ static void H_canvasCreate(const v8::FunctionCallbackInfo<v8::Value>& a) {
   gRt->canvases[id] = std::move(c);
   a.GetReturnValue().Set(id);
 }
+
 static void H_canvasSize(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto ctx = a.GetIsolate()->GetCurrentContext();
   Canvas* c = canvasById((int)num(ctx, a[0]));
@@ -240,52 +281,81 @@ static void H_canvasSize(const v8::FunctionCallbackInfo<v8::Value>& a) {
   c->h = h;
   if (c->kind != CanvasKind::None) {
     canvasAllocate(c);
-    if (c->kind == CanvasKind::WebGL) webglBeginCanvasUse(c);
-    else c2dResetGLState();
+    if (c->kind == CanvasKind::WebGL)
+      webglBeginCanvasUse(c);
+    else
+      c2dResetGLState();
     gRt->dirty = true;
   }
 }
+
 // A canvas' context (2D or WebGL state) and GL resources.
 static void freeCanvas(Canvas* c) {
   canvasFree(c);
-  if (c->kind == CanvasKind::C2D) c2dDestroy(c->ctx);
-  else if (c->kind == CanvasKind::WebGL) webglDestroy(c->ctx);
+  if (c->kind == CanvasKind::C2D)
+    c2dDestroy(c->ctx);
+  else if (c->kind == CanvasKind::WebGL)
+    webglDestroy(c->ctx);
   c->ctx = nullptr;
 }
+
 // canvasFree(id): the canvas element was collected (FinalizationRegistry in the prelude)
 static void H_canvasFree(const v8::FunctionCallbackInfo<v8::Value>& a) {
   int id = (int)num(a.GetIsolate()->GetCurrentContext(), a[0]);
   Canvas* c = canvasById(id);
   if (!c) return;
-  for (auto& l : gRt->layers) if (l.canvas == id) return;   // still shown
+  for (auto& l : gRt->layers)
+    if (l.canvas == id) return;  // still shown
   freeCanvas(c);
   gRt->canvases.erase(id);
 }
+
 // getContext(canvasId, '2d'|'webgl') -> native context object (or null)
 static void H_getContext(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   auto ctx = iso->GetCurrentContext();
   Canvas* c = canvasById((int)num(ctx, a[0]));
   std::string kind = str(iso, a[1]);
-  if (!c) { a.GetReturnValue().SetNull(); return; }
+  if (!c) {
+    a.GetReturnValue().SetNull();
+    return;
+  }
   if (kind == "2d") {
-    if (c->kind == CanvasKind::WebGL) { a.GetReturnValue().SetNull(); return; }
-    if (c->kind == CanvasKind::None) { c->kind = CanvasKind::C2D; canvasAllocate(c); c->ctx = c2dCreate(c); }
+    if (c->kind == CanvasKind::WebGL) {
+      a.GetReturnValue().SetNull();
+      return;
+    }
+    if (c->kind == CanvasKind::None) {
+      c->kind = CanvasKind::C2D;
+      canvasAllocate(c);
+      c->ctx = c2dCreate(c);
+    }
   } else if (kind == "webgl" || kind == "experimental-webgl") {
-    if (c->kind == CanvasKind::C2D) { a.GetReturnValue().SetNull(); return; }
-    if (c->kind == CanvasKind::None) { c->kind = CanvasKind::WebGL; canvasAllocate(c); c->ctx = webglCreate(c); }
+    if (c->kind == CanvasKind::C2D) {
+      a.GetReturnValue().SetNull();
+      return;
+    }
+    if (c->kind == CanvasKind::None) {
+      c->kind = CanvasKind::WebGL;
+      canvasAllocate(c);
+      c->ctx = webglCreate(c);
+    }
   } else {
     a.GetReturnValue().SetNull();
     return;
   }
   a.GetReturnValue().Set(true);
 }
+
 // The compositor's layer list in CSS pixels, bottom to top: [canvasId, x, y, w, h, ...]
 static void H_setLayers(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto ctx = a.GetIsolate()->GetCurrentContext();
   if (!a[0]->IsArray()) return;
   auto arr = a[0].As<v8::Array>();
-  for (auto& l : gRt->layers) { Canvas* c = canvasById(l.canvas); if (c) c->inLayers = false; }
+  for (auto& l : gRt->layers) {
+    Canvas* c = canvasById(l.canvas);
+    if (c) c->inLayers = false;
+  }
   gRt->layers.clear();
   for (uint32_t i = 0; i + 4 < arr->Length(); i += 5) {
     Layer l;
@@ -301,11 +371,16 @@ static void H_setLayers(const v8::FunctionCallbackInfo<v8::Value>& a) {
   gRt->layersChanged = true;
   gRt->dirty = true;
 }
+
 static void H_imageInfo(const v8::FunctionCallbackInfo<v8::Value>& a) {
   Image* im = imageById((int)num(a.GetIsolate()->GetCurrentContext(), a[0]));
-  if (!im) { a.GetReturnValue().SetNull(); return; }
+  if (!im) {
+    a.GetReturnValue().SetNull();
+    return;
+  }
   a.GetReturnValue().Set(im->w * 65536 + im->h);
 }
+
 static void H_imageFree(const v8::FunctionCallbackInfo<v8::Value>& a) {
   int id = (int)num(a.GetIsolate()->GetCurrentContext(), a[0]);
   Image* im = imageById(id);
@@ -313,11 +388,13 @@ static void H_imageFree(const v8::FunctionCallbackInfo<v8::Value>& a) {
   if (im->premulTex) glDeleteTextures(1, &im->premulTex);
   gRt->images.erase(id);
 }
+
 static void H_randomBytes(const v8::FunctionCallbackInfo<v8::Value>& a) {
   if (!a[0]->IsArrayBufferView()) return;
   auto v = a[0].As<v8::ArrayBufferView>();
   arc4random_buf(viewData(v), v->ByteLength());
 }
+
 static void H_decodeAudio(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   JNIEnv* e = env();
@@ -325,6 +402,7 @@ static void H_decodeAudio(const v8::FunctionCallbackInfo<v8::Value>& a) {
   callHost("decodeAudio", "(II[B)V", (jint)num(iso->GetCurrentContext(), a[0]), (jint)gAudioGen.load(), b);
   if (b) e->DeleteLocalRef(b);
 }
+
 static void H_webglSetAlpha(const v8::FunctionCallbackInfo<v8::Value>& a) {
   Canvas* c = canvasById((int)num(a.GetIsolate()->GetCurrentContext(), a[0]));
   if (!c) return;
@@ -335,9 +413,13 @@ static void H_webglSetAlpha(const v8::FunctionCallbackInfo<v8::Value>& a) {
   canvasAllocate(c);
   webglBeginCanvasUse(c);
 }
+
 static void H_utf8Decode(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
-  if (!a[0]->IsArrayBufferView() && !a[0]->IsArrayBuffer()) { a.GetReturnValue().Set(v8str(iso, "")); return; }
+  if (!a[0]->IsArrayBufferView() && !a[0]->IsArrayBuffer()) {
+    a.GetReturnValue().Set(v8str(iso, ""));
+    return;
+  }
   std::string tmp;
   if (a[0]->IsArrayBuffer()) {
     auto ab = a[0].As<v8::ArrayBuffer>();
@@ -349,6 +431,7 @@ static void H_utf8Decode(const v8::FunctionCallbackInfo<v8::Value>& a) {
   }
   a.GetReturnValue().Set(v8str(iso, tmp));
 }
+
 static void H_utf8Encode(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   std::string s = str(iso, a[0]);
