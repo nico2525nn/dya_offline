@@ -63,7 +63,7 @@ online lobby). Only the members below were touched.
   the page asks for (`pictures.cc`, decoded ahead on other threads). A start that ended before the page
   had loaded leaves the file `starting` behind; the next one then takes nothing from there.
   `tools/lab/boot.py` shows the timeline.
-- One JS/GL thread with a Looper; Choreographer drives requestAnimationFrame. Each canvas is a
+- One JS/GL thread with a Looper; Android's native Choreographer drives requestAnimationFrame. Each canvas is a
   GL framebuffer; at the end of a frame the WebGL canvas and the 2D canvas are composited onto
   one SurfaceView surface the way the WebView's compositor stacks them.
 - DOM/BOM objects are a small JavaScript prelude (`js/`, one asset in the APK) over native functions;
@@ -82,10 +82,10 @@ Under `android/app/src/main`:
   are those of its output).
 - `cpp/`: `host.cc` (life cycle, JNI entry points), `host_fns.cc` (the `__host` functions),
   `host_diag.cc` (measurements), `js_util.cc` (conversions, calls into the prelude), `present.cc`
-  (frames, pacing, composition), `latestart.cc` (when frames start), `finger.cc`
+  (frames, pacing, composition), `frameloop.cc` (vsyncs), `latestart.cc` (when frames start), `finger.cc`
   over `finger.h` (where the finger will be), `framelog.cc` (when frames are shown), shared through
   `runtime.h`. WebGL: `gl_binding.cc` and
-  `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`). Canvas 2D: `canvas2d.cc`
+  `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`), `gl_replay.cc` (draws repeated). Canvas 2D: `canvas2d.cc`
   (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`) and `c2d_list.h` (what a canvas shows, and
   what of it changed). `glq.h` is generated
   (`tools/glqgen.py`); the rest is formatted with `clang-format` (`cpp/.clang-format`).
@@ -102,8 +102,15 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
 ### Threads and frames
 
 - **dya-js** (Java HandlerThread, Looper): V8, the prelude, all WebGL/Canvas2D GL calls (its own
-  EGL context on a pbuffer), timers, input. Choreographer on this thread runs
-  requestAnimationFrame callbacks with the vsync time.
+  EGL context on a pbuffer), timers, input. The thread's looper also serves AChoreographer (`frameloop.cc`), so a
+  frame runs without a line of Java; Java's Choreographer cost a message, locks and interpreted calls for each vsync.
+- three.js as the game has it asks for some 360 WebGL calls to draw 25 objects of which only matrices differ from
+  the frame before. `74-three.js` keeps what each object's draw was made of (materials, geometry, lights, render
+  state) and while nothing of it changed only computes the matrices, in three.js' own arithmetic, and hands them to
+  `gl_replay.cc`, which repeats the recorded draws and gives GL what differs from one to the next. Whatever it
+  does not know (an effect, a new object, a changed material) goes through three.js' renderer, and is recorded for the
+  next frame. `73-mixer.js` does the same for animations: an action finds its place among the key times once for
+  all its 70 tracks. Both give the same matrices as three.js, bit for bit.
 - Composition depends on the GPU (chosen from `GL_RENDERER` at start):
   - **SurfaceControl layers (`sc.cc`)**: Android 10 and later. Each canvas' buffer goes to SurfaceFlinger as
     a layer of its own; nothing is composed or swapped here. Where the panel is mounted turned against
@@ -252,6 +259,16 @@ composition on the GPU where it has timer queries (Adreno; not Mali).
 
 `boot.py` prints where the time of a start goes, also of a release build: the runtime writes its timeline
 to logcat when `log.tag.DYATIME` asks for it (`BootTrace.java`, `boottrace.cc`).
+
+`bench.py` compares builds at bat: start, CPU per thread, memory. `cpuprof.py` samples the JS thread and tells
+the time by library, by our function, by JavaScript function and by what those call; `EV=raw-stall-frontend:u` samples
+the waits for instructions instead. They, `latency.py` and `perf.py` tap blindly only when the game is on top: the
+question of Play Protect whether to send the app to Google is answered with no.
+
+About half of the JS thread's cycles are such waits: a frame runs through much code (the GL driver, V8, the page's
+two functions of 180 KB) rather than through long loops. So what counts is fewer calls, and code that lies
+together: `cpp/hot.order` (made by `order.py`) tells the linker which functions a frame runs, and V8 is built
+for what the game uses of it (`tools/v8-profile`).
 
 `latency.py` measures how far the bat lags behind the finger: a virtual touch panel (the device's
 `hid` command, so touches take the real way through the kernel) moves up and down, the runtime logs
