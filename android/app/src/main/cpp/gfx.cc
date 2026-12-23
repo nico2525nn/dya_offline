@@ -419,6 +419,7 @@ GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs) {
         webglRestoreState();
         allocShow(c, b, false);
       }
+      scOutdateFence();
       if (direct) {
         c2dDraw(c, next);
         b.copyOf = 0;

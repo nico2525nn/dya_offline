@@ -16,6 +16,7 @@
 #include <functional>
 #include <mutex>
 #include <type_traits>
+#include <utility>
 
 #include "rt.h"
 #include <EGL/eglext.h>
@@ -233,6 +234,23 @@ static int frameFence() {
   return -1;
 }
 
+// The fence of the 3D scene, made when the GPU got it: often nothing is drawn after it, and the frame then
+// takes one submission instead of two.
+static int gEarlyFence = -1;
+
+void scOutdateFence() {
+  if (gEarlyFence >= 0) close(gEarlyFence);
+  gEarlyFence = -1;
+}
+
+void scEarlyFlush() {
+  scOutdateFence();
+  if (glq::direct() && pCreateSync && pDupFence)
+    gEarlyFence = frameFence();
+  else
+    glFlush();
+}
+
 static double nowMs() {
   timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -319,8 +337,8 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers) {
     }
     // after the frame's GL work: on the GL thread when GL runs there
     int64_t vsync = gDiag.scTimeline ? gVsyncId : 0;
-    auto apply = [t, p, vsync, bufs = std::move(bufs)] {
-      int fence = bufs.empty() ? -1 : frameFence();
+    auto apply = [t, p, vsync, early = std::exchange(gEarlyFence, -1), bufs = std::move(bufs)] {
+      int fence = early >= 0 ? early : bufs.empty() ? -1 : frameFence();
       for (auto& b : bufs) {
         F.setBuffer(t, b.sc, b.ahb, fence >= 0 ? dup(fence) : -1);
         AHardwareBuffer_release(b.ahb);

@@ -167,6 +167,7 @@ static void presentLayers(CompFrame& f) {
 
 // Shows the visible canvases as they are now.
 void composite() {
+  if (gWebglDrew) scOutdateFence();
   gWebglDrew = false;  // goes with the frame
   if (!compHasWindow()) return;
   double t0 = monoMs();

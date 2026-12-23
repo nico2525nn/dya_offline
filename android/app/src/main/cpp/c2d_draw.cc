@@ -388,7 +388,7 @@ static void drew(Canvas2D* c) {
   if (gWebglDrew) {
     if (gDiag.earlyFlush && scActive()) {
       webglLeaving();
-      glFlush();
+      scEarlyFlush();
     }
     gWebglDrew = false;
   }

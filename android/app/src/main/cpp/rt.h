@@ -219,6 +219,9 @@ bool scSetWindow(ANativeWindow* win);  // creates (or with nullptr tears down) t
 std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers);
 void scSetVsync(int64_t id, double time);  // the frame's vsync: id (0: none) and time (ms)
 
+void scEarlyFlush();    // the GPU starts on what was drawn so far, which may be all of the frame
+void scOutdateFence();  // something the frame shows is drawn after that
+
 struct ScStats {
   double txns = 0, buffers = 0, ms = 0, releaseWaits = 0, fenceWaits = 0;
 };
