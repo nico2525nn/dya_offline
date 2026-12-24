@@ -273,6 +273,7 @@ void scFrontHide();
 bool scFrontMake();
 // The same layer moved: fresh: another buffer for it, or null; at: window px, may reach over its edges
 void scFrontMove(void* fresh, int side, const ARect& at, int transform, int logId);
+void scFrontSwap(void* ahb, int logId);  // the same layer with the other buffer of two
 void scFrontAgain(void* ahb);  // it once more: panels with a memory of their own are only sent what is presented
 void scSetVsync(int64_t id, double time);  // the frame's vsync: id (0: none) and time (ms)
 
@@ -367,7 +368,7 @@ struct Diag {
   bool scFail = false;     // pretend SurfaceControl cannot be made (tests the fallback)
   bool scTimeline = true;  // transactions carry the frame's vsync id (API 33+)
   // the cursor goes to the screen past the frame (cursor.cc): 1 in a buffer that is written while it is shown, 2 on a
-  // layer that is moved, 0 no, -1 as the device can
+  // layer that is moved, 3 in two such buffers, 0 no, -1 as the device can and the player wants
   int cursorFront = -1;
   int scUsage = 0;  // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
   // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);

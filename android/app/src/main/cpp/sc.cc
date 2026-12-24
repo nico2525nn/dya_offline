@@ -8,13 +8,19 @@
 #include <android/native_window.h>
 #include <android/rect.h>
 #include <dlfcn.h>
+#include <poll.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <mutex>
+#include <thread>
 #include <type_traits>
 #include <utility>
 
@@ -123,8 +129,7 @@ struct Kid {
 static SC* gParent = nullptr;
 static std::vector<Kid> gKids;
 
-// The cursor's surface (cursor.cc) above all of them: made and dropped on the JS thread. Its buffer stays the same, and
-// is cursor.cc's.
+// The cursor's surface (cursor.cc) above all of them: made and dropped on the JS thread. Its buffers are cursor.cc's.
 static SC* gFront = nullptr;
 
 bool scFrontMake() {
@@ -149,6 +154,9 @@ bool scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform) {
 
 static void moveShown(void* id, SStats* stats) { cursorMoved((int)(intptr_t)id, F.presentFence(stats)); }
 
+// The cursor has transactions of its own under way: frames are handed over so that these need not wait (handOver).
+static std::atomic<bool> gFrontMoves{false};
+
 void scFrontMove(void* fresh, int side, const ARect& at, int transform, int logId) {
   if (!gFront) return;
   STx* t = F.txCreate();
@@ -160,11 +168,23 @@ void scFrontMove(void* fresh, int side, const ARect& at, int transform, int logI
   F.setGeometry(t, gFront, {0, 0, side, side}, at, transform);
   F.setVisibility(t, gFront, 1);
   if (logId >= 0) F.setOnComplete(t, (void*)(intptr_t)logId, moveShown);
+  gFrontMoves = true;
+  F.txApply(t);
+  F.txDelete(t);
+}
+
+void scFrontSwap(void* ahb, int logId) {
+  if (!gFront) return;
+  STx* t = F.txCreate();
+  F.setBuffer(t, gFront, (AHardwareBuffer*)ahb, -1);
+  if (logId >= 0) F.setOnComplete(t, (void*)(intptr_t)logId, moveShown);
+  gFrontMoves = true;
   F.txApply(t);
   F.txDelete(t);
 }
 
 void scFrontHide() {
+  gFrontMoves = false;
   if (!gFront) return;
   STx* t = F.txCreate();
   F.setVisibility(t, gFront, 0);
@@ -181,6 +201,64 @@ void scFrontAgain(void* ahb) {
   if (gDiag.frameLog) F.setOnComplete(t, nullptr, frontShown);
   F.txApply(t);
   F.txDelete(t);
+}
+
+// SurfaceFlinger takes a process' transactions in their order and keeps one back while the GPU still draws its buffers
+// (before Android 13 always). What the cursor sends after it would wait too. So while the cursor moves, a frame is
+// handed over when the GPU is done with it, on a thread of its own; it would not have been shown before that anyway.
+struct Handover {
+  STx* t;
+  int fence;
+};
+
+static std::mutex gHandMu;
+static std::condition_variable gHandCv;
+static std::atomic<bool> gHandNow{false};  // without waiting for the GPU: the window goes
+static std::deque<Handover> gHand;         // the first one stays in until it is applied
+
+static void handThread() {
+  pthread_setname_np(pthread_self(), "dya-handover");
+  setpriority(PRIO_PROCESS, 0, -8);  // DISPLAY is -4
+  std::unique_lock<std::mutex> lk(gHandMu);
+  for (;;) {
+    gHandCv.wait(lk, [] { return !gHand.empty(); });
+    Handover h = gHand.front();
+    lk.unlock();
+    if (h.fence >= 0) {
+      pollfd p{h.fence, POLLIN, 0};
+      // 200 ms at most: SurfaceFlinger has the fence too, and waits
+      for (int i = 0; i < 20 && !gHandNow && poll(&p, 1, 10) == 0; i++) {}
+      close(h.fence);
+    }
+    F.txApply(h.t);
+    F.txDelete(h.t);
+    lk.lock();
+    gHand.pop_front();
+    gHandCv.notify_all();
+  }
+}
+
+// t is taken over, fence is not. Always from the thread that has the frame's GL.
+static void handOver(STx* t, int fence) {
+  {
+    std::lock_guard<std::mutex> lk(gHandMu);
+    if (!gHand.empty() || (gFrontMoves && fence >= 0)) {
+      static std::once_flag once;
+      std::call_once(once, [] { std::thread(handThread).detach(); });
+      gHand.push_back({t, fence >= 0 ? dup(fence) : -1});
+      gHandCv.notify_all();
+      return;
+    }
+  }
+  F.txApply(t);
+  F.txDelete(t);
+}
+
+static void handedOver() {
+  std::unique_lock<std::mutex> lk(gHandMu);
+  gHandNow = true;
+  gHandCv.wait(lk, [] { return gHand.empty(); });
+  gHandNow = false;
 }
 
 // In-flight transactions: buffers they replaced come back when SurfaceFlinger has presented them.
@@ -255,6 +333,8 @@ bool scCanScale() { return scSupported() && F.setScale; }
 bool scSetWindow(ANativeWindow* win, int stretched) {
   cursorSurfaceGone();
   glq::finish(false);  // transactions still recorded for the GL thread go first
+  handedOver();
+  gFrontMoves = false;
   if (gParent) {
     STx* t = F.txCreate();
     for (auto& k : gKids) F.reparent(t, k.sc, nullptr);
@@ -419,11 +499,12 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, std::function
         AHardwareBuffer_release(b.ahb);
       }
       if (then) then(fence >= 0 ? dup(fence) : -1);
-      if (fence >= 0) lateSubmitted(fence, p->planned, p->logId);
       if (vsync > 0 && F.setFrameTimeline) F.setFrameTimeline(t, vsync);
       F.setOnComplete(t, p, onComplete);
-      F.txApply(t);
-      F.txDelete(t);
+      const double planned = p->planned;  // p is onComplete's from here on
+      const int logId = p->logId;
+      handOver(t, fence);
+      if (fence >= 0) lateSubmitted(fence, planned, logId);
     };
     if (glq::direct())
       apply();

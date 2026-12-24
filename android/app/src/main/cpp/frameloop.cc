@@ -150,6 +150,15 @@ double loopInterval() { return gInterval; }
 // A cursor on a layer that is moved also needs the finger's place shortly before SurfaceFlinger picks up what to show.
 static constexpr double kPickLead = 3;  // ms: the report's way through Java, the transaction's to SurfaceFlinger
 
+// When SurfaceFlinger next picks up what to show, the first time after t (ms); -1: not known. A late frame's pick-up
+// may be some periods after its vsync.
+double loopPickUp(double t) {
+  const double pick = latePickUp(), period = vsyncMs();
+  if (pick < 0 || period <= 0) return -1;
+  const double at = gVsyncSeen + pick;
+  return at + (std::floor((t - at) / period) + 1) * period;
+}
+
 void loopNap() {
   const int follows = cursorFollows();
   if (follows == 1) return;  // each report moves it
@@ -158,12 +167,7 @@ void loopNap() {
   while (look - lead <= now) look += interval;
   double until = look - lead;
   if (follows) {
-    const double pick = latePickUp(), period = vsyncMs();
-    double at = pick >= 0 ? gVsyncSeen + pick - kPickLead : until - interval / 2;
-    if (pick >= 0 && period > 0) {  // the next one: a late frame's pick-up may be some periods after its vsync
-      at -= std::floor((at - now) / period) * period;
-      while (at <= now) at += period;
-    }
+    const double pick = loopPickUp(now + kPickLead), at = pick >= 0 ? pick - kPickLead : until - interval / 2;
     if (at > now) until = std::min(until, at);
   }
   sleepUntil(until);
