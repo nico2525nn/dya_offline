@@ -10,7 +10,8 @@
 //
 // Not every display controller looks into a buffer again that it was given before. Where that is not known to work, the
 // layer is as small as the picture and is moved instead (Moved): plain SurfaceFlinger work, a refresh or two later, but
-// still past the page, the GPU and the frame's queue.
+// still past the page's script and the wait for a frame. (It does wait for a frame of the page that was handed over
+// before it while the GPU still draws that: SurfaceFlinger takes a process' transactions in their order.)
 //
 // A pixel goes from the old picture to the new one in one write, never through nothing: a refresh that comes in
 // between shows a part of the cursor one report older, but no gap.
@@ -126,13 +127,15 @@ struct Shown {
   float x = 0, y = 0;
 };
 
+static std::mutex gLogMu;  // gMoves, gRefreshes: SurfaceFlinger's callbacks come with a lock of their own
 static std::vector<Shown> gMoves;
+static int gFirstMove = 0;  // the id of gMoves[0]
 
 static std::vector<Drawn> gLog;  // gDiag.frameLog
 static std::vector<int> gRefreshes;
 
 void cursorRefreshed(int fence) {
-  std::lock_guard<std::mutex> lk(gMu);
+  std::lock_guard<std::mutex> lk(gLogMu);
   if (gRefreshes.size() < 300)
     gRefreshes.push_back(fence);
   else if (fence >= 0)
@@ -151,7 +154,8 @@ static void refresh(double now) {
 }
 
 void cursorMoved(int id, int fence) {
-  std::lock_guard<std::mutex> lk(gMu);
+  std::lock_guard<std::mutex> lk(gLogMu);
+  id -= gFirstMove;
   if (id >= 0 && id < (int)gMoves.size() && gMoves[id].fence < 0)
     gMoves[id].fence = fence;
   else if (fence >= 0)
@@ -241,7 +245,7 @@ static AHardwareBuffer* pictureBuffer() {
 static void moveLayer() {
   auto& m = gMoved;
   const double t0 = monoMs();
-  if (gCursor.canvas < 0 || gPicture.side <= 0) return;  // (hidden by whoever took it away)
+  if (gCursor.canvas < 0 || gPicture.side <= 0 || m.size <= 0) return;  // (hidden by whoever took it away)
   float x, y;
   middle(&x, &y);
   const int l = lroundf(x - m.size / 2.f), t = lroundf(y - m.size / 2.f);
@@ -250,9 +254,12 @@ static void moveLayer() {
   AHardwareBuffer* fresh = nullptr;
   if (m.stale && !(fresh = pictureBuffer())) return;
   int id = -1;
-  if (gDiag.frameLog && gMoves.size() < 1000) {
-    id = (int)gMoves.size();
-    gMoves.push_back({-1, x, y});
+  if (gDiag.frameLog) {
+    std::lock_guard<std::mutex> lk(gLogMu);
+    if (gMoves.size() < 300) {
+      id = gFirstMove + (int)gMoves.size();
+      gMoves.push_back({-1, x, y});
+    }
   }
   scFrontMove(fresh, m.side, at, m.transform, id);
   m.stale = false;
@@ -399,6 +406,7 @@ struct Job {
   AHardwareBuffer* ahb = nullptr;
   int side = 0, fence = -1;
   bool flip = false;
+  int transform = 0, size = 0;  // for gMoved
 };
 
 static std::mutex gJobMu;
@@ -437,6 +445,9 @@ static void takePicture(const Job& j) {
   std::swap(gPicture.px, px);
   gPicture.side = n;
   gPicture.at = at;
+  if (gMoved.transform != j.transform || gMoved.size != j.size) gMoved.shown = false;
+  gMoved.transform = j.transform;
+  gMoved.size = j.size;
   paint();
 }
 
@@ -466,17 +477,15 @@ static void pictureThread() {
 // JS thread, a frame with the cursor in it. What it returns takes the fence of the frame's drawing (any thread).
 std::function<void(int fence)> cursorPicture(
     const CompRef& ref, void* ahb, int side, int transform, int windowW, int windowH) {
+  int size = 0;
   {
     std::lock_guard<std::mutex> lk(gMu);
     if (gCursor.canvas >= 0 && way() == Way::moved) {
       if (gFront.ahb) scFrontHide();
       dropFront();
       if (!gMoved.layer) gMoved.layer = scFrontMake();
-      const int size = lroundf(gCursor.size * gCursor.density);
-      if (gMoved.transform != transform || gMoved.size != size) gMoved.shown = false;
-      gMoved.transform = transform;
-      gMoved.size = size;
-    } else if (gCursor.canvas >= 0) {
+      size = lroundf(gCursor.size * gCursor.density);
+    } else if (gCursor.canvas >= 0 && way() == Way::front) {
       dropMoved();
       makeRoom(side, transform, windowW, windowH);
     }
@@ -487,7 +496,7 @@ std::function<void(int fence)> cursorPicture(
     std::call_once(once, [] { std::thread(pictureThread).detach(); });
     std::lock_guard<std::mutex> lk(gJobMu);
     // GL rows are stored bottom first; one that was turned for the panel lies the way it is shown
-    gJobs.push_back({ref, (AHardwareBuffer*)ahb, side, fence, !transform});
+    gJobs.push_back({ref, (AHardwareBuffer*)ahb, side, fence, !transform, transform, size});
     gJobCv.notify_one();
   };
 }
@@ -549,8 +558,12 @@ void H_cursorLog(const v8::FunctionCallbackInfo<v8::Value>& a) {
   {
     std::lock_guard<std::mutex> lk(gMu);
     l.swap(gLog);
+  }
+  {
+    std::lock_guard<std::mutex> lk(gLogMu);
     fences.swap(gRefreshes);
     moves.swap(gMoves);
+    gFirstMove += (int)moves.size();
   }
   auto out = v8::Array::New(iso);
   uint32_t i = 0;

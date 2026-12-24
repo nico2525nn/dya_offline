@@ -193,7 +193,8 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
     another device: `cursorFront` 1 in a debuggable build, and look at the panel.
   - Everywhere else the layer is as small as the picture and is moved (`moveLayer`): one transaction with its place, no
     drawing and no buffer, unless the picture changed. SurfaceFlinger shows it a refresh or two later, but it does not
-    wait for the page and the GPU: 21 instead of 55 ms on an Android 12 emulator (SwiftShader). `loopNap` then wakes
+    wait for the page: 21 instead of 55 ms on an Android 12 emulator (SwiftShader). It does wait for a frame handed
+    over before it that the GPU still draws, as a process' transactions are taken in order; with a slow GPU less is won. `loopNap` then wakes
     twice per frame, for the page and shortly before SurfaceFlinger picks up what to show (`latePickUp`).
   - The player can have it drawn with the frame (settings, `nPlainCursor`).
   - Then, and without SurfaceControl layers or where a buffer cannot be read or written

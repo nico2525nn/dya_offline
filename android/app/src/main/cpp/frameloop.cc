@@ -160,8 +160,10 @@ void loopNap() {
   if (follows) {
     const double pick = latePickUp(), period = vsyncMs();
     double at = pick >= 0 ? gVsyncSeen + pick - kPickLead : until - interval / 2;
-    if (pick >= 0 && period > 0)
+    if (pick >= 0 && period > 0) {  // the next one: a late frame's pick-up may be some periods after its vsync
+      at -= std::floor((at - now) / period) * period;
       while (at <= now) at += period;
+    }
     if (at > now) until = std::min(until, at);
   }
   sleepUntil(until);
