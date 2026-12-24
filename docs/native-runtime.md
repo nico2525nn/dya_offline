@@ -162,6 +162,9 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
 - With SurfaceControl the GPU gets the 3D scene as soon as the page goes on to 2D (`drew` in `c2d_draw.cc`), not at the
   frame's end. Not where frames are ready long before SurfaceFlinger picks them up anyway (`hurryLocked`): the second
   submission is a tenth of a frame's CPU work.
+- The two 2048 x 2048 pictures of the 3D models go to GL while the title is up (`uploadAhead` in `74-three.js`), not in a
+  match's first frame and when the first ball is hit, 20 to 25 ms each on the Xperia. Tried and not kept: `renderer.compile` at
+  the title too (90 ms there for 8 ms less later), and drawing near objects first (the GPU's time stays 1.59 ms a frame).
 - What did not change is not shown again: a page that draws the same picture in every frame (the menus do) costs
   neither GPU nor display work.
 - three.js' physical material computes a light probe and environment reflections in every pixel, also without either.
@@ -251,6 +254,8 @@ dropping the library's code pages after the start (`madvise`; the kernel maps so
   mostly the same one. What cannot be drawn again later (a canvas as image, a texture about to go) is drawn at once.
   Without render to texture for the samples (the emulator) all of it is drawn again: there, edges in parts drawn
   again are not quite those of the whole (on an Adreno made to go the same way they are).
+- New text goes to the atlas when something is drawn, all of a frame together: the Adreno driver asks the kernel for a
+  buffer for each upload, and that was 60 % of the time a text not seen before took.
 - Quads (images, rectangles, text) are batched; paths use stencil-then-cover on 4x MSAA
   (`EXT_multisampled_render_to_texture` on tilers, a resolve blit elsewhere).
 - Images: premultiplied like Skia ((c·a+127)/255); sampling clamped to the source rectangle.
@@ -347,6 +352,10 @@ between (`gl_replay.cc`, above), and compares every pixel. Unlike a match, it go
 through the field first, then pulls the cursor to the ends of the zone with left- and right-handers in every way of `cursor.cc`,
 and compares the screen with the place the game has the bat at. v1.1.3 fails it: there the picture stopped short of the zone's
 left line while every number in the page was right.
+
+`insn.py` counts the CPU's instructions per frame in that session: two runs of a build differ by 0.2 %, also on an
+emulator, where cycles and ms differ by far more. `hitch.py` finds its longest frames; the same step is slow in every run,
+so the next question is only what the page does there. A build's first starts after an update are slower (no kept code).
 
 `scenes.py` gives the CPU cycles per frame of a release build by scene: title, menu, at bat, with a moving finger, in play.
 

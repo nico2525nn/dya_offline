@@ -20,7 +20,7 @@ function Player(mixer) {
   this.behind = false;                         // the world matrices of its parts are not those of the last picture
   this.noted = false; this.notes = [];         // what the actions were at the last picture, if the bones are not
   this.touched = false;                        // the page turned a bone: three.js lets that be as long as the action's value stays
-  this.reach = -1; this.first = 0; this.end = 0;   // 74-three.js
+  this.reach = -1; this.limits = null; this.first = 0; this.end = 0;   // 74-three.js
 }
 var players = [];                              // of the scene (74-three.js)
 var playersMade = 0, worldsOf = null;

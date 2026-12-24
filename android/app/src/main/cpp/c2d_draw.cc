@@ -8,6 +8,7 @@
 // stencil-then-cover.
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 
 #include "c2d.h"
 
@@ -238,10 +239,48 @@ static void drawPath(const Draw& d) {
   glDisable(GL_STENCIL_TEST);
 }
 
+// Text waits here until something is drawn, and goes to the atlas in one piece per line of it: for every upload the
+// driver asks the kernel for a buffer, which took longer than making the text.
+struct NewText {
+  int x, y, w, h;
+  size_t from;  // in gNewTexels
+};
+
+static std::vector<NewText> gNewTexts;
+static std::vector<uint8_t> gNewTexels;
+
+static void uploadTexts() {
+  if (gNewTexts.empty()) return;
+  glActiveTexture(GL_TEXTURE1);
+  glBindTexture(GL_TEXTURE_2D, gAtlas);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  std::vector<uint8_t> line;
+  for (size_t i = 0, end; i < gNewTexts.size(); i = end) {
+    const NewText& a = gNewTexts[i];
+    int right = a.x + a.w, h = a.h;
+    for (end = i + 1; end < gNewTexts.size() && gNewTexts[end].y == a.y && gNewTexts[end].x >= right; end++) {
+      right = gNewTexts[end].x + gNewTexts[end].w;
+      h = std::max(h, gNewTexts[end].h);
+    }
+    const size_t w = (size_t)(right - a.x);
+    line.assign(w * h, 0);  // what is between and below them belongs to nobody
+    for (size_t k = i; k < end; k++) {
+      const NewText& t = gNewTexts[k];
+      for (int r = 0; r < t.h; r++)
+        memcpy(&line[r * w + (t.x - a.x)], &gNewTexels[t.from + (size_t)r * t.w], (size_t)t.w);
+    }
+    glTexSubImage2D(GL_TEXTURE_2D, 0, a.x, a.y, (GLsizei)w, h, GL_RED, GL_UNSIGNED_BYTE, line.data());
+  }
+  glActiveTexture(GL_TEXTURE0);
+  gNewTexts.clear();
+  gNewTexels.clear();
+}
+
 // Draws the steps from `first` on into the bound target: inside the areas, or all of them.
 // alone: nothing else of the target is wanted.
 static void drawList(
     Canvas* cv, const List& l, size_t first, const std::vector<Rect>& areas, bool clear, bool alone = false) {
+  uploadTexts();
   const Rect all = {0, 0, cv->w, cv->h};
   const bool whole = areas.size() == 1 && !memcmp(&areas[0], &all, sizeof all);
   gQuads.clear();
@@ -481,15 +520,11 @@ void addClear(Canvas2D* c, float x, float y, float w, float h) {
 }
 
 void atlasUpload(int x, int y, int w, int h, int strideBytes, const void* coverage) {
-  ensurePrograms();
-  if (gGLOwner == GL_OWNER_WEBGL) glStateLost();
-  glActiveTexture(GL_TEXTURE1);
-  glBindTexture(GL_TEXTURE_2D, gAtlas);
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-  glPixelStorei(GL_UNPACK_ROW_LENGTH, strideBytes);
-  glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RED, GL_UNSIGNED_BYTE, coverage);
-  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-  glActiveTexture(GL_TEXTURE0);
+  const size_t from = gNewTexels.size();
+  gNewTexels.resize(from + (size_t)w * h);
+  for (int r = 0; r < h; r++)
+    memcpy(&gNewTexels[from + (size_t)r * w], (const uint8_t*)coverage + (size_t)r * strideBytes, (size_t)w);
+  gNewTexts.push_back({x, y, w, h, from});
 }
 
 void atlasRestarts() {
@@ -506,6 +541,8 @@ void drawReset() {
   gSolidProg = gSolidVao = gSolidVbo = 0;
   gQuadProg = gQuadVao = gQuadVbo = 0;
   gAtlas = 0;
+  gNewTexts.clear();
+  gNewTexels.clear();
   gBound = 0;
 }
 
