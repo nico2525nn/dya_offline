@@ -81,7 +81,7 @@ static void frame(int64_t frameTimeNanos, int64_t vsyncId, void* generation) {
   double t0 = monoMs();
   scSetVsync(vsyncId, vsync);
   gWants = runFrame(vsync);
-  if (gJavaHints && gDiag.adpf == 0) callHost("reportWork", "(J)V", (jlong)((monoMs() - t0) * 1e6));
+  if (gJavaHints) callHost("reportWork", "(J)V", (jlong)((monoMs() - t0) * 1e6));
   e->PopLocalFrame(nullptr);
   if (gWants) loopRequest();
 }
@@ -147,8 +147,15 @@ double loopInterval() { return gInterval; }
 // The page hears of moves once per frame. So the thread sleeps until shortly before the next frame looks, and what
 // came until then is one event with a history. Never longer than one interval, and not when frames do not come
 // regularly; a finger that is lifted meanwhile is still heard before that frame.
-// A cursor on a layer that is moved also needs the finger's place shortly before SurfaceFlinger picks up what to show.
-static constexpr double kPickLead = 3;  // ms: the report's way through Java, the transaction's to SurfaceFlinger
+static constexpr double kNapLead = 2;  // ms
+
+void loopNap() {
+  if (cursorFollows()) return;  // each report moves it
+  double look = gNextLook, interval = gInterval, now = monoMs();
+  if (look <= 0 || interval <= 0 || now > look + interval) return;
+  while (look - kNapLead <= now) look += interval;
+  sleepUntil(look - kNapLead);
+}
 
 // When SurfaceFlinger next picks up what to show, the first time after t (ms); -1: not known. A late frame's pick-up
 // may be some periods after its vsync.
@@ -157,20 +164,6 @@ double loopPickUp(double t) {
   if (pick < 0 || period <= 0) return -1;
   const double at = gVsyncSeen + pick;
   return at + (std::floor((t - at) / period) + 1) * period;
-}
-
-void loopNap() {
-  const int follows = cursorFollows();
-  if (follows == 1) return;  // each report moves it
-  double look = gNextLook, interval = gInterval, now = monoMs(), lead = gDiag.napLead;
-  if (lead < 0 || look <= 0 || interval <= 0 || now > look + interval) return;
-  while (look - lead <= now) look += interval;
-  double until = look - lead;
-  if (follows) {
-    const double pick = loopPickUp(now + kPickLead), at = pick >= 0 ? pick - kPickLead : until - interval / 2;
-    if (at > now) until = std::min(until, at);
-  }
-  sleepUntil(until);
 }
 
 void loopReportWork(bool on) { gJavaHints = on; }

@@ -166,7 +166,7 @@ static void H_mem(const v8::FunctionCallbackInfo<v8::Value>& a) {
   a.GetReturnValue().Set(v8str(iso, o.str()));
 }
 
-// __host.diag({finish, query, noMsaa, invalidate, opaqueNoBlend, ...}) (debuggable builds)
+// __host.diag({query, pacing, invalidate, ...}) (debuggable builds)
 static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
   auto iso = a.GetIsolate();
   auto ctx = iso->GetCurrentContext();
@@ -185,30 +185,19 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
       *dst = (int)num(ctx, v);
       return true;
     };
-    auto real = [&](const char* k, double* dst) {
-      v8::Local<v8::Value> v;
-      if (o->Get(ctx, v8str(iso, k)).ToLocal(&v) && v->IsNumber()) *dst = num(ctx, v);
-    };
     flag("frameLog", &gDiag.frameLog);
     flag("lateStart", &gDiag.lateStart);
-    real("napLead", &gDiag.napLead);
-    flag("earlyFlush", &gDiag.earlyFlush);
-    flag("finish", &gDiag.finish);
     flag("query", &gDiag.query);
     number("patch", &gDiag.patch);
     flag("c2dVerify", &gDiag.c2dVerify);
     flag("invalidate", &gDiag.invalidate);
-    flag("opaqueNoBlend", &gDiag.opaqueNoBlend);
     flag("glCheck", &glq::gCheck);
-    flag("scTimeline", &gDiag.scTimeline);
-    number("adpf", &gDiag.adpf);
     number("settle", &gDiag.settle);
     flag("sleep", &gDiag.sleep);
-    number("scUsage", &gDiag.scUsage);  // before sc
     number("cursorFront", &gDiag.cursorFront);
     if (number("scTurn", &gDiag.scTurn)) gRt->dirty = true;
     if (number("pacing", &gDiag.pacing)) applyFrameRate();
-    if (number("jsNice", &gDiag.jsNice) | number("affinity", &gDiag.affinity)) thrApply();
+    if (number("affinity", &gDiag.affinity)) thrApply();
     if (flag("glThread", &gDiag.glThread)) {
       if (gDiag.glThread)
         glq::start(gfxDisplay(), gfxContext());
@@ -217,21 +206,13 @@ static void H_diag(const v8::FunctionCallbackInfo<v8::Value>& a) {
       gRt->dirty = true;
     }
     if (flag("scFail", &gDiag.scFail) | number("sc", &gDiag.sc)) applySc();
-    if (flag("noMsaa", &gDiag.noMsaa)) {  // 2D canvases get their buffers again (contents are lost: the page redraws)
-      for (auto& kv : gRt->canvases)
-        if (kv.second->kind == CanvasKind::C2D) {
-          canvasAllocate(kv.second.get());
-        }
-      gRt->dirty = true;
-    }
   }
   auto r = v8::Object::New(iso);
   setNumbers(iso, r,
       {{"timerQuery", gHasTimer}, {"pacing", gDiag.pacing}, {"vsyncMs", vsyncMs()}, {"sc", gDiag.sc},
-          {"jsNice", gDiag.jsNice}, {"affinity", gDiag.affinity}, {"adpf", gDiag.adpf}});
-  std::pair<const char*, bool> flags[] = {{"finish", gDiag.finish}, {"query", gDiag.query}, {"noMsaa", gDiag.noMsaa},
-      {"invalidate", gDiag.invalidate}, {"opaqueNoBlend", gDiag.opaqueNoBlend}, {"glThread", gDiag.glThread},
-      {"scSupported", scSupported()}, {"scActive", scActive()}};
+          {"affinity", gDiag.affinity}});
+  std::pair<const char*, bool> flags[] = {{"query", gDiag.query}, {"invalidate", gDiag.invalidate},
+      {"glThread", gDiag.glThread}, {"scSupported", scSupported()}, {"scActive", scActive()}};
   for (auto& f : flags) r->Set(ctx, v8str(iso, f.first), v8::Boolean::New(iso, f.second)).Check();
   r->Set(ctx, v8str(iso, "threads"), v8str(iso, thrDescribe())).Check();
   a.GetReturnValue().Set(r);
@@ -265,14 +246,14 @@ static void H_stats(const v8::FunctionCallbackInfo<v8::Value>& a) {
   glq::Stats qs = glq::stats(reset);
   auto dg = v8::Object::New(iso);
   setNumbers(iso, dg,
-      {{"frames", s.frames}, {"jsMs", s.jsMs}, {"drawFinishMs", s.drawFinishMs}, {"compMs", s.compMs},
-          {"compFinishMs", s.compFinishMs}, {"swapMs", s.swapMs}, {"gpuDrawMs", s.gpuDrawMs}, {"gpu2dMs", s.gpu2dMs},
-          {"gpuCompMs", s.gpuCompMs}, {"c2dDraws", s.c2dDraws}, {"c2dPixels", s.c2dPixels}, {"c2dWrong", s.c2dWrong},
-          {"unchanged", s.unchanged}, {"gpuFrames", s.gpuFrames}, {"invalidated", s.invalidated}, {"unsafe", s.unsafe},
-          {"glCmds", (double)qs.cmds}, {"glSyncs", (double)qs.syncs}, {"glChunks", (double)qs.chunks},
-          {"glBytes", (double)qs.bytes}, {"glExecMs", qs.execMs}, {"glWaitMs", qs.waitMs},
-          {"glFrameWaits", (double)qs.frameWaits}, {"scTxns", ss.txns}, {"scBuffers", ss.buffers}, {"scMs", ss.ms},
-          {"scForced", ss.releaseWaits}, {"adpfReports", adpfReports()}});
+      {{"frames", s.frames}, {"jsMs", s.jsMs}, {"compMs", s.compMs}, {"swapMs", s.swapMs}, {"gpuDrawMs", s.gpuDrawMs},
+          {"gpu2dMs", s.gpu2dMs}, {"gpuCompMs", s.gpuCompMs}, {"c2dDraws", s.c2dDraws}, {"c2dPixels", s.c2dPixels},
+          {"c2dWrong", s.c2dWrong}, {"unchanged", s.unchanged}, {"gpuFrames", s.gpuFrames},
+          {"invalidated", s.invalidated}, {"unsafe", s.unsafe}, {"glCmds", (double)qs.cmds},
+          {"glSyncs", (double)qs.syncs}, {"glChunks", (double)qs.chunks}, {"glBytes", (double)qs.bytes},
+          {"glExecMs", qs.execMs}, {"glWaitMs", qs.waitMs}, {"glFrameWaits", (double)qs.frameWaits},
+          {"scTxns", ss.txns}, {"scBuffers", ss.buffers}, {"scMs", ss.ms}, {"scForced", ss.releaseWaits},
+          {"adpfReports", adpfReports()}});
   o->Set(ctx, v8str(iso, "diag"), dg).Check();
   if (reset) {
     gStats = {};

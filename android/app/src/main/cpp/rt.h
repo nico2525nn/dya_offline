@@ -149,7 +149,7 @@ struct Runtime;
 Runtime* current();
 
 // Who set the GL state last: WebGL restores its shadow state, Canvas2D its own, when they
-// find another owner (anything else that touches GL sets GL_OWNER_NONE via webglRestoreState).
+// find another owner (anything else that touches GL sets GL_OWNER_NONE via glStateLost).
 enum { GL_OWNER_NONE = 0, GL_OWNER_WEBGL = 1, GL_OWNER_C2D = 2 };
 
 extern int gGLOwner;
@@ -267,14 +267,11 @@ bool scCanScale();
 // Shows the layers (refs are taken over); returns refs that can be released now (already shown).
 // then: gets a fence of the frame's GL work of its own (-1: it is done), on the thread that hands the frame over.
 std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, std::function<void(int fence)> then = nullptr);
-// A layer above all others whose buffer stays, and is written while it is shown (cursor.cc). At: window px.
-bool scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform);
+// The cursor's layer above all others (cursor.cc), at: window px.
+bool scFrontPlace(void* ahb, const ARect& at, int bw, int bh, int transform);
+// It once more, with this buffer. logId: what cursorLogShown gets (gDiag.frameLog)
+void scFrontShow(void* ahb, int logId);
 void scFrontHide();
-bool scFrontMake();
-// The same layer moved: fresh: another buffer for it, or null; at: window px, may reach over its edges
-void scFrontMove(void* fresh, int side, const ARect& at, int transform, int logId);
-void scFrontSwap(void* ahb, int logId);  // the same layer with the other buffer of two
-void scFrontAgain(void* ahb);  // it once more: panels with a memory of their own are only sent what is presented
 void scSetVsync(int64_t id, double time);  // the frame's vsync: id (0: none) and time (ms)
 
 void scEarlyFlush();    // the GPU starts on what was drawn so far, which may be all of the frame
@@ -293,7 +290,7 @@ void installWebGL(v8::Isolate* iso, v8::Local<v8::Object> host);
 void* webglCreate(Canvas* c);
 void webglDestroy(void* g);           // a WebGL canvas' context state, when the canvas goes
 void webglBeginCanvasUse(Canvas* c);  // rebind the drawing buffer if WebGL had it bound
-void webglRestoreState();             // after the runtime drew with its own GL state
+void glStateLost();                   // after the runtime drew with its own GL state
 void webglReset();
 void webglLeaving();  // the 3D scene of this frame is done (gDiag.invalidate)
 
@@ -345,17 +342,12 @@ void markDirty();  // something visible changed; composite at the end of this ta
 // Switches for measuring on a device (set by __host.diag() in debuggable builds; release builds
 // keep the defaults). The first group only measures; the second group are candidate changes.
 struct Diag {
-  bool earlyFlush = true;  // the GPU starts on the 3D scene while the page goes on with 2D (batchFor)
-  double napLead = 2;  // ms before a frame looks for touches that the UI thread wakes (loopNap); < 0: it does not sleep
-  bool lateStart = true;       // frames wait for newer touches while there is time (latestart.cc)
-  bool frameLog = false;       // when frames start, are submitted and are shown (framelog.cc)
-  bool finish = false;         // glFinish after each stage of a frame and time it (CPU wall)
-  bool query = false;          // GPU time of each stage with GL_TIME_ELAPSED queries
-  int patch = -1;              // small changes of 2D canvases drawn beside them (patchTarget): -1 where it helps, 0, 1
-  bool c2dVerify = false;      // 2D canvases redrawn in parts are drawn again as a whole and compared (c2dWrong)
-  bool noMsaa = false;         // 2D canvases without multisampling (diagnosis only: changes pixels)
-  bool invalidate = true;      // depth/stencil of a finished 3D scene is not written to memory (webglLeaving)
-  bool opaqueNoBlend = false;  // composite opaque layers without blending
+  bool lateStart = true;   // frames wait for newer touches while there is time (latestart.cc)
+  bool frameLog = false;   // when frames start, are submitted and are shown (framelog.cc)
+  bool query = false;      // GPU time of each stage with GL_TIME_ELAPSED queries
+  int patch = -1;          // small changes of 2D canvases drawn beside them (patchTarget): -1 where it helps, 0, 1
+  bool c2dVerify = false;  // 2D canvases redrawn in parts are drawn again as a whole and compared (c2dWrong)
+  bool invalidate = true;  // depth/stencil of a finished 3D scene is not written to memory (webglLeaving)
   // Frame pacing: 0 a frame (requestAnimationFrame) on every vsync; 1 on every second vsync of a
   // display at 100 Hz or more; 2 the window asks for 60 Hz (ANativeWindow_setFrameRate, API 30+);
   // 3 no frame on the vsync right after a frame that drew, when two vsyncs fit in the page's own
@@ -365,19 +357,13 @@ struct Diag {
   // layers (API 29+; the display scales and blends, no composite pass); falls back to 0 if unsupported
   int sc = 1;       // default since 0.3.1; unsupported devices keep composing (see applySc)
   int scTurn = -1;  // 2D layers turned to the panel's own orientation: -1 as the display says, 0 no, 3, 4, 7 this one
-  bool scFail = false;     // pretend SurfaceControl cannot be made (tests the fallback)
-  bool scTimeline = true;  // transactions carry the frame's vsync id (API 33+)
-  // the cursor goes to the screen past the frame (cursor.cc): 1 in a buffer that is written while it is shown, 2 on a
-  // layer that is moved, 3 in two such buffers, 0 no, -1 as the device can and the player wants
+  bool scFail = false;  // pretend SurfaceControl cannot be made (tests the fallback)
+  // the bat cursor (cursor.cc): 0 with the frame, 1 in a buffer that is written while it is shown, 2 in two of them,
+  // -1 as the device can and the player wants
   int cursorFront = -1;
-  int scUsage = 0;  // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
-  // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
-  // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's), 2: only the slowest (measurement);
-  // adpf: 0 every vsync's work against one vsync (Java's session before API 33), 1 native session, frames that draw
-  // against one vsync, 2 the same against the page's frame step, 3 no session
-  int jsNice = 99;
+  // Threads, affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's), 2: only the slowest
+  // (measurement)
   int affinity = 1;  // default since 0.3.1 (nothing is pinned where fast cores cannot be told)
-  int adpf = 0;
   // Memory: what is given back after loading (settle.cc), bits: V8, Java, malloc; unused 2D canvases give their
   // textures back (canvas_sleep.cc)
   int settle = 7;
@@ -386,7 +372,6 @@ struct Diag {
   bool glThread = false;
 };
 
-constexpr int kNiceKeep = 99;
 extern Diag gDiag;
 // threads.cc
 void thrSet(int slot, int tid);  // 0: JS thread, 1: GL thread, 2: compositor (0 tid: gone)
@@ -395,14 +380,13 @@ void thrAnyCore();  // for a thread made by a pinned one, which inherits its cor
 void thrRefresh();  // pins again what the system unpinned (affinity)
 std::vector<int> thrTids();
 std::string thrDescribe();
-void adpfFrame(bool drew, double workMs, double vsyncMs);
+void adpfFrame(double workMs, double vsyncMs);  // each vsync's work on the JS thread
 void adpfClose();
 double adpfReports();
 
 struct DiagStats {
-  double frames = 0, jsMs = 0, drawFinishMs = 0, compMs = 0, compFinishMs = 0, swapMs = 0, gpuDrawMs = 0, gpu2dMs = 0,
-         gpuCompMs = 0, gpuFrames = 0, invalidated = 0, unsafe = 0, c2dDraws = 0, c2dPixels = 0, c2dWrong = 0,
-         unchanged = 0;
+  double frames = 0, jsMs = 0, compMs = 0, swapMs = 0, gpuDrawMs = 0, gpu2dMs = 0, gpuCompMs = 0, gpuFrames = 0,
+         invalidated = 0, unsafe = 0, c2dDraws = 0, c2dPixels = 0, c2dWrong = 0, unchanged = 0;
 };
 
 void diagQueryBegin(int stage);  // 0: the frame's WebGL drawing, 1: a 2D canvas, 2: composition
@@ -421,14 +405,16 @@ struct Layer;
 bool cursorLayer(Layer* l);  // what the page draws it on, CSS px; false: none now
 std::function<void(int fence)> cursorPicture(
     const CompRef& ref, void* ahb, int side, int transform, int windowW, int windowH);
-int cursorFollows();  // it is on the screen and moves with a finger: 1 with each report, 2 at each pick-up of
-                      // SurfaceFlinger
+bool cursorFollows();  // it is on the screen and moves with a finger, at each report
 void cursorReset();
 void cursorSurfaceGone();
 void cursorCannot(const char* why);
-void cursorRefreshed(int presentFence);  // gDiag.frameLog, any thread
-void cursorMoved(int id, int presentFence);
 void H_cursor(const v8::FunctionCallbackInfo<v8::Value>& a);
+// cursor_log.cc (gDiag.frameLog)
+constexpr int kCursorNoLog = -1, kCursorRefresh = -2;
+void cursorLogDrawn(double t, float x, float y, double took);
+int cursorLogMove(float x, float y);            // the id of the transaction that shows it there
+void cursorLogShown(int id, int presentFence);  // takes the fence over, any thread. id also kCursorRefresh
 void H_cursorLog(const v8::FunctionCallbackInfo<v8::Value>& a);
 
 // boottrace.cc: the timeline of the start (off unless asked for)

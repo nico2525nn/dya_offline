@@ -8,15 +8,12 @@
 // What it looks like still comes from the page (a frame's drawing, copied when the GPU is done with it). Its place is
 // always one for which the finger has been measured.
 //
-// Not every device looks into a buffer again that it was given before. Where that is not known to work, the layer is as
-// small as the picture and is moved instead (Way::moved): plain SurfaceFlinger work, a refresh or two later, but still
-// past the page's script, the wait for a frame and the GPU's work on it (sc.cc, handOver).
-//
-// For such a device the player can also try two buffers with the same in them (Way::swapped): each report goes into
-// both, and the other one is shown from the next pick-up on. A display that reads the layer itself then has it as soon
-// as with one buffer. Where something on the way keeps what it made of a layer until that layer is another one (in
-// Android 12 the GPU's picture of the layers, ClientCompositionRequestCache, and what the display controller is told,
-// HwcBufferCache), it is another one each time.
+// Not every device looks into a buffer again that it was given before. Where that is not known to work there are two
+// buffers with the same in them (Way::turns): each report goes into both, and the other one is shown from the next
+// pick-up of SurfaceFlinger on. A display that reads the layer itself has it as soon as with one buffer. Where
+// something on the way keeps what it made of a layer until that layer is another one (in Android 12 the GPU's picture
+// of the layers, ClientCompositionRequestCache, and what the display controller is told, HwcBufferCache), it is
+// another one each time.
 //
 // A pixel goes from the old picture to the new one in one write, never through nothing: a refresh that comes in
 // between shows a part of the cursor one report older, but no gap.
@@ -66,20 +63,20 @@ static bool knownDisplay() {
     char soc[PROP_VALUE_MAX] = "";
     __system_property_get("ro.soc.model", soc);
     bool ok = android_get_device_api_level() >= 33 && (!strncmp(soc, "SM8350", 6) || !strncmp(soc, "MT6789", 6));
-    LOGI("the cursor's layer is %s (%s)", ok ? "written while it is shown" : "moved", soc);
+    LOGI("the cursor's layer is %s (%s)", ok ? "one buffer" : "two buffers in turn", soc);
     return ok;
   }();
   return known;
 }
 
-enum class Way { page, front, moved, swapped };
+enum class Way { page, front, turns };  // gDiag.cursorFront has these numbers
 
-static std::atomic<int> gChoice{0};  // the player's: 0 what is known to work, 1 the quickest, 2 as the game has it
+static std::atomic<bool> gPlain{false};  // the player wants it as the game has it
 
 static Way way() {
-  if (gChoice == 2 || gCannot || !scActive()) return Way::page;
-  if (gDiag.cursorFront >= 0) return (Way)std::min(gDiag.cursorFront, 3);
-  return knownDisplay() ? Way::front : gChoice == 1 ? Way::swapped : Way::moved;
+  if (gPlain || gCannot || !scActive()) return Way::page;
+  if (gDiag.cursorFront >= 0) return (Way)std::min(gDiag.cursorFront, 2);
+  return knownDisplay() ? Way::front : Way::turns;
 }
 
 static int64_t touchKey(int64_t downTime, int id) { return downTime * 32 + id; }
@@ -103,7 +100,7 @@ static struct {
 } gPicture;
 
 static struct {
-  AHardwareBuffer* ahb[2] = {};  // the second: Way::swapped
+  AHardwareBuffer* ahb[2] = {};  // the second: Way::turns
   int up = 0;                    // the one that is shown
   double until = 0;              // that stays so: the pick-up it is there for, ms
   int w = 0, h = 0, stride = 0;
@@ -115,41 +112,6 @@ static struct {
   bool shown = false;  // by the display
 } gFront;
 
-// The layer that is moved. Its picture seldom changes; it then gets another buffer, the last ones may still be read.
-static struct {
-  bool layer = false;  // made (JS thread)
-  AHardwareBuffer* ahb[4] = {};
-  int next = 0, side = 0, stride = 0;
-  bool stale = true;  // the picture is another one than the layer has
-  bool shown = false;
-  int transform = 0, size = 0;  // size: window px
-  ARect at = {0, 0, 0, 0};
-} gMoved;
-
-struct Drawn {
-  double t, x, y, took;
-};
-
-struct Shown {
-  int fence = -1;
-  float x = 0, y = 0;
-};
-
-static std::mutex gLogMu;  // gMoves, gRefreshes: SurfaceFlinger's callbacks come with a lock of their own
-static std::vector<Shown> gMoves;
-static int gFirstMove = 0;  // the id of gMoves[0]
-
-static std::vector<Drawn> gLog;  // gDiag.frameLog
-static std::vector<int> gRefreshes;
-
-void cursorRefreshed(int fence) {
-  std::lock_guard<std::mutex> lk(gLogMu);
-  if (gRefreshes.size() < 300)
-    gRefreshes.push_back(fence);
-  else if (fence >= 0)
-    close(fence);
-}
-
 // A panel with a memory of its own (phones) is only sent what is presented to it. Where it refreshes more often than
 // the page draws, the cursor asks for the refreshes in between.
 static void refresh(double now) {
@@ -158,32 +120,14 @@ static void refresh(double now) {
   if (period <= 0 || loopInterval() < period * 1.5) return;
   if (now - last < period * .45) return;  // that one is still to come
   last = now;
-  scFrontAgain(gFront.ahb[0]);
-}
-
-void cursorMoved(int id, int fence) {
-  std::lock_guard<std::mutex> lk(gLogMu);
-  id -= gFirstMove;
-  if (id >= 0 && id < (int)gMoves.size() && gMoves[id].fence < 0)
-    gMoves[id].fence = fence;
-  else if (fence >= 0)
-    close(fence);
-}
-
-// The id for scFront...'s transaction: it says when this place was shown. -1: nobody asks.
-static int logMove(float x, float y) {
-  if (!gDiag.frameLog) return -1;
-  std::lock_guard<std::mutex> lk(gLogMu);
-  if (gMoves.size() >= 300) return -1;
-  gMoves.push_back({-1, x, y});
-  return gFirstMove + (int)gMoves.size() - 1;
+  scFrontShow(gFront.ahb[0], kCursorRefresh);
 }
 
 static int64_t followed() { return gCursor.canvas >= 0 && gCursor.k > 0 ? gCursor.touch : 0; }
 
-int cursorFollows() {
+bool cursorFollows() {
   std::lock_guard<std::mutex> lk(gMu);
-  return !gTouch || followed() != gTouch ? 0 : gMoved.layer ? 2 : 1;
+  return gTouch && followed() == gTouch;
 }
 
 // The middle of the cursor for the finger as it is known now, window px.
@@ -212,74 +156,8 @@ static void turned(int x, int y, int side, int* u, int* v) {
     *u = f.w - x - side, *v = f.h - y - side;
 }
 
-static void dropMoved() {
-  for (auto& b : gMoved.ahb)
-    if (b) AHardwareBuffer_release(b);
-  gMoved = {};
-}
-
-// The picture in a buffer the layer does not have now; null: none.
-static AHardwareBuffer* pictureBuffer() {
-  auto& m = gMoved;
-  const int n = gPicture.side;
-  if (m.side != n) {
-    for (auto& b : m.ahb) {
-      if (b) AHardwareBuffer_release(b);
-      b = nullptr;
-    }
-    m.side = n;
-  }
-  AHardwareBuffer*& ahb = m.ahb[m.next];
-  AHardwareBuffer_Desc b = {};
-  if (!ahb) {
-    b.width = b.height = n;
-    b.layers = 1;
-    b.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-    b.usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-              (1ULL << 11) /* COMPOSER_OVERLAY */;
-    if (AHardwareBuffer_allocate(&b, &ahb) != 0) {
-      ahb = nullptr;
-      cursorCannot("no buffer");
-      return nullptr;
-    }
-  }
-  AHardwareBuffer_describe(ahb, &b);
-  void* mem = nullptr;
-  if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &mem) != 0 || !mem) {
-    cursorCannot("no writing to its buffer");
-    return nullptr;
-  }
-  memset(mem, 0, (size_t)b.stride * n * 4);
-  const Box& at = gPicture.at;
-  for (int y = at.t; y < at.b; y++)
-    memcpy((uint32_t*)mem + (size_t)y * b.stride + at.l, gPicture.px.data() + (size_t)(y - at.t) * (at.r - at.l),
-        (at.r - at.l) * 4);
-  AHardwareBuffer_unlock(ahb, nullptr);
-  m.next = (m.next + 1) % 4;
-  return ahb;
-}
-
-static void moveLayer() {
-  auto& m = gMoved;
-  const double t0 = monoMs();
-  if (gCursor.canvas < 0 || gPicture.side <= 0 || m.size <= 0) return;  // (hidden by whoever took it away)
-  float x, y;
-  middle(&x, &y);
-  const int l = lroundf(x - m.size / 2.f), t = lroundf(y - m.size / 2.f);
-  const ARect at = {l, t, l + m.size, t + m.size};
-  if (m.shown && !m.stale && !memcmp(&at, &m.at, sizeof at)) return;
-  AHardwareBuffer* fresh = nullptr;
-  if (m.stale && !(fresh = pictureBuffer())) return;
-  scFrontMove(fresh, m.side, at, m.transform, logMove(x, y));
-  m.stale = false;
-  m.shown = true;
-  m.at = at;
-  if (gDiag.frameLog && gLog.size() < 4000) gLog.push_back({t0, x, y, monoMs() - t0});
-}
-
 // changed: the picture is another one than last time
 static void paint(bool changed = false) {
-  if (gMoved.layer) return moveLayer();
   auto& f = gFront;
   if (!f.ahb[0]) return;
   const double t0 = monoMs();
@@ -327,17 +205,16 @@ static void paint(bool changed = false) {
   f.u = u;
   f.v = v;
   const double t = monoMs();
-  if (f.shown && f.ahb[1]) {
-    // once for each pick-up: two reports before it would come back to the one that is on the screen
-    if (t >= f.until) {
-      f.up = 1 - f.up;
-      f.until = loopPickUp(t);
-    }
-    scFrontSwap(f.ahb[f.up], on ? logMove(x, y) : -1);
-  } else if (f.shown)
-    refresh(t);
-  if (!gDiag.frameLog || !on) return;
-  if (gLog.size() < 4000) gLog.push_back({t, x, y, t - t0});
+  if (on) cursorLogDrawn(t, x, y, t - t0);
+  if (!f.shown) return;
+  if (!f.ahb[1]) return refresh(t);
+  // The other one once for each pick-up: two reports before it would come back to the one that is on the screen. But
+  // each report is sent, a pick-up may come later than expected and would have none of what is only written.
+  if (t >= f.until) {
+    f.up = 1 - f.up;
+    f.until = loopPickUp(t);
+  }
+  scFrontShow(f.ahb[f.up], on ? cursorLogMove(x, y) : kCursorNoLog);
 }
 
 static void dropFront() {
@@ -351,13 +228,11 @@ void cursorReset() {
   gCursor = {};
   gPicture = {};
   dropFront();
-  dropMoved();
 }
 
 void cursorSurfaceGone() {
   std::lock_guard<std::mutex> lk(gMu);
   dropFront();
-  dropMoved();
 }
 
 bool cursorLayer(Layer* l) {
@@ -395,7 +270,7 @@ static void makeRoom(int side, int transform, int windowW, int windowH, bool two
   if (need.left >= need.right || need.top >= need.bottom) return;
   if (f.ahb[0] && two == !!f.ahb[1] && f.transform == transform && std::abs(f.scale - scale) < 1e-4f &&
       f.win.left <= need.left && f.win.top <= need.top && f.win.right >= need.right && f.win.bottom >= need.bottom) {
-    if (!f.shown) f.shown = scFrontShow(f.ahb[f.up], f.win, f.w, f.h, transform);
+    if (!f.shown) f.shown = scFrontPlace(f.ahb[f.up], f.win, f.w, f.h, transform);
     return;
   }
   ARect win = want(4 * half);
@@ -433,7 +308,7 @@ static void makeRoom(int side, int transform, int windowW, int windowH, bool two
   f.scale = scale;
   f.transform = transform;
   paint();
-  f.shown = scFrontShow(f.ahb[f.up], win, f.w, f.h, transform);
+  f.shown = scFrontPlace(f.ahb[f.up], win, f.w, f.h, transform);
 }
 
 // ---- the pictures: copied when the GPU is done with them, on a thread of their own
@@ -443,7 +318,6 @@ struct Job {
   AHardwareBuffer* ahb = nullptr;
   int side = 0, fence = -1;
   bool flip = false;
-  int transform = 0, size = 0;  // for gMoved
 };
 
 static std::mutex gJobMu;
@@ -479,13 +353,9 @@ static void takePicture(const Job& j) {
   const Box& was = gPicture.at;
   const bool changed =
       gPicture.side != n || was.l != at.l || was.t != at.t || was.r != at.r || was.b != at.b || gPicture.px != px;
-  gMoved.stale |= changed;
   std::swap(gPicture.px, px);
   gPicture.side = n;
   gPicture.at = at;
-  if (gMoved.transform != j.transform || gMoved.size != j.size) gMoved.shown = false;
-  gMoved.transform = j.transform;
-  gMoved.size = j.size;
   paint(changed);
 }
 
@@ -515,19 +385,10 @@ static void pictureThread() {
 // JS thread, a frame with the cursor in it. What it returns takes the fence of the frame's drawing (any thread).
 std::function<void(int fence)> cursorPicture(
     const CompRef& ref, void* ahb, int side, int transform, int windowW, int windowH) {
-  int size = 0;
   {
     std::lock_guard<std::mutex> lk(gMu);
     const Way w = way();
-    if (gCursor.canvas >= 0 && w == Way::moved) {
-      if (gFront.ahb[0]) scFrontHide();
-      dropFront();
-      if (!gMoved.layer) gMoved.layer = scFrontMake();
-      size = lroundf(gCursor.size * gCursor.density);
-    } else if (gCursor.canvas >= 0 && w != Way::page) {
-      dropMoved();
-      makeRoom(side, transform, windowW, windowH, w == Way::swapped);
-    }
+    if (gCursor.canvas >= 0 && w != Way::page) makeRoom(side, transform, windowW, windowH, w == Way::turns);
   }
   AHardwareBuffer_acquire((AHardwareBuffer*)ahb);
   return [=](int fence) {
@@ -535,7 +396,7 @@ std::function<void(int fence)> cursorPicture(
     std::call_once(once, [] { std::thread(pictureThread).detach(); });
     std::lock_guard<std::mutex> lk(gJobMu);
     // GL rows are stored bottom first; one that was turned for the panel lies the way it is shown
-    gJobs.push_back({ref, (AHardwareBuffer*)ahb, side, fence, !transform, transform, size});
+    gJobs.push_back({ref, (AHardwareBuffer*)ahb, side, fence, !transform});
     gJobCv.notify_one();
   };
 }
@@ -556,14 +417,10 @@ void H_cursor(const v8::FunctionCallbackInfo<v8::Value>& a) {
     if (canvas < 0) {
       gCursor = {};
       gPicture = {};
-      gFront.shown = gMoved.shown = false;
-      gMoved.stale = true;
+      gFront.shown = false;
       paint();
       scFrontHide();
-      if (way() == Way::page) {
-        dropFront();
-        dropMoved();
-      }
+      if (way() == Way::page) dropFront();
     } else {
       const int64_t down = llround(num(ctx, a[11]) + gRt->t0);
       gCursor = {canvas, f(1), f(2), f(3), f(4), f(5), f(6), f(7), f(8), f(9), f(10), touchKey(down, (int)f(12)),
@@ -576,8 +433,8 @@ void H_cursor(const v8::FunctionCallbackInfo<v8::Value>& a) {
   markDirty();
 }
 
-extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nCursorWay(JNIEnv*, jclass, jint choice) {
-  gChoice = choice;
+extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nPlainCursor(JNIEnv*, jclass, jboolean plain) {
+  gPlain = plain;
 }
 
 // UI thread: where the first finger is (CSS px), and what tells it from others.
@@ -588,47 +445,6 @@ extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nFinger(
   gX = x;
   gY = y;
   if (followed() == gTouch) paint();
-}
-
-// cursorLog() -> [[when it was drawn (CLOCK_MONOTONIC ms), x, y (window px, the middle), how long that took, ...],
-// [refreshes it asked for, ...], [when a place it was moved to was shown, x, y, ...]]
-void H_cursorLog(const v8::FunctionCallbackInfo<v8::Value>& a) {
-  auto iso = a.GetIsolate();
-  auto ctx = iso->GetCurrentContext();
-  std::vector<Drawn> l;
-  std::vector<int> fences;
-  std::vector<Shown> moves;
-  {
-    std::lock_guard<std::mutex> lk(gMu);
-    l.swap(gLog);
-  }
-  {
-    std::lock_guard<std::mutex> lk(gLogMu);
-    fences.swap(gRefreshes);
-    moves.swap(gMoves);
-    gFirstMove += (int)moves.size();
-  }
-  auto out = v8::Array::New(iso);
-  uint32_t i = 0;
-  for (auto& r : l)
-    for (double v : {r.t, r.x, r.y, r.took}) out->Set(ctx, i++, v8::Number::New(iso, v)).Check();
-  auto shown = v8::Array::New(iso);
-  i = 0;
-  for (int fd : fences) {
-    const double t = fd >= 0 ? fenceSignalMs(fd, 100) : 0;
-    if (fd >= 0) close(fd);
-    if (t > 0) shown->Set(ctx, i++, v8::Number::New(iso, t)).Check();
-  }
-  auto moved = v8::Array::New(iso);
-  i = 0;
-  for (auto& m : moves) {
-    const double t = m.fence >= 0 ? fenceSignalMs(m.fence, 100) : 0;
-    if (m.fence >= 0) close(m.fence);
-    if (t > 0)
-      for (double v : {t, (double)m.x, (double)m.y}) moved->Set(ctx, i++, v8::Number::New(iso, v)).Check();
-  }
-  v8::Local<v8::Value> all[] = {out, shown, moved};
-  a.GetReturnValue().Set(v8::Array::New(iso, all, 3));
 }
 
 }  // namespace rt

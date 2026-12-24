@@ -53,7 +53,7 @@ bool imageUpload(
 
 GLuint imagePremulTexture(Image* img) {
   if (img->premulTex) return img->premulTex;
-  webglRestoreState();
+  glStateLost();
   glActiveTexture(GL_TEXTURE0);
   glGenTextures(1, &img->premulTex);
   glBindTexture(GL_TEXTURE_2D, img->premulTex);

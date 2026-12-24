@@ -38,7 +38,7 @@ static void startReading(const Canvas& c) {
   gJob->canvas = c.id;
   gJob->serial = c.texSerial;
   gJob->pixels = c.pixels;
-  webglRestoreState();
+  glStateLost();
   glGenBuffers(1, &gJob->pbo);
   glBindBuffer(GL_PIXEL_PACK_BUFFER, gJob->pbo);
   glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)c.w * c.h * 4, nullptr, GL_STREAM_READ);
@@ -65,7 +65,7 @@ static void takePixels() {
   gJob->read = nullptr;
   if (Canvas* c = unchanged(*gJob)) {
     size_t n = (size_t)c->w * c->h * 4;
-    webglRestoreState();
+    glStateLost();
     glBindBuffer(GL_PIXEL_PACK_BUFFER, gJob->pbo);
     if (void* p = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)n, GL_MAP_READ_BIT)) {
       gJob->px.assign((uint8_t*)p, (uint8_t*)p + n);
@@ -121,7 +121,7 @@ void sleepUnpack(Canvas* c) {
     LOGE("canvas %d lost its picture", c->id);
     return;
   }
-  webglRestoreState();
+  glStateLost();
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, c->tex);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);

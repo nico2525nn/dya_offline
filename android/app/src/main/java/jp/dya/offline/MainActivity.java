@@ -44,9 +44,8 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     static final String PREFS = "settings";
     /** "native" (default; falls back to the WebView if the runtime cannot load) or "webview". */
     static final String PREF_ENGINE = "engine";
-    /** The bat cursor's way to the screen (cursor.cc, gChoice): an index. */
-    private static final String PREF_CURSOR = "cursorWay";
-    private static final String[] CURSOR_WAYS = {"標準", "最速（試験中）", "ゲーム画面と一緒に描く"};
+    /** The bat cursor is drawn with the frame, for displays that do not show it well otherwise (cursor.cc). */
+    private static final String PREF_PLAIN_CURSOR = "plainCursor";
 
     /** The native runtime failed to start in this process (it stays on the WebView until restart). */
     private static boolean nativeFailed = false;
@@ -80,6 +79,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
         debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setBackgroundDrawableResource(android.R.color.black);
+        moveOldSettings();
         applyDebugExtras(getIntent());
 
         game = new GameSurface(this);
@@ -323,7 +323,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     /** A page that is starting gets its place in the window. */
     private void show(NativeRuntime rt) {
         runtime = rt;
-        NativeRuntime.nCursorWay(cursorWay());
+        NativeRuntime.nPlainCursor(plainCursor());
         rt.attach(this, game.view, this);
         game.attach(rt);
         if (game.view.getWidth() > 0) {
@@ -460,30 +460,21 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
                 .show();
     }
 
-    private void chooseCursor(int now) {
-        new AlertDialog.Builder(this)
-                .setTitle("バットのカーソル")
-                .setSingleChoiceItems(CURSOR_WAYS, now, (dialog, which) -> {
-                    prefs().edit().putInt(PREF_CURSOR, which).apply();
-                    NativeRuntime.nCursorWay(which);
-                    dialog.dismiss();
-                })
-                .setNegativeButton("閉じる", null)
-                .show();
+    /** 1.1.3 had three ways to choose from, 2 was the plain one. */
+    private void moveOldSettings() {
+        int way = prefs().getInt("cursorWay", -1);
+        if (way >= 0) prefs().edit().putBoolean(PREF_PLAIN_CURSOR, way == 2).remove("cursorWay").apply();
     }
 
-    private int cursorWay() {
-        int way = prefs().getInt(PREF_CURSOR, prefs().getBoolean("plainCursor", false) ? 2 : 0);   // (1.1.2's name)
-        return way >= 0 && way < CURSOR_WAYS.length ? way : 0;
-    }
+    private boolean plainCursor() { return prefs().getBoolean(PREF_PLAIN_CURSOR, false); }
 
     private void showSettings() {
         if (!canShowDialog()) return;
         String update = UpdatePrompt.available(prefs()) ? "データ更新（公式サイトに新しい版があります）" : "データ更新";
         boolean nativeOn = nativeEngine();
         String engine = "実行エンジン: " + (nativeOn ? "ネイティブ（標準）" : "WebView（予備）") + " → 切り替える";
-        int way = cursorWay();
-        String cursor = "バットのカーソル: " + CURSOR_WAYS[way] + " → 変更";
+        boolean plain = plainCursor();
+        String cursor = "バットのカーソル: " + (plain ? "ゲーム画面と一緒（予備）" : "最速（標準）") + " → 切り替える";
         String[] items = nativeOn ? new String[] {update, engine, cursor}
                 : NativeRuntime.available() ? new String[] {update, engine} : new String[] {update};
         new AlertDialog.Builder(this)
@@ -491,7 +482,8 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
                     if (which == 0) {
                         refreshData();
                     } else if (which == 2) {
-                        chooseCursor(way);
+                        prefs().edit().putBoolean(PREF_PLAIN_CURSOR, !plain).apply();
+                        NativeRuntime.nPlainCursor(!plain);
                     } else {
                         prefs().edit().putString(PREF_ENGINE, nativeOn ? "webview" : "native").apply();
                         if (!busy) startGame();

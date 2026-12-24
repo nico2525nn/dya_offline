@@ -104,7 +104,7 @@ static bool sourcePixels(v8::Isolate* iso, Local<Value> src, WebGL* g, int* w, i
     glBindFramebuffer(GL_FRAMEBUFFER, c->fbo);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glReadPixels(0, 0, c->w, c->h, GL_RGBA, GL_UNSIGNED_BYTE, out->data());  // bottom row first, premultiplied
-    gGLOwner = GL_OWNER_NONE;
+    glStateLost();
     // to top row first
     size_t row = (size_t)c->w * 4;
     std::vector<uint8_t> tmp(row);
@@ -160,7 +160,7 @@ static bool canvasToTexture(
   canvasResolve(c);
   if (!c->tex) return false;
   c->copied = true;
-  webglRestoreState();
+  glStateLost();
   if (!gCopyProg) {
     gCopyProg = compileProgram(
         "#version 300 es\n"

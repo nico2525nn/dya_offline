@@ -324,7 +324,7 @@ static void H_glReplay(const FunctionCallbackInfo<Value>& a) {
     if (I(i) < 0 || I(i) >= (int)gSources.size()) return;
 
   canvasMake(g->canvas);
-  gGLOwner = GL_OWNER_NONE;  // the page's own state goes back at its next call
+  glStateLost();  // the page's own state goes back at its next call
   applyFramebuffer(g);
   bool unit0 = false;
   GLuint bound[32][2];
@@ -357,7 +357,7 @@ static void H_glReplay(const FunctionCallbackInfo<Value>& a) {
       } else if (g->canvas->needClear) {
         restore(g);
         lazyClear(g);
-        gGLOwner = GL_OWNER_NONE;
+        glStateLost();
         applyFixed(nullptr, d.fx);
         program = vao = 0;
         memset(bound, 0xff, sizeof bound);
@@ -370,7 +370,7 @@ static void H_glReplay(const FunctionCallbackInfo<Value>& a) {
     if (g->canvas->needClear) {
       restore(g);
       lazyClear(g);
-      gGLOwner = GL_OWNER_NONE;
+      glStateLost();
       applyFixed(nullptr, d.fx);
       program = vao = 0;
       memset(bound, 0xff, sizeof bound);

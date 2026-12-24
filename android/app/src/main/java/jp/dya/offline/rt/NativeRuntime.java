@@ -410,8 +410,8 @@ public final class NativeRuntime {
     static native void nFrame();
     /** UI thread, after a move: sleeps until the next frame is about to look where the finger is. */
     static native void nNap();
-    /** The bat cursor's way to the screen: 0 what is known to work here, 1 the quickest, 2 with the frame. At any time. */
-    public static native void nCursorWay(int choice);
+    /** The bat cursor is drawn with the frame, as the game has it. At any time. */
+    public static native void nPlainCursor(boolean plain);
     /** UI thread: where the first finger is (CSS px); the cursor is drawn there at once. */
     static native void nFinger(long downTime, int id, float x, float y);
     /** Whether Java holds an ADPF session that wants each frame's work. */

@@ -223,6 +223,17 @@ void programDeleted(GLuint program);
 void programForget(GLuint program);                       // linked again or deleted
 void uploadUniform(const Uniform& u, const uint32_t* v);  // to the program in use
 void pageUniforms(ProgramValues* p);                      // of the program in use: the page's values go back
+
+// A draw call of the page: draw() makes it, everything it needs comes before.
+template <class Draw>
+inline void pageDraw(WebGL* g, Draw draw) {
+  pageUniforms(programValues(g->program));
+  lazyClear(g);
+  checkDs(g, *g);
+  draw();
+  drew(g);
+}
+
 void uniformReset();
 
 // ---- gl_replay.cc: draws recorded from the page's own calls and repeated with other matrices

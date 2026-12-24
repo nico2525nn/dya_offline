@@ -240,7 +240,7 @@ static void presentLayers(CompFrame& f) {
   }
   gShown = std::move(shown);
   if (compInline()) {
-    webglRestoreState();
+    glStateLost();
     compDrawInline(f);
     releaseRefs(f.refs);
     return;
@@ -291,7 +291,7 @@ bool runFrame(double ts) {
       v8::HandleScope hs(gRt->iso);
       composite();
     }
-    adpfFrame(false, monoMs() - ts0, gVsyncMs);
+    adpfFrame(monoMs() - ts0, gVsyncMs);
     return true;
   }
   gLastRun = ts;
@@ -318,14 +318,7 @@ bool runFrame(double ts) {
   double c2 = cpuMs();
   bool drew = gRt->dirty;
   double w1 = monoMs();
-  if (drew && (gDiag.finish || gDiag.query)) {
-    diagQueryEnd();
-    if (gDiag.finish) {
-      glFinish();
-      gDiagStats.drawFinishMs += monoMs() - w1;
-    }
-  } else
-    diagQueryEnd();
+  diagQueryEnd();
   double w2 = monoMs();
   if (gRt->dirty) composite();  // the only place frames are composited (once per vsync)
   glq::frameEnd();
@@ -352,7 +345,7 @@ bool runFrame(double ts) {
   gStats.cpuFrame += c3 - c0;
   gStats.frames++;
   gStats.frameMs += monoMs() - t0;
-  adpfFrame(drew, wall, gVsyncMs);
+  adpfFrame(wall, gVsyncMs);
   if (((int)gStats.frames & 255) == 0) thrRefresh();
   if (((int)gStats.frames & 31) == 0) {
     settle(monoMs());

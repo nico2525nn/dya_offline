@@ -185,7 +185,7 @@ using namespace webgl;
 
 int gWebglRestores = 0;
 
-void webglRestoreState() { gGLOwner = GL_OWNER_NONE; }
+void glStateLost() { gGLOwner = GL_OWNER_NONE; }
 
 void webglBeginCanvasUse(Canvas* c) {
   if (gGLOwner == GL_OWNER_WEBGL && gCurGL && gCurGL->canvas == c) applyFramebuffer(gCurGL);
@@ -198,7 +198,7 @@ void webglReset() {
   gLastGLId = -1;
   gLastGL = nullptr;
   gCurGL = nullptr;
-  gGLOwner = GL_OWNER_NONE;
+  glStateLost();
   gCtxTpl.Reset();
   gObjTpl.Reset();
 }
@@ -213,7 +213,7 @@ void webglLeaving() {
   g->drawn = false;
   if (gGLOwner != GL_OWNER_WEBGL) {  // glReplay leaves without the page's own state
     applyFramebuffer(g);
-    gGLOwner = GL_OWNER_NONE;
+    glStateLost();
   }
   GLenum att = GL_DEPTH_STENCIL_ATTACHMENT;
   glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
@@ -227,7 +227,7 @@ void* webglCreate(Canvas* c) {
   g->viewport[2] = g->scissor[2] = c->w;
   g->viewport[3] = g->scissor[3] = c->h;
   g->caps[CAP_DITHER] = true;  // DITHER is on by default
-  gGLOwner = GL_OWNER_NONE;
+  glStateLost();
   return g;
 }
 
@@ -236,7 +236,7 @@ void webglDestroy(void* p) {
   if (!g) return;
   if (gCurGL == g) {
     gCurGL = nullptr;
-    gGLOwner = GL_OWNER_NONE;
+    glStateLost();
   }
   gLastGLId = -1;
   gLastGL = nullptr;

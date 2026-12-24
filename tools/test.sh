@@ -19,6 +19,10 @@ javac --release 11 -encoding UTF-8 -Xlint:-options -d "$OUT" \
   $J/NetPolicy.java $J/StoredFiles.java $J/Downloads.java $J/rt/HttpRequest.java $J/rt/CookieJar.java $J/rt/WsFrames.java $J/rt/WsClient.java \
   $J/rt/TouchQueue.java tools/test/java/*.java tools/test/java/android/util/Log.java
 java -cp "$OUT" jp.dya.offline.DownloadsTest
+mkdir "$OUT/site"   # with stand-ins for Android's classes and for Downloads
+javac --release 11 -encoding UTF-8 -Xlint:-options -d "$OUT/site" $J/SiteSync.java $J/PatchEngine.java $J/NetPolicy.java $J/StoredFiles.java \
+  $(find tools/test/site -name '*.java')
+java -cp "$OUT/site" jp.dya.offline.SiteSyncTest
 for t in PolicyTest HttpRequestTest CookieJarTest WsFramesTest TouchQueueTest; do java -Xmx512m -cp "$OUT" "jp.dya.offline.rt.$t"; done
 keytool -genkeypair -alias server -keyalg EC -dname CN=sv2.splaxserver.net -ext san=dns:sv2.splaxserver.net -validity 2 \
   -storetype PKCS12 -keystore "$OUT/test.p12" -storepass dyatest 2>/dev/null

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Thread placement switches (gDiag): priority (nice) and CPU affinity of the runtime's own threads
+// Thread placement: CPU affinity (gDiag.affinity) of the runtime's own threads
 // (the JS thread and the GL thread), and a native ADPF session (APerformanceHint, API 33+).
 #include <dlfcn.h>
 #include <sched.h>
@@ -17,9 +17,7 @@ namespace rt {
 
 static std::mutex gMu;
 static std::vector<int> gTids;  // JS thread first, then the GL thread (and the compositor)
-static int gNiceApplied = kNiceKeep;
 static int gAffApplied = 0;
-static std::vector<int> gNiceBefore;
 
 // The fastest cluster(s): every core whose top clock is above the slowest core's top clock. Empty
 // (nothing is pinned) when that cannot be told: a core's clock unreadable, every core the same,
@@ -85,13 +83,8 @@ static void pin(int tid, bool on, bool slow = false) {
 void thrAnyCore() { pin(gettid(), false); }
 
 static void applyLocked() {
-  for (size_t i = 0; i < gTids.size(); i++) {
-    int tid = gTids[i];
+  for (int tid : gTids) {
     if (tid <= 0) continue;
-    if (gDiag.jsNice != kNiceKeep)
-      setpriority(PRIO_PROCESS, tid, gDiag.jsNice);
-    else if (gNiceApplied != kNiceKeep && i < gNiceBefore.size())
-      setpriority(PRIO_PROCESS, tid, gNiceBefore[i]);
     if (gDiag.affinity == 1)
       pin(tid, true);
     else if (gDiag.affinity == 2)
@@ -99,7 +92,6 @@ static void applyLocked() {
     else if (gAffApplied != 0)
       pin(tid, false);
   }
-  gNiceApplied = gDiag.jsNice;
   gAffApplied = gDiag.affinity;
 }
 
@@ -128,12 +120,8 @@ void thrRefresh() {
 
 void thrSet(int slot, int tid) {
   std::lock_guard<std::mutex> lk(gMu);
-  if ((int)gTids.size() <= slot) {
-    gTids.resize(slot + 1, 0);
-    gNiceBefore.resize(slot + 1, 0);
-  }
+  if ((int)gTids.size() <= slot) gTids.resize(slot + 1, 0);
   gTids[slot] = tid;
-  if (tid > 0) gNiceBefore[slot] = getpriority(PRIO_PROCESS, tid);
   applyLocked();
 }
 
@@ -176,7 +164,6 @@ static void (*pClose)(PHS*) = nullptr;
 static PHS* gSession = nullptr;
 static std::vector<int> gSessionTids;
 static int64_t gTarget = 0;
-static double gPendingMs = 0;
 static double gReports = 0;
 
 static bool adpfFns() {
@@ -200,23 +187,15 @@ void adpfClose() {
   if (gSession) pClose(gSession);
   gSession = nullptr;
   gSessionTids.clear();
-  gPendingMs = 0;
 }
 
-// One Choreographer frame's work on the JS thread (ms). Modes (gDiag.adpf): 1 frames that drew are
-// reported against one vsync (the deadline the frame has to meet); frames without drawing are idle
-// time and their work goes with the next frame that draws. 2 the same against the page's own
-// frame step (16.7 ms). 0: every vsync's work against one vsync (where the native API is missing, API 31
-// and 32, Java holds the session: FrameHints). 3: none at all.
-void adpfFrame(bool drew, double workMs, double vsyncMs) {
-  int mode = gDiag.adpf;
-  if (mode > 2) {
-    if (gSession) adpfClose();
-    return;
-  }
-  if (!adpfFns() || vsyncMs <= 0) return;
+// One vsync's work on the JS thread (ms) against the time between two. Where the native API is missing (API 31 and 32)
+// Java holds the session: FrameHints.
+void adpfFrame(double workMs, double vsyncMs) {
+  static bool refused = false;
+  if (refused || !adpfFns() || vsyncMs <= 0) return;
   std::vector<int> tids = thrTids();
-  int64_t target = (int64_t)((mode < 2 ? vsyncMs : std::max(vsyncMs, 1000.0 / 60)) * 1e6);
+  const int64_t target = (int64_t)(vsyncMs * 1e6);
   if (!gSession || tids != gSessionTids) {
     adpfClose();
     std::vector<int32_t> t32(tids.begin(), tids.end());
@@ -225,7 +204,7 @@ void adpfFrame(bool drew, double workMs, double vsyncMs) {
     gSession = pCreate(m, t32.data(), t32.size(), target);
     if (!gSession) {
       LOGW("APerformanceHint_createSession failed");
-      gDiag.adpf = 3;
+      refused = true;
       return;
     }
     gSessionTids = tids;
@@ -235,11 +214,8 @@ void adpfFrame(bool drew, double workMs, double vsyncMs) {
     pUpdate(gSession, target);
     gTarget = target;
   }
-  gPendingMs += workMs;
-  if (!drew && mode != 0) return;
-  pReport(gSession, (int64_t)(std::max(0.01, gPendingMs) * 1e6));
+  pReport(gSession, (int64_t)(std::max(0.01, workMs) * 1e6));
   gReports++;
-  gPendingMs = 0;
 }
 
 double adpfReports() { return gReports; }

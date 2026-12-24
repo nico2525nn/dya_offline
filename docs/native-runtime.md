@@ -87,7 +87,7 @@ Under `android/app/src/main`:
 - `cpp/`: `host.cc` (life cycle, JNI entry points), `host_fns.cc` (the `__host` functions),
   `host_diag.cc` (measurements), `js_util.cc` (conversions, calls into the prelude), `present.cc`
   (frames, pacing, composition), `frameloop.cc` (vsyncs), `latestart.cc` (when frames start),
-  `framelog.cc` (when frames are shown), shared through
+  `framelog.cc` and `cursor_log.cc` (when frames and the cursor are shown), shared through
   `runtime.h`. WebGL: `gl_binding.cc` and
   `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`), `gl_replay.cc` (draws repeated). Canvas 2D: `canvas2d.cc`
   (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`) and `c2d_list.h` (what a canvas shows, and
@@ -187,23 +187,22 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   - The game's script is only changed around the drawing: the statement is found by how it begins and ends where its
     brackets close, so its contents may change. In play `cursorChecked` compares where the page puts the cursor with
     where `cursor.cc` would have, and gives up when that goes on being wrong.
-  - The buffer that is written while it is shown is only used on displays where that has been seen to work
+  - One buffer, written while it is shown, is only used on displays where that has been seen to work
     (`knownDisplay`: Snapdragon 888 and Helio G99, Android 13). There is no way to ask: both deny Android's
     `FRONT_BUFFER` usage and still do it, and on a Redmi Note 9T (Android 12) the cursor stood still and shook. For
     another device: `cursorFront` 1 in a debuggable build, and look at the panel.
-  - Everywhere else the layer is as small as the picture and is moved (`moveLayer`): one transaction with its place, no
-    drawing and no buffer, unless the picture changed. SurfaceFlinger shows it a refresh or two later, but it does not
-    wait for the page: 21 instead of 55 ms on an Android 12 emulator (SwiftShader). `loopNap` then wakes
-    twice per frame, for the page and shortly before SurfaceFlinger picks up what to show (`loopPickUp`).
+  - Everywhere else there are two buffers with the same in them (`Way::turns`). A report goes into both, and is shown with
+    the other one, once per pick-up of SurfaceFlinger (`loopPickUp`). Where the display controller reads the layer
+    itself this should be as quick as one buffer, and where the GPU puts the layers together it is a new picture each
+    time: 23 instead of 55 ms on an Android 12 emulator (SwiftShader). Its player says that it works on the Redmi; how
+    quick it is there has not been measured.
+    Why the Redmi stood still with one buffer is not known. What fits: at 60 Hz it was presented once and never
+    again, and Android 12 then reuses what the GPU made of it (`ClientCompositionRequestCache`, `HwcBufferCache`). The
+    vendor's kernel has the display's own shortcut for unchanged buffers switched off (`OVL_SBCH`, mt6853.dts).
   - SurfaceFlinger takes a process' transactions in order and holds one back while the GPU still draws its buffers. So
     while the cursor has transactions of its own, a frame is handed over when the GPU is done with it (`handOver`).
     Same emulator, GPU slowed down to a frame every 50 ms: `held` 32 instead of 46 to 53 ms.
-  - The player can choose another way (settings, `nCursorWay`): with the frame, or, for displays that are not known, two
-    buffers with the same in them that take turns (`Way::swapped`). Where the display controller reads the layer itself
-    this should be as quick as one buffer, and where the GPU puts the layers together it is a new picture each time.
-    Why the Redmi stood still is not known. What fits: at 60 Hz the one buffer was presented once and never
-    again, and Android 12 then reuses what the GPU made of it (`ClientCompositionRequestCache`, `HwcBufferCache`). The
-    vendor's kernel has the display's own shortcut for unchanged buffers switched off (`OVL_SBCH`, mt6853.dts).
+  - The player can have the cursor drawn with the frame (settings, `nPlainCursor`).
   - Then, and without SurfaceControl layers or where a buffer cannot be read or written
     (`cursorCannot`), the cursor is drawn with the frame, as the game has it. When a new version of the game is the reason, the player is told, once.
   - The layer is in front of all the page draws. Where the page covers its whole canvas (the black between two batters)

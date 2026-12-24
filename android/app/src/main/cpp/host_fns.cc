@@ -348,7 +348,7 @@ static void H_canvasSize(const v8::FunctionCallbackInfo<v8::Value>& a) {
     if (c->kind == CanvasKind::WebGL)
       webglBeginCanvasUse(c);
     else
-      webglRestoreState();
+      glStateLost();
     gRt->dirty = true;
   }
 }

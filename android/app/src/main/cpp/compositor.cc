@@ -94,11 +94,7 @@ static void draw(const CompFrame& f) {
     glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STREAM_DRAW);
     glBindTexture(GL_TEXTURE_2D, l.tex);
     glUniform1f(uOpaqueC, l.opaque ? 1.0f : 0.0f);
-    // an opaque layer's alpha is 1: source-over gives the source itself, so blending changes nothing
-    bool noBlend = gDiag.opaqueNoBlend && l.opaque;
-    if (noBlend) glDisable(GL_BLEND);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    if (noBlend) glEnable(GL_BLEND);
   }
 }
 
@@ -318,15 +314,10 @@ void compDrawInline(const CompFrame& f) {
   if (gWin == EGL_NO_SURFACE) return;
   double t0 = nowMs();
   if (!gProg) setupGL();
-  double tq = nowMs();
   diagQueryBegin(2);
   draw(f);
   glBindVertexArray(0);
   diagQueryEnd();
-  if (gDiag.finish) {
-    glFinish();
-    gDiagStats.compFinishMs += nowMs() - tq;
-  }
   double ts = nowMs();
   flogSwap(gDpy, gWin, flogSubmit());
   eglSwapBuffers(gDpy, gWin);

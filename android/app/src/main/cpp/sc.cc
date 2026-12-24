@@ -132,15 +132,13 @@ static std::vector<Kid> gKids;
 // The cursor's surface (cursor.cc) above all of them: made and dropped on the JS thread. Its buffers are cursor.cc's.
 static SC* gFront = nullptr;
 
-bool scFrontMake() {
+bool scFrontPlace(void* ahb, const ARect& at, int bw, int bh, int transform) {
   if (!gParent) return false;
   if (!gFront) gFront = F.create(gParent, "dya-cursor");
-  if (!gFront) cursorCannot("no layer");
-  return gFront;
-}
-
-bool scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform) {
-  if (!scFrontMake()) return false;
+  if (!gFront) {
+    cursorCannot("no layer");
+    return false;
+  }
   STx* t = F.txCreate();
   F.setBuffer(t, gFront, (AHardwareBuffer*)ahb, -1);
   F.setGeometry(t, gFront, {0, 0, bw, bh}, at, transform);
@@ -152,33 +150,17 @@ bool scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform) {
   return true;
 }
 
-static void moveShown(void* id, SStats* stats) { cursorMoved((int)(intptr_t)id, F.presentFence(stats)); }
-
 // The cursor has transactions of its own under way: frames are handed over so that these need not wait (handOver).
 static std::atomic<bool> gFrontMoves{false};
 
-void scFrontMove(void* fresh, int side, const ARect& at, int transform, int logId) {
-  if (!gFront) return;
-  STx* t = F.txCreate();
-  if (fresh) {
-    F.setBuffer(t, gFront, (AHardwareBuffer*)fresh, -1);
-    F.setBufferTransparency(t, gFront, 1 /* TRANSLUCENT */);
-    F.setZOrder(t, gFront, 1000);
-  }
-  F.setGeometry(t, gFront, {0, 0, side, side}, at, transform);
-  F.setVisibility(t, gFront, 1);
-  if (logId >= 0) F.setOnComplete(t, (void*)(intptr_t)logId, moveShown);
-  gFrontMoves = true;
-  F.txApply(t);
-  F.txDelete(t);
-}
+static void frontShown(void* id, SStats* stats) { cursorLogShown((int)(intptr_t)id, F.presentFence(stats)); }
 
-void scFrontSwap(void* ahb, int logId) {
+void scFrontShow(void* ahb, int logId) {
   if (!gFront) return;
   STx* t = F.txCreate();
   F.setBuffer(t, gFront, (AHardwareBuffer*)ahb, -1);
-  if (logId >= 0) F.setOnComplete(t, (void*)(intptr_t)logId, moveShown);
-  gFrontMoves = true;
+  if (gDiag.frameLog && logId != kCursorNoLog) F.setOnComplete(t, (void*)(intptr_t)logId, frontShown);
+  if (logId != kCursorRefresh) gFrontMoves = true;
   F.txApply(t);
   F.txDelete(t);
 }
@@ -188,17 +170,6 @@ void scFrontHide() {
   if (!gFront) return;
   STx* t = F.txCreate();
   F.setVisibility(t, gFront, 0);
-  F.txApply(t);
-  F.txDelete(t);
-}
-
-static void frontShown(void*, SStats* stats) { cursorRefreshed(F.presentFence(stats)); }
-
-void scFrontAgain(void* ahb) {
-  if (!gFront) return;
-  STx* t = F.txCreate();
-  F.setBuffer(t, gFront, (AHardwareBuffer*)ahb, -1);
-  if (gDiag.frameLog) F.setOnComplete(t, nullptr, frontShown);
   F.txApply(t);
   F.txDelete(t);
 }
@@ -491,7 +462,7 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, std::function
       gInFlight.push_back(p);
     }
     // after the frame's GL work: on the GL thread when GL runs there
-    int64_t vsync = gDiag.scTimeline ? gVsyncId : 0;
+    int64_t vsync = gVsyncId;
     auto apply = [t, p, vsync, early = std::exchange(gEarlyFence, -1), bufs = std::move(bufs), then = std::move(then)] {
       int fence = early >= 0 ? early : bufs.empty() && !then ? -1 : frameFence();
       for (auto& b : bufs) {

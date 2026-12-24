@@ -445,7 +445,7 @@ static void getImageData(const FunctionCallbackInfo<Value>& a) {
     int rx = (int)x0, ry = (int)y0, rw = (int)x1 - rx, rh = (int)y1 - ry;
     int ox = rx - (int)xd, oy = ry - (int)yd;  // where the read part goes in the result (top row first)
     canvasResolve(cv);
-    webglRestoreState();
+    glStateLost();
     std::vector<uint8_t> part((size_t)rw * rh * 4);
     glBindFramebuffer(GL_FRAMEBUFFER, cv->fbo);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);

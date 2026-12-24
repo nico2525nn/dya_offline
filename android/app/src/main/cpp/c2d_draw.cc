@@ -303,7 +303,7 @@ static void verify(Canvas2D* c, int buf, const std::vector<Rect>& areas) {
   const Rect all = {0, 0, cv->w, cv->h};
   auto read = [&] {
     std::vector<uint32_t> px((size_t)cv->w * cv->h);
-    webglRestoreState();
+    glStateLost();
     glBindFramebuffer(GL_FRAMEBUFFER, buf < 0 ? cv->fbo : cv->show[buf].fbo);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glReadPixels(0, 0, cv->w, cv->h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
@@ -388,7 +388,7 @@ static void drew(Canvas2D* c) {
   // are composed here: no gain was measured, and it costs about 0.5 ms of CPU.) A canvas that is not shown
   // may be drawn for a texture in the middle of the scene.
   if (gWebglDrew && cv->inLayers) {
-    if (gDiag.earlyFlush && scActive() && lateHurry()) {
+    if (scActive() && lateHurry()) {
       webglLeaving();
       scEarlyFlush();
     }
@@ -482,7 +482,7 @@ void addClear(Canvas2D* c, float x, float y, float w, float h) {
 
 void atlasUpload(int x, int y, int w, int h, int strideBytes, const void* coverage) {
   ensurePrograms();
-  if (gGLOwner == GL_OWNER_WEBGL) webglRestoreState();
+  if (gGLOwner == GL_OWNER_WEBGL) glStateLost();
   glActiveTexture(GL_TEXTURE1);
   glBindTexture(GL_TEXTURE_2D, gAtlas);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);

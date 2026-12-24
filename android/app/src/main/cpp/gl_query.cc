@@ -127,10 +127,7 @@ static void getExtension(const FunctionCallbackInfo<Value>& a) {
           auto g = G(a);
           if (!g) return;
           if (!checkDrawArrays(g, I(1), I(2), I(3))) return;
-          pageUniforms(programValues(g->program));
-          lazyClear(g);
-          glDrawArraysInstanced(U(0), I(1), I(2), I(3));
-          drew(g);
+          pageDraw(g, [&] { glDrawArraysInstanced(U(0), I(1), I(2), I(3)); });
         },
         data);
     setFn(
@@ -141,10 +138,7 @@ static void getExtension(const FunctionCallbackInfo<Value>& a) {
           if (!g) return;
           int64_t off = offsetOf(num(ctx, a[3]));
           if (!checkDrawElements(g, I(1), U(2), off, I(4))) return;
-          pageUniforms(programValues(g->program));
-          lazyClear(g);
-          glDrawElementsInstanced(U(0), I(1), U(2), (const void*)(intptr_t)off, I(4));
-          drew(g);
+          pageDraw(g, [&] { glDrawElementsInstanced(U(0), I(1), U(2), (const void*)(intptr_t)off, I(4)); });
         },
         data);
     setFn(
