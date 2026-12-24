@@ -343,6 +343,11 @@ a change to drawing is to be compared in all four (`HOUR=7`, `12`, `16`, `22`).
 `replay.py` draws two small scenes with the page's renderer, once by three.js alone and once with repeated draws in
 between (`gl_replay.cc`, above), and compares every pixel. Unlike a match, it goes back and forth between the two ways.
 
+`cursor_edges.py` is to be run after every change to how the bat cursor is shown (about a minute, exit code 1: wrong). It goes
+through the field first, then pulls the cursor to the ends of the zone with left- and right-handers in every way of `cursor.cc`,
+and compares the screen with the place the game has the bat at. v1.1.3 fails it: there the picture stopped short of the zone's
+left line while every number in the page was right.
+
 `scenes.py` gives the CPU cycles per frame of a release build by scene: title, menu, at bat, with a moving finger, in play.
 
 `__host.diag({c2dVerify:true})` draws every 2D canvas that was redrawn in parts again as a whole, and counts the
