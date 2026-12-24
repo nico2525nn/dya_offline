@@ -127,13 +127,15 @@ static std::vector<Kid> gKids;
 // is cursor.cc's.
 static SC* gFront = nullptr;
 
-bool scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform) {
+bool scFrontMake() {
   if (!gParent) return false;
   if (!gFront) gFront = F.create(gParent, "dya-cursor");
-  if (!gFront) {
-    cursorCannot("no layer");
-    return false;
-  }
+  if (!gFront) cursorCannot("no layer");
+  return gFront;
+}
+
+bool scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform) {
+  if (!scFrontMake()) return false;
   STx* t = F.txCreate();
   F.setBuffer(t, gFront, (AHardwareBuffer*)ahb, -1);
   F.setGeometry(t, gFront, {0, 0, bw, bh}, at, transform);
@@ -143,6 +145,23 @@ bool scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform) {
   F.txApply(t);
   F.txDelete(t);
   return true;
+}
+
+static void moveShown(void* id, SStats* stats) { cursorMoved((int)(intptr_t)id, F.presentFence(stats)); }
+
+void scFrontMove(void* fresh, int side, const ARect& at, int transform, int logId) {
+  if (!gFront) return;
+  STx* t = F.txCreate();
+  if (fresh) {
+    F.setBuffer(t, gFront, (AHardwareBuffer*)fresh, -1);
+    F.setBufferTransparency(t, gFront, 1 /* TRANSLUCENT */);
+    F.setZOrder(t, gFront, 1000);
+  }
+  F.setGeometry(t, gFront, {0, 0, side, side}, at, transform);
+  F.setVisibility(t, gFront, 1);
+  if (logId >= 0) F.setOnComplete(t, (void*)(intptr_t)logId, moveShown);
+  F.txApply(t);
+  F.txDelete(t);
 }
 
 void scFrontHide() {

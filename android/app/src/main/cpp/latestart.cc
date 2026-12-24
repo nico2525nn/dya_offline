@@ -173,6 +173,11 @@ double lateWait(double period) {
   return gWait = std::clamp(spare, 0.0, gWait + kRamp);
 }
 
+double latePickUp() {
+  std::lock_guard<std::mutex> lk(gMu);
+  return gLatch.size() < 20 ? -1 : *std::min_element(gLatch.begin(), gLatch.end());
+}
+
 std::string lateState() {
   std::lock_guard<std::mutex> lk(gMu);
   auto range = [](std::deque<double> d) {

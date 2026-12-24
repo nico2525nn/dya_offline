@@ -56,13 +56,16 @@ def run(name, seconds, panel, size):
     fr = [frames[i:i + 5] for i in range(0, len(frames), 5)]; n = min(len(fr), len(page)); fr, page = fr[-n:], page[-n:]
     finger = sorted({(t[0], t[2] * scale, t[3] * scale) for t in touch if t[4] in (0, 2)})
     cur = [(f[4], p[1], p[2]) for f, p in zip(fr, page) if f[4] > 0 and p[1] >= 0]   # drawn with the frame
-    own, asked = json.loads(js('JSON.stringify(__host.cursorLog ? __host.cursorLog() : [[], []])'))
+    own, asked, *moved = json.loads(js('JSON.stringify(__host.cursorLog ? __host.cursorLog() : [[], []])')); moved = moved[0] if moved else []
     if own:   # drawn into the buffer the panel is refreshed from: what was there when the refresh came to that line
         own = [own[i:i + 4] for i in range(0, len(own), 4)]; T = [o[0] for o in own]; lit = []
         shown = sorted({round(t, 1) for t in [f[4] for f in fr] + asked if t > 0})   # a refresh may carry both
         for p in shown:
             i = bisect.bisect_right(T, p + SCAN / 2) - 1
             if i >= 0: lit.append((p + SCAN / 2, own[i][1] * 2 * scale, own[i][2] * 2 * scale))
+        if moved:   # on a layer that is moved: the last place a refresh took, by its present fence
+            at = {round(moved[i], 1): (moved[i + 1], moved[i + 2]) for i in range(0, len(moved), 3)}
+            lit = [(p + SCAN / 2, x * 2 * scale, y * 2 * scale) for p, (x, y) in sorted(at.items())]
         cur = lit; took = sorted(o[3] for o in own); seen = {round(t[0], 2): t[1] for t in touch}
         print(f'{D[:4]} {name:12} {len(own)} times drawn, each {st.mean(took):.2f} ms (longest {took[-1]:.2f})', f'reports reach the app after {st.mean(t[1] - t[0] for t in touch):.1f} ms')
     gap = [b[4] - a[4] for a, b in zip(fr, fr[1:]) if a[4] > 0 and b[4] > 0]

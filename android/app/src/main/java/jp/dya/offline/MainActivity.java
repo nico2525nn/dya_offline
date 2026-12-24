@@ -44,6 +44,8 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     static final String PREFS = "settings";
     /** "native" (default; falls back to the WebView if the runtime cannot load) or "webview". */
     static final String PREF_ENGINE = "engine";
+    /** The bat cursor as the game draws it, for a display that does not get on with the quick one. */
+    private static final String PREF_PLAIN_CURSOR = "plainCursor";
 
     /** The native runtime failed to start in this process (it stays on the WebView until restart). */
     private static boolean nativeFailed = false;
@@ -320,6 +322,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
     /** A page that is starting gets its place in the window. */
     private void show(NativeRuntime rt) {
         runtime = rt;
+        NativeRuntime.nPlainCursor(prefs().getBoolean(PREF_PLAIN_CURSOR, false));
         rt.attach(this, game.view, this);
         game.attach(rt);
         if (game.view.getWidth() > 0) {
@@ -461,10 +464,17 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
         String update = UpdatePrompt.available(prefs()) ? "データ更新（公式サイトに新しい版があります）" : "データ更新";
         boolean nativeOn = nativeEngine();
         String engine = "実行エンジン: " + (nativeOn ? "ネイティブ（標準）" : "WebView（予備）") + " → 切り替える";
+        boolean plain = prefs().getBoolean(PREF_PLAIN_CURSOR, false);
+        String cursor = "バットのカーソル: " + (plain ? "ゲーム画面と一緒に描く" : "すばやく描く（標準）") + " → 切り替える";
+        String[] items = nativeOn ? new String[] {update, engine, cursor}
+                : NativeRuntime.available() ? new String[] {update, engine} : new String[] {update};
         new AlertDialog.Builder(this)
-                .setItems(NativeRuntime.available() ? new String[] {update, engine} : new String[] {update}, (dialog, which) -> {
+                .setItems(items, (dialog, which) -> {
                     if (which == 0) {
                         refreshData();
+                    } else if (which == 2) {
+                        prefs().edit().putBoolean(PREF_PLAIN_CURSOR, !plain).apply();
+                        NativeRuntime.nPlainCursor(!plain);
                     } else {
                         prefs().edit().putString(PREF_ENGINE, nativeOn ? "webview" : "native").apply();
                         if (!busy) startGame();

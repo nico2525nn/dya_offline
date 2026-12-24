@@ -270,6 +270,9 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, std::function
 // A layer above all others whose buffer stays, and is written while it is shown (cursor.cc). At: window px.
 bool scFrontShow(void* ahb, const ARect& at, int bw, int bh, int transform);
 void scFrontHide();
+bool scFrontMake();
+// The same layer moved: fresh: another buffer for it, or null; at: window px, may reach over its edges
+void scFrontMove(void* fresh, int side, const ARect& at, int transform, int logId);
 void scFrontAgain(void* ahb);  // it once more: panels with a memory of their own are only sent what is presented
 void scSetVsync(int64_t id, double time);  // the frame's vsync: id (0: none) and time (ms)
 
@@ -363,8 +366,9 @@ struct Diag {
   int scTurn = -1;  // 2D layers turned to the panel's own orientation: -1 as the display says, 0 no, 3, 4, 7 this one
   bool scFail = false;     // pretend SurfaceControl cannot be made (tests the fallback)
   bool scTimeline = true;  // transactions carry the frame's vsync id (API 33+)
-  int cursorFront =
-      -1;  // the cursor goes to the screen by itself (cursor.cc): 1 yes, 0 with the frame, -1 yes where known to work
+  // the cursor goes to the screen past the frame (cursor.cc): 1 in a buffer that is written while it is shown, 2 on a
+  // layer that is moved, 0 no, -1 as the device can
+  int cursorFront = -1;
   int scUsage = 0;  // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
   // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
   // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's), 2: only the slowest (measurement);
@@ -416,11 +420,13 @@ struct Layer;
 bool cursorLayer(Layer* l);  // what the page draws it on, CSS px; false: none now
 std::function<void(int fence)> cursorPicture(
     const CompRef& ref, void* ahb, int side, int transform, int windowW, int windowH);
-bool cursorFollows();  // it is on the screen and moves with a finger
+int cursorFollows();  // it is on the screen and moves with a finger: 1 with each report, 2 at each pick-up of
+                      // SurfaceFlinger
 void cursorReset();
 void cursorSurfaceGone();
 void cursorCannot(const char* why);
 void cursorRefreshed(int presentFence);  // gDiag.frameLog, any thread
+void cursorMoved(int id, int presentFence);
 void H_cursor(const v8::FunctionCallbackInfo<v8::Value>& a);
 void H_cursorLog(const v8::FunctionCallbackInfo<v8::Value>& a);
 
@@ -439,6 +445,7 @@ void lateSubmitted(int fenceFd, double planned, int logId);  // its GPU work; ta
 void lateLatched(double vsync, double latch);                // SurfaceFlinger picked it up
 bool lateHurry();                // the GPU should have the 3D scene before the 2D canvases are done
 double lateWait(double period);  // ms the next frame can wait after its vsync
+double latePickUp();             // ms from a frame's vsync to when SurfaceFlinger takes its buffers, < 0: not known
 std::string lateState();         // measurement
 
 }  // namespace rt
