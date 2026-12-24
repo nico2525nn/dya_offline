@@ -25,10 +25,12 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -136,7 +138,7 @@ final class SiteSync {
                 return;
             }
             try {
-                if (force || !patchAgain(c, listener)) install(c, null, listener);
+                if (force || !patchAgain(c)) install(c, listener);
             } catch (Exception e) {
                 deleteRecursively(stagingDir(c));   // a failed run leaves nothing behind (the copy in use stays)
                 throw e;
@@ -166,23 +168,98 @@ final class SiteSync {
      * Only the patches are new: they are applied to what is here. False: that cannot be done, fetch it all.
      * Optional ones that are for a newer game are left out as ever; UpdateCheck tells the player about that game.
      */
-    private static boolean patchAgain(Context c, Listener listener) throws Exception {
+    private static boolean patchAgain(Context c) throws Exception {
         JSONObject ready = readyInfo(c);
         if (ready == null || ready.optJSONArray("originals") == null) return false;   // (a copy of 1.1.3 or older)
         try {
-            install(c, ready, listener);
+            patchInPlace(c, ready);
             return true;
         } catch (InterruptedIOException e) {
             throw e;
         } catch (IOException | PatchEngine.PatchException e) {   // a file is missing, or the patches are for a newer game
             Log.w(TAG, "the installed copy cannot be patched again", e);
-            recover(c);   // it may have been the swap
             return false;
         }
     }
 
-    /** installed: the ready.json of the copy in use, whose files are taken; null: the site's. */
-    private static void install(Context c, JSONObject installed, Listener listener) throws Exception {
+    /**
+     * Writes only the files that have patches, or had some. Nothing is touched before all of them are there; from the
+     * first one put in place until ready.json is, the copy counts as one of the old patches, and is patched once more.
+     * For that, a file in original/ is always whole, and always what the site had: it comes before the patched one and
+     * goes after ready.json no longer needs it.
+     */
+    private static void patchInPlace(Context c, JSONObject ready) throws Exception {
+        JSONObject spec = readSpec(c), files = spec.getJSONObject("files");
+        File game = gameDir(c), manual = manualDir(c), originals = new File(siteDir(c), "original");
+        List<String> gameFiles = readList(c, "setup/game-files.txt"), manualFiles = readList(c, "setup/manual-files.txt");
+        for (String rel : gameFiles) checkThere(new File(game, rel));
+        for (String rel : manualFiles) checkThere(new File(manual, rel));
+        checkFetched(files, gameFiles);
+
+        Set<String> names = new LinkedHashSet<>();
+        for (Iterator<String> i = files.keys(); i.hasNext(); ) names.add(i.next());
+        JSONArray before = ready.getJSONArray("originals");
+        for (int i = 0; i < before.length(); i++) {
+            checkThere(new File(originals, before.getString(i)));
+            names.add(before.getString(i));
+        }
+        List<String> skipped = new ArrayList<>();
+        Map<File, byte[]> wanted = new LinkedHashMap<>();   // an original before the file that is patched
+        for (String name : names) {
+            File original = new File(originals, name), used = new File(game, name);
+            boolean kept = original.exists();
+            byte[] data = readBytes(kept ? original : used);
+            JSONArray patches = files.optJSONArray(name);
+            if (patches != null) {
+                if (!kept) wanted.put(original, data);
+                String text = PatchEngine.apply(new String(data, StandardCharsets.UTF_8), patches, name, skipped);
+                data = text.getBytes(StandardCharsets.UTF_8);
+            }
+            wanted.put(used, data);
+        }
+        ready.put("patchVersion", spec.optInt("patchVersion", 0));
+        ready.put("files", gameFiles.size() + manualFiles.size());
+        ready.put("originals", files.names());
+        ready.put("skipped", new JSONArray(skipped));
+        wanted.put(new File(siteDir(c), "ready.json"), ready.toString().getBytes(StandardCharsets.UTF_8));
+
+        try {
+            for (Map.Entry<File, byte[]> f : wanted.entrySet()) {
+                checkInterrupted();
+                writeFile(beside(f.getKey()), f.getValue());
+            }
+            for (File f : wanted.keySet()) {
+                if (!beside(f).renameTo(f)) throw new IOException("cannot put in place: " + f);
+                syncFolder(f.getParentFile());
+            }
+        } finally {
+            for (File f : wanted.keySet()) {   // a failed run leaves nothing behind
+                //noinspection ResultOfMethodCallIgnored
+                beside(f).delete();
+            }
+        }
+        for (String name : names) {
+            //noinspection ResultOfMethodCallIgnored
+            if (!files.has(name)) new File(originals, name).delete();
+        }
+    }
+
+    private static File beside(File f) {
+        return new File(f.getPath() + ".new");
+    }
+
+    private static void checkThere(File f) throws IOException {
+        if (f.length() == 0) throw new IOException("missing or empty: " + f);   // Downloads lets no empty one through
+    }
+
+    private static void checkFetched(JSONObject patched, List<String> gameFiles) throws IOException {
+        for (Iterator<String> names = patched.keys(); names.hasNext(); ) {
+            String name = names.next();
+            if (!gameFiles.contains(name)) throw new IOException("a patch for " + name + ", which is not fetched");
+        }
+    }
+
+    private static void install(Context c, Listener listener) throws Exception {
         JSONObject spec = readSpec(c);
         List<String> gameFiles = readList(c, "setup/game-files.txt");
         List<String> manualFiles = readList(c, "setup/manual-files.txt");
@@ -200,14 +277,11 @@ final class SiteSync {
         for (String rel : manualFiles) items.add(new Downloads.Item(MANUAL_BASE + rel, rel, new File(stagedManual, rel)));
         JSONObject files = spec.getJSONObject("files");
         List<String> skipped = Collections.synchronizedList(new ArrayList<>());
-        JSONObject kept = installed != null ? installed.optJSONObject("origin") : null;
-        JSONObject origin = kept != null ? kept : new JSONObject();   // what the site served, for UpdateCheck
+        JSONObject origin = new JSONObject();   // what the site served, for UpdateCheck
         int[] done = {0};
         listener.onProgress(0, total);
         Downloads.Listener fetched = (item, etag, lastModified) -> {
-            if (installed != null) {
-                // the same copy as before: origin has it
-            } else if (item.dest.equals(new File(stagedGame, UpdateCheck.PAGE))) {
+            if (item.dest.equals(new File(stagedGame, UpdateCheck.PAGE))) {
                 String sha = sha256(item.dest);
                 synchronized (origin) {
                     origin.put("pageSha256", sha);
@@ -220,32 +294,17 @@ final class SiteSync {
             }
             JSONArray patches = item.url.startsWith(GAME_BASE) ? files.optJSONArray(item.name) : null;
             if (patches != null) {
-                copy(item.dest, new File(stagedOriginals, item.name));
-                writeFile(item.dest, PatchEngine.apply(readFile(item.dest), patches, item.name, skipped));
+                byte[] data = readBytes(item.dest);
+                writeFile(new File(stagedOriginals, item.name), data);
+                writeFile(item.dest, PatchEngine.apply(new String(data, StandardCharsets.UTF_8), patches, item.name, skipped));
             }
             synchronized (done) {
                 listener.onProgress(++done[0], total);
             }
         };
-        if (installed == null) {
-            Downloads.run(items, Downloads.CONNECTIONS, fetched);
-        } else {
-            Set<String> patched = new HashSet<>();
-            JSONArray names = installed.getJSONArray("originals");
-            for (int i = 0; i < names.length(); i++) patched.add(names.getString(i));
-            for (Downloads.Item item : items) {
-                checkInterrupted();
-                File from = !item.url.startsWith(GAME_BASE) ? manualDir(c)
-                        : patched.contains(item.name) ? new File(siteDir(c), "original") : gameDir(c);
-                copy(new File(from, item.name), item.dest);
-                fetched.onFetched(item, null, null);
-            }
-        }
+        checkFetched(files, gameFiles);
+        Downloads.run(items, Downloads.CONNECTIONS, fetched);
         checkInterrupted();
-        for (Iterator<String> names = files.keys(); names.hasNext(); ) {
-            String name = names.next();
-            if (!gameFiles.contains(name)) throw new IOException("a patch for " + name + ", which is not fetched");
-        }
 
         JSONObject ready = new JSONObject();
         ready.put("patchVersion", spec.optInt("patchVersion", 0));
@@ -308,9 +367,7 @@ final class SiteSync {
     }
 
     private static String sha256(File f) throws IOException {
-        try (InputStream in = new FileInputStream(f)) {
-            return sha256(StoredFiles.readAll(in));
-        }
+        return sha256(readBytes(f));
     }
 
     private static boolean hasCompleteCopy(File site) {
@@ -339,8 +396,12 @@ final class SiteSync {
     }
 
     static String readFile(File f) throws IOException {
+        return new String(readBytes(f), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] readBytes(File f) throws IOException {
         try (InputStream in = new FileInputStream(f)) {
-            return readAll(in);
+            return StoredFiles.readAll(in);
         }
     }
 
@@ -352,13 +413,6 @@ final class SiteSync {
         writeFile(f, text.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void copy(File from, File to) throws IOException {
-        try (InputStream in = new FileInputStream(from)) {
-            byte[] data = StoredFiles.readAll(in);
-            if (data.length == 0) throw new IOException("empty file " + from);   // Downloads lets none through
-            writeFile(to, data);
-        }
-    }
 
     /** On the disk when it returns: what comes after cannot get there before it. */
     private static void writeFile(File f, byte[] data) throws IOException {

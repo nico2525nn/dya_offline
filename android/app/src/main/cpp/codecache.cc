@@ -15,8 +15,8 @@ namespace {
 
 struct Head {
   char magic[8];
-  uint32_t version;  // V8's version and flags
-  uint32_t reserved;
+  uint32_t version;             // V8's version and flags
+  uint32_t build;               // which build of V8: DYA_V8_BUILD, these outlive an update of the app
   uint64_t name, source, code;  // hashes
   uint64_t size;
 };
@@ -82,7 +82,7 @@ void codeBegin(v8::Isolate* iso) {
     k->file = Mapped(earlyDir() + "/" + name);
     if (k->file.size() > sizeof(Head)) memcpy(&k->head, k->file.data(), sizeof(Head));
     if (k->file.size() <= sizeof(Head) || memcmp(k->head.magic, kMagic, 8) != 0 ||
-        k->head.version != v8::ScriptCompiler::CachedDataVersionTag() ||
+        k->head.version != v8::ScriptCompiler::CachedDataVersionTag() || k->head.build != DYA_V8_BUILD ||
         k->head.size != k->file.size() - sizeof(Head)) {
       unlink((earlyDir() + "/" + name).c_str());
       continue;
@@ -102,6 +102,7 @@ v8::MaybeLocal<v8::Script> codeCompile(v8::Local<v8::Context> ctx, v8::Local<v8:
   Head h = {};
   memcpy(h.magic, kMagic, 8);
   h.version = v8::ScriptCompiler::CachedDataVersionTag();
+  h.build = DYA_V8_BUILD;
   h.name = hashBytes(name.data(), name.size());
   h.source = hashOf(iso, src);
   std::shared_ptr<Kept> k;

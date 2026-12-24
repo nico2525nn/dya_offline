@@ -56,15 +56,21 @@ online lobby). Only the members below were touched.
   Chrome 160) with JIT, built from source by `tools/build_v8.sh` (see "Building V8" below; not
   committed). Without that build, the APK build falls back to the older prebuilt V8 10.0.139.9
   (v8-android-buildscripts, fetched by tools/fetch_v8.sh); the host code builds with both.
+- **New patches** (another `patchVersion`) are applied to the stored copy: only the files that have patches, or had some, are
+  written, beside the old ones and then put in their place, `ready.json` last (`patchInPlace` in `SiteSync.java`). Killed in
+  between, the next start does it once more from `original/`; `SiteSyncTest` ends it after each step. 75 instead of 190 ms
+  with a release build, which wrote all 143 files again.
 - **The start** begins with the process, not with the window (`Prestart`): `nPrepare` makes everything that
   does not depend on the page (V8, the context with the prelude, EGL), `nCreate`/`nStart` begin the page as
   soon as its data is there, and the window joins later. What the next start can use is kept in
-  `code_cache/start/` (`early.cc`): the compiled code of the scripts (`codecache.cc`) and which pictures
+  `no_backup/start/` (`early.cc`): the compiled code of the scripts (`codecache.cc`) and which pictures
   the page asks for (`pictures.cc`, decoded ahead on other threads). A start that ended before the page
   had loaded leaves the file `starting` behind; the next one then takes nothing from there.
-  Shader programs are kept as the driver's binaries (`programs.cc`, in `no_backup/`, which an update of the app
-  leaves alone, for this driver only): they are compiled once per device, not in the first match after every update.
-  If the app ends while a start's programs are new to the driver, they are made again; after the third time they are no
+  An update of the app leaves all that alone (in `code_cache/` Android would throw it away): the first start after one
+  takes 230 ms on the Xperia like any other, not 325, and a match begins in 50 to 60 ms, not 134. Kept
+  code is only taken by the same build of V8 (`DYA_V8_BUILD`).
+  Shader programs are kept as the driver's binaries (`programs.cc`, for this driver only): they are compiled once per
+  device, not in the first match after every update. If the app ends while a start's programs are new to the driver, they are made again; after the third time they are no
   longer kept for that driver.
   `tools/lab/boot.py` shows the timeline.
 - One JS/GL thread with a Looper; Android's native Choreographer drives requestAnimationFrame. Each canvas is a
@@ -185,8 +191,11 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   - A panel with a memory of its own (OLED phones, "command mode") is only sent what is presented. The page draws 60
     times a second, so on a 120 Hz panel the cursor asks for the refreshes in between (`refresh`).
   - While the cursor follows a finger, `loopNap` does not sleep: each report then takes its way through Android's Java
-    again. That is the price, twice the CPU cycles of the app at 250 reports a second in a debuggable build (drawing
-    the cursor itself hardly shows among them), and only while the finger moves at bat.
+    again. That is the price, twice the CPU cycles of the app at 250 reports a second, and only while the finger moves
+    at bat.
+  - The buffer is allocated and locked as one the CPU writes to rarely (`kWrites`). With `CPU_WRITE_OFTEN` Qualcomm's
+    gralloc makes it cached memory and cleans the caches for the whole buffer at each lock and each unlock: two fifths of
+    the UI thread's work.
   - The game's script is only changed around the drawing: the statement is found by how it begins and ends where its
     brackets close, so its contents may change. In play `cursorChecked` compares where the page puts the cursor with
     where `cursor.cc` would have, and gives up when that goes on being wrong.
@@ -360,7 +369,7 @@ left line while every number in the page was right.
 
 `insn.py` counts the CPU's instructions per frame in that session: two runs of a build differ by 0.2 %, also on an
 emulator, where cycles and ms differ by far more. `hitch.py` finds its longest frames; the same step is slow in every run,
-so the next question is only what the page does there. A build's first starts after an update are slower (no kept code).
+so the next question is only what the page does there. The first starts after a first install are slower (no kept code).
 
 `scenes.py` gives the CPU cycles per frame of a release build by scene: title, menu, at bat, with a moving finger, in play.
 

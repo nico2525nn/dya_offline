@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What a start can do ahead on other threads, from what the last one needed: compiled scripts
-// (codecache.cc) and decoded pictures (pictures.cc). It is kept in the app's code cache directory, which
-// Android empties when the app or the system is updated, and nothing depends on it being there.
+// (codecache.cc) and decoded pictures (pictures.cc). It outlives an update of the app (in its
+// code cache directory it would not): whether a part of it is still good is for whoever reads it to say, and nothing
+// depends on it being there.
 #pragma once
 #include <functional>
 #include <string>

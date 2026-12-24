@@ -95,6 +95,10 @@ struct Box {
   Box in(const Box& o) const { return {std::max(l, o.l), std::max(t, o.t), std::min(r, o.r), std::min(b, o.b)}; }
 };
 
+// How the CPU is said to write into the buffer. Often, and it may keep the memory in its caches: the vendor's code then
+// cleans the caches for all of the buffer at each lock and each unlock, however little was written.
+constexpr uint64_t kWrites = AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY;
+
 // What it looks like: the part of the page's drawing that has something in it, as it lies in the panel's memory.
 static struct {
   std::vector<uint32_t> px;
@@ -190,7 +194,7 @@ static void paint(bool changed = false) {
   auto write = [&](AHardwareBuffer* ahb) {
     void* mem = nullptr;
     const ARect rect = {all.l, all.t, all.r, all.b};
-    if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, &rect, &mem) != 0 || !mem) return false;
+    if (AHardwareBuffer_lock(ahb, kWrites, -1, &rect, &mem) != 0 || !mem) return false;
     for (int row = all.t; row < all.b; row++) {
       uint32_t* line = (uint32_t*)mem + (size_t)row * f.stride;
       if (row < now.t || row >= now.b) {
@@ -285,8 +289,7 @@ static void makeRoom(int transform, int windowW, int windowH, bool two) {
   b.height = quarter ? w : h;
   b.layers = 1;
   b.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-  b.usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-            (1ULL << 11) /* COMPOSER_OVERLAY */;
+  b.usage = kWrites | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | (1ULL << 11) /* COMPOSER_OVERLAY */;
   dropFront();
   for (int i = 0; i <= (int)two; i++) {
     if (AHardwareBuffer_allocate(&b, &f.ahb[i]) != 0) {
@@ -296,8 +299,7 @@ static void makeRoom(int transform, int windowW, int windowH, bool two) {
     }
     AHardwareBuffer_describe(f.ahb[i], &b);
     void* mem = nullptr;
-    if ((i && (int)b.stride != f.stride) ||
-        AHardwareBuffer_lock(f.ahb[i], AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &mem) != 0 || !mem) {
+    if ((i && (int)b.stride != f.stride) || AHardwareBuffer_lock(f.ahb[i], kWrites, -1, nullptr, &mem) != 0 || !mem) {
       dropFront();
       return cursorCannot("no writing to its buffer");
     }
@@ -356,29 +358,36 @@ static void enlarge(
     const int a = (int)p;
     return Place{a, std::min(a + 1, n - 1), (uint32_t)lroundf((p - a) * 256)};
   };
-  auto get = [&](int x, int y) {
-    return x < at.l || x >= at.r || y < at.t || y >= at.b ? 0u : from[(size_t)(y - at.t) * w + (x - at.l)];
-  };
   std::vector<Place> xs;
-  for (int x = o.l; x < o.r; x++) xs.push_back(place(x));
+  for (int x = o.l; x < o.r; x++) {
+    Place h = place(x);
+    h.a = std::clamp(h.a - at.l + 1, 0, w + 1);  // in `mixed`
+    h.b = std::clamp(h.b - at.l + 1, 0, w + 1);
+    xs.push_back(h);
+  }
   to->resize((size_t)(o.r - o.l) * (o.b - o.t));
   uint32_t* out = to->data();
+
+  using Four = uint16_t __attribute__((vector_size(8)));  // a pixel
+  using Wide = uint32_t __attribute__((vector_size(16)));
+  // two lines made one, 256 times too large, with a pixel of nothing at each end
+  static std::vector<Four> mixed;
+  mixed.assign(w + 2, Four{});
+  const std::vector<uint32_t> nothing(w);
+  auto line = [&](int y) {
+    return (const uint8_t*)(y < at.t || y >= at.b ? nothing.data() : from.data() + (size_t)(y - at.t) * w);
+  };
   for (int y = o.t; y < o.b; y++) {
     const Place v = place(y);
+    const uint8_t *p = line(v.a), *q = line(v.b);
+    uint16_t* m = (uint16_t*)(mixed.data() + 1);
+    const uint16_t kq = v.k, kp = 256 - v.k;
+    for (int i = 0; i < w * 4; i++) m[i] = p[i] * kp + q[i] * kq;
     for (const Place& h : xs) {
-      const uint32_t p[4] = {get(h.a, v.a), get(h.b, v.a), get(h.a, v.b), get(h.b, v.b)};
-      if (p[0] == p[1] && p[0] == p[2] && p[0] == p[3]) {
-        *out++ = p[0];
-        continue;
-      }
-      const uint32_t k[4] = {(256 - h.k) * (256 - v.k), h.k * (256 - v.k), (256 - h.k) * v.k, h.k * v.k};
-      uint32_t c = 0;
-      for (int s = 0; s < 32; s += 8) {
-        uint32_t sum = 1 << 15;
-        for (int i = 0; i < 4; i++) sum += (p[i] >> s & 255) * k[i];
-        c |= (sum >> 16) << s;
-      }
-      *out++ = c;
+      const Wide sum = __builtin_convertvector(mixed[h.a], Wide) * (256 - h.k) +
+                       __builtin_convertvector(mixed[h.b], Wide) * h.k + (1u << 15);
+      const auto c = __builtin_convertvector(sum >> 16, uint8_t __attribute__((vector_size(4))));
+      memcpy(out++, &c, 4);
     }
   }
   *toAt = o;

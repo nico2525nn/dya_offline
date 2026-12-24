@@ -22,6 +22,7 @@ public class JSONObject {
     public Object remove(String k) { return all.remove(k); }
     public Iterator<String> keys() { return all.keySet().iterator(); }
     public JSONArray names() { return all.isEmpty() ? null : new JSONArray(all.keySet()); }
+    public boolean has(String k) { return all.containsKey(k); }
     public Object opt(String k) { return all.get(k); }
     public int optInt(String k, int none) { return opt(k) instanceof Number ? ((Number) opt(k)).intValue() : none; }
     public boolean optBoolean(String k, boolean none) { return opt(k) instanceof Boolean ? (Boolean) opt(k) : none; }

@@ -19,6 +19,16 @@ add_library(dyart SHARED
 target_include_directories(dyart PRIVATE ${V8_DIR}/include)
 target_compile_options(dyart PRIVATE -Wall -Wno-unused-parameter -fvisibility=hidden -O2)
 
+# Which build of V8 this is (codecache.cc). Not only its version: tools/build_v8.sh has patches and settings of its own.
+set(V8_ID ${V8_DIR}/.version)
+if(EXISTS ${V8_DIR}/SHA256SUMS)
+  set(V8_ID ${V8_DIR}/SHA256SUMS)
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${V8_ID})
+file(SHA256 ${V8_ID} V8_BUILD)
+string(SUBSTRING ${V8_BUILD} 0 8 V8_BUILD)
+set_source_files_properties(codecache.cc PROPERTIES COMPILE_DEFINITIONS DYA_V8_BUILD=0x${V8_BUILD}u)
+
 if(V8_MONOLITH)
   # V8 built from source by tools/build_v8.sh: one static library with the snapshot built in.
   # The embedder must use the same configuration defines as V8 (see dist/<abi>/defines.txt).

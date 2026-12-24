@@ -3,6 +3,7 @@ package jp.dya.offline;
 
 import android.content.Context;
 import android.content.res.AssetManager;
+import android.system.Os;
 
 import org.json.JSONObject;
 
@@ -86,21 +87,41 @@ public final class SiteSyncTest {
             ok(start(true) == 1 && copy().equals(four), "a fresh copy is the same");
 
             app(5, "m.html", "dya.js");
-            for (int stop = 0; stop <= 4; stop++) {
-                int at = stop, runs = Downloads.runs;
+            int runs = Downloads.runs;
+            Thread.currentThread().interrupt();
+            try {
+                SiteSync.prepare(c, false, (done, total) -> { });
+                ok(false, "cancelled");
+            } catch (InterruptedIOException e) {
+                ok(Thread.interrupted() && Downloads.runs == runs && copy().equals(four), "cancelled: the copy is as it was");
+            }
+            // killed after each step of putting the files in place, with other files patched than before
+            for (int stop = 1; ; stop++) {
+                app(4, "m.html", "dya.js");
+                start(true);
+                app(5, "m.html", "socket.js");
+                int[] left = {stop};
+                Os.onSync = () -> { if (--left[0] == 0) throw new Error("killed"); };
+                boolean killed = false;
                 try {
-                    SiteSync.prepare(c, false, (done, total) -> { if (done == at) Thread.currentThread().interrupt(); });
-                    ok(false, "cancelled at " + at);
-                } catch (InterruptedIOException e) {
-                    ok(Thread.interrupted() && Downloads.runs == runs && copy().equals(four), "cancelled at " + at + ": the copy is as it was");
-                }
-                try {
-                    SiteSync.prepare(c, false, (done, total) -> { if (done == at) throw new Error("killed"); });
-                    ok(false, "killed at " + at);
+                    SiteSync.prepare(c, false, (done, total) -> { });
                 } catch (Error e) {
-                    ok("killed".equals(e.getMessage()) && copy().equals(four), "killed at " + at + ": the copy is as it was: " + e);
+                    if (!"killed".equals(e.getMessage())) throw e;
+                    killed = true;
+                }
+                Os.onSync = () -> { };
+                if (stop == 1) ok(killed && !SiteSync.isInstalled(c), "killed before it was done");
+                ok(start(false) == 0, "killed at " + stop + ": finished without the site");
+                Map<String, String> five = copy();
+                if (killed) five.remove(new File(site, "original/dya.js").toString());   // may be left: it is what the site had
+                ok(start(true) == 1 && copy().equals(five), "killed at " + stop + ": the same as a fresh copy: " + five);
+                if (!killed) {
+                    ok(stop > 5, "five files, one after the other: " + stop);
+                    break;
                 }
             }
+            app(5, "m.html", "dya.js");
+            start(true);
             ok(site.renameTo(new File(c.files, "site.old")) && !SiteSync.isInstalled(c), "killed in the middle of the swap");
             ok(start(false) == 0 && text("game/m.html").equals("m.html night 5"), "it is finished");
 
