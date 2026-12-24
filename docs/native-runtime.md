@@ -187,8 +187,11 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   - The game's script is only changed around the drawing: the statement is found by how it begins and ends where its
     brackets close, so its contents may change. In play `cursorChecked` compares where the page puts the cursor with
     where `cursor.cc` would have, and gives up when that goes on being wrong.
-  - Then, and without SurfaceControl layers or where a buffer cannot be read or written (`cursorCannot`), the cursor is drawn
-    with the frame, as the game has it. When a new version of the game is the reason, the player is told, once.
+  - Only on displays where it has been seen to work (`knownDisplay`: Snapdragon 888 and Helio G99, Android 13). There is
+    no way to ask: both deny Android's `FRONT_BUFFER` usage and still do it, and on a Redmi Note 9T (Android 12) the
+    cursor stood still and shook. For another device: `cursorFront` 1 in a debuggable build, and look at the panel.
+  - Then, on all other devices, and without SurfaceControl layers or where a buffer cannot be read or written
+    (`cursorCannot`), the cursor is drawn with the frame, as the game has it. When a new version of the game is the reason, the player is told, once.
   - The layer is in front of all the page draws. Where the page covers its whole canvas (the black between two batters)
     the cursor is hidden; smaller things drawn after it, such as an effect that crosses it, are behind it here.
 - It is always drawn where the finger has been, never where it might be going. 1.0.3 carried the finger's way on to the

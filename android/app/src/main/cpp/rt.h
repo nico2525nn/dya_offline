@@ -363,8 +363,9 @@ struct Diag {
   int scTurn = -1;  // 2D layers turned to the panel's own orientation: -1 as the display says, 0 no, 3, 4, 7 this one
   bool scFail = false;     // pretend SurfaceControl cannot be made (tests the fallback)
   bool scTimeline = true;  // transactions carry the frame's vsync id (API 33+)
-  int cursorFront = 1;     // the cursor goes to the screen by itself (cursor.cc), 0: with the frame, as the game has it
-  int scUsage = 0;         // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
+  int cursorFront =
+      -1;  // the cursor goes to the screen by itself (cursor.cc): 1 yes, 0 with the frame, -1 yes where known to work
+  int scUsage = 0;  // extra AHardwareBuffer usage bits (vendor bits: trying compressed formats), set before sc
   // Threads: nice of the runtime's threads (kNiceKeep: as created, THREAD_PRIORITY_DISPLAY = -4);
   // affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's), 2: only the slowest (measurement);
   // adpf: 0 every vsync's work against one vsync (Java's session before API 33), 1 native session, frames that draw

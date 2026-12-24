@@ -13,6 +13,7 @@
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
 #include <poll.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -44,6 +45,21 @@ static std::atomic<bool> gCannot{false};
 
 void cursorCannot(const char* why) {
   if (!gCannot.exchange(true)) LOGE("the cursor is drawn with the frame: %s", why);
+}
+
+// Whether the display of this device shows what is written into a buffer it already has. Android knows a usage for that
+// (FRONT_BUFFER, 13), but says no to it even where it works, and nothing here can see the panel. A display controller
+// that keeps to what it read before leaves the cursor standing or in pieces (seen on a Redmi Note 9T, Android 12). So
+// only where it has been looked at: Snapdragon 888 (Xperia 5 III) and Helio G99, both with Android 13.
+static bool knownDisplay() {
+  static const bool known = [] {
+    char soc[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.soc.model", soc);
+    bool ok = android_get_device_api_level() >= 33 && (!strncmp(soc, "SM8350", 6) || !strncmp(soc, "MT6789", 6));
+    LOGI("the cursor is drawn %s (%s)", ok ? "on a layer of its own" : "with the frame", soc);
+    return ok;
+  }();
+  return known;
 }
 
 static int64_t touchKey(int64_t downTime, int id) { return downTime * 32 + id; }
@@ -246,14 +262,9 @@ static void makeRoom(int side, int transform, int windowW, int windowH) {
   b.layers = 1;
   b.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
   b.usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-            (1ULL << 11) /* COMPOSER_OVERLAY */ | (1ULL << 32) /* FRONT_BUFFER, API 33 */;
+            (1ULL << 11) /* COMPOSER_OVERLAY */;
   AHardwareBuffer* ahb = nullptr;
-  if (AHardwareBuffer_allocate(&b, &ahb) != 0) {
-    b.usage &= ~(1ULL << 32);
-    if (AHardwareBuffer_allocate(&b, &ahb) != 0) {
-      return cursorCannot("no buffer");
-    }
-  }
+  if (AHardwareBuffer_allocate(&b, &ahb) != 0) return cursorCannot("no buffer");
   AHardwareBuffer_describe(ahb, &b);
   void* mem = nullptr;
   if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &mem) != 0 || !mem) {
@@ -358,7 +369,7 @@ std::function<void(int fence)> cursorPicture(
 // and which one, [ms, id]; cursor(-1): none; cursor(): whether it can be shown this way
 void H_cursor(const v8::FunctionCallbackInfo<v8::Value>& a) {
   if (a.Length() == 0) {
-    a.GetReturnValue().Set(scActive() && gDiag.cursorFront && !gCannot);
+    a.GetReturnValue().Set(scActive() && !gCannot && (gDiag.cursorFront < 0 ? knownDisplay() : gDiag.cursorFront != 0));
     return;
   }
   auto ctx = a.GetIsolate()->GetCurrentContext();
