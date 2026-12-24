@@ -171,6 +171,13 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
 - The two 2048 x 2048 pictures of the 3D models go to GL while the title is up (`uploadAhead` in `74-three.js`), not in a
   match's first frame and when the first ball is hit, 20 to 25 ms each on the Xperia. Tried and not kept: `renderer.compile` at
   the title too (90 ms there for 8 ms less later), and drawing near objects first (the GPU's time stays 1.59 ms a frame).
+- When a ball is hit, the game works out its whole flight in one frame and asks three.js at every step for the height of the
+  stadium below: up to about a hundred rays, each tried with all of the stadium's triangles. `74-rays.js` hands three.js only the
+  triangles that lie under the ray (a grid over x and z, built while the title is up); the test itself, and so every hit, is
+  still three.js' own. The frame of an outfield fly took 36 ms on the Xperia, now about 21. Anything but a ray straight down
+  on a mesh that is only moved and scaled goes the old way. `tools/test/js/rays_test.js` compares both ways hit by hit.
+- Tried and left out: when somebody comes into view, letting three.js draw only the new ones and replaying the rest. The
+  median of those 18 frames (of 2546) went from 6.4 to 4.5 ms, but the long ones, 14 to 19 ms, stayed as they were.
 - What did not change is not shown again: a page that draws the same picture in every frame (the menus do) costs
   neither GPU nor display work.
 - three.js' physical material computes a light probe and environment reflections in every pixel, also without either.

@@ -28,7 +28,9 @@ keytool -genkeypair -alias server -keyalg EC -dname CN=sv2.splaxserver.net -ext 
   -storetype PKCS12 -keystore "$OUT/test.p12" -storepass dyatest 2>/dev/null
 java -cp "$OUT" jp.dya.offline.rt.WsClientTest "$OUT/test.p12"
 
-if [ -f src/original/images/three.min.js ]; then node tools/test/js/mixer_test.js src/original/images/three.min.js
-else echo "animations not checked: no src/original (tools/mirror.sh)"; fi
+if [ -f src/original/images/three.min.js ]; then
+  node tools/test/js/mixer_test.js src/original/images/three.min.js
+  node tools/test/js/rays_test.js src/original/images/three.min.js
+else echo "animations and rays not checked: no src/original (tools/mirror.sh)"; fi
 if [ -f src/original/dya.js ]; then node tools/check_patches.js | tail -1
 else echo "patches not checked: no src/original (tools/mirror.sh)"; fi
