@@ -202,6 +202,11 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
     Why the Redmi stood still with one buffer is not known. What fits: at 60 Hz it was presented once and never
     again, and Android 12 then reuses what the GPU made of it (`ClientCompositionRequestCache`, `HwcBufferCache`). The
     vendor's kernel has the display's own shortcut for unchanged buffers switched off (`OVL_SBCH`, mt6853.dts).
+    How quick it is depends on whether the display controller reads the cursor's layer or the GPU puts it into a picture
+    first. So the layer has the window's pixels one for one (`enlarge` in `cursor.cc`): the page draws 2D with 2 pixels
+    per CSS px, and the 2.225 of the Xperia or 2.75 of a Redmi made it a layer to be scaled, which controllers can do
+    for few layers or none. `dumpsys SurfaceFlinger` tells (Comp Type, Source Crop against Disp Frame). On the Xperia
+    it was read directly either way, the emulator uses the GPU for everything: what it wins on a Redmi is not measured.
   - SurfaceFlinger takes a process' transactions in order and holds one back while the GPU still draws its buffers. So
     while the cursor has transactions of its own, a frame is handed over when the GPU is done with it (`handOver`).
     Same emulator, GPU slowed down to a frame every 50 ms: `held` 32 instead of 46 to 53 ms.

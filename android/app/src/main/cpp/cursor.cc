@@ -15,6 +15,9 @@
 // of the layers, ClientCompositionRequestCache, and what the display controller is told, HwcBufferCache), it is
 // another one each time.
 //
+// The buffer has the window's pixels, one for one, also where the page draws with fewer: many display controllers can
+// read only few layers they have to scale, if any, and leave the others to the GPU, which takes longer.
+//
 // A pixel goes from the old picture to the new one in one write, never through nothing: a refresh that comes in
 // between shows a part of the cursor one report older, but no gap.
 #include <android/hardware_buffer.h>
@@ -97,6 +100,10 @@ static struct {
   std::vector<uint32_t> px;
   int side = 0;  // of the whole drawing
   Box at;        // that part of it
+  // as the page has drawn it
+  std::vector<uint32_t> own;
+  int ownSide = 0;
+  Box ownAt;
 } gPicture;
 
 static struct {
@@ -105,7 +112,6 @@ static struct {
   double until = 0;              // that stays so: the pick-up it is there for, ms
   int w = 0, h = 0, stride = 0;
   ARect win = {0, 0, 0, 0};  // where it is in the window
-  float scale = 1;           // its pixels per window pixel
   int transform = 0;
   Box drawn;
   int u = 0, v = 0;    // where the picture's corner is, or would be
@@ -168,8 +174,7 @@ static void paint(bool changed = false) {
   if (on) {
     middle(&x, &y);
     const float half = gPicture.side / 2.f;
-    turned(
-        lroundf((x - f.win.left) * f.scale - half), lroundf((y - f.win.top) * f.scale - half), gPicture.side, &u, &v);
+    turned(lroundf(x - f.win.left - half), lroundf(y - f.win.top - half), gPicture.side, &u, &v);
     u += gPicture.at.l;
     v += gPicture.at.t;
     now = Box{u, v, u + gPicture.at.r - gPicture.at.l, v + gPicture.at.b - gPicture.at.t}.in({0, 0, f.w, f.h});
@@ -247,7 +252,7 @@ bool cursorLayer(Layer* l) {
 }
 
 // JS thread: the buffer is there, and has room for every place the cursor can go to.
-static void makeRoom(int side, int transform, int windowW, int windowH, bool two) {
+static void makeRoom(int transform, int windowW, int windowH, bool two) {
   const auto& c = gCursor;
   auto& f = gFront;
   const float d = c.density, half = c.size / 2 * d;
@@ -265,18 +270,16 @@ static void makeRoom(int side, int transform, int windowW, int windowH, bool two
     range(c.y, c.y0, c.y1, 1, room, &r.top, &r.bottom);
     return r;
   };
-  const float scale = side / std::max(1.f, transform ? (float)side : c.size * d);
   const ARect need = want(half / 2);
   if (need.left >= need.right || need.top >= need.bottom) return;
-  if (f.ahb[0] && two == !!f.ahb[1] && f.transform == transform && std::abs(f.scale - scale) < 1e-4f &&
-      f.win.left <= need.left && f.win.top <= need.top && f.win.right >= need.right && f.win.bottom >= need.bottom) {
+  if (f.ahb[0] && two == !!f.ahb[1] && f.transform == transform && f.win.left <= need.left && f.win.top <= need.top &&
+      f.win.right >= need.right && f.win.bottom >= need.bottom) {
     if (!f.shown) f.shown = scFrontPlace(f.ahb[f.up], f.win, f.w, f.h, transform);
     return;
   }
   ARect win = want(4 * half);
   const bool quarter = transform & ANATIVEWINDOW_TRANSFORM_ROTATE_90;
-  const int w = std::max(1l, lroundf((win.right - win.left) * scale)),
-            h = std::max(1l, lroundf((win.bottom - win.top) * scale));
+  const int w = win.right - win.left, h = win.bottom - win.top;
   AHardwareBuffer_Desc b = {};
   b.width = quarter ? h : w;
   b.height = quarter ? w : h;
@@ -305,7 +308,6 @@ static void makeRoom(int side, int transform, int windowW, int windowH, bool two
   f.w = b.width;
   f.h = b.height;
   f.win = win;
-  f.scale = scale;
   f.transform = transform;
   paint();
   f.shown = scFrontPlace(f.ahb[f.up], win, f.w, f.h, transform);
@@ -317,12 +319,70 @@ struct Job {
   CompRef ref;
   AHardwareBuffer* ahb = nullptr;
   int side = 0, fence = -1;
+  int shown = 0;  // its side on the window
   bool flip = false;
 };
 
 static std::mutex gJobMu;
 static std::condition_variable gJobCv;
 static std::vector<Job> gJobs;
+
+// The part `at` of a picture of n x n pixels, as large as it is on the window (m x m): between the middles of pixels,
+// as the display or the GPU would do it.
+static void enlarge(
+    const std::vector<uint32_t>& from, int n, const Box& at, int m, std::vector<uint32_t>* to, Box* toAt) {
+  if (m == n || at.empty()) {
+    *to = from;
+    *toAt = at;
+    return;
+  }
+  const float step = (float)n / m;
+  auto reach = [&](int lo, int hi, int* a, int* b) {  // a pixel more than has something in it at each end
+    *a = std::max(0, (int)std::floor((lo - 1) / step));
+    *b = std::min(m, (int)std::ceil((hi + 1) / step));
+  };
+  Box o;
+  reach(at.l, at.r, &o.l, &o.r);
+  reach(at.t, at.b, &o.t, &o.b);
+  const int w = at.r - at.l;
+
+  struct Place {
+    int a, b;    // the two pixels
+    uint32_t k;  // of the second, 0..256
+  };
+
+  auto place = [&](int i) {
+    const float p = std::max(0.f, std::min(n - 1.f, (i + .5f) * step - .5f));
+    const int a = (int)p;
+    return Place{a, std::min(a + 1, n - 1), (uint32_t)lroundf((p - a) * 256)};
+  };
+  auto get = [&](int x, int y) {
+    return x < at.l || x >= at.r || y < at.t || y >= at.b ? 0u : from[(size_t)(y - at.t) * w + (x - at.l)];
+  };
+  std::vector<Place> xs;
+  for (int x = o.l; x < o.r; x++) xs.push_back(place(x));
+  to->resize((size_t)(o.r - o.l) * (o.b - o.t));
+  uint32_t* out = to->data();
+  for (int y = o.t; y < o.b; y++) {
+    const Place v = place(y);
+    for (const Place& h : xs) {
+      const uint32_t p[4] = {get(h.a, v.a), get(h.b, v.a), get(h.a, v.b), get(h.b, v.b)};
+      if (p[0] == p[1] && p[0] == p[2] && p[0] == p[3]) {
+        *out++ = p[0];
+        continue;
+      }
+      const uint32_t k[4] = {(256 - h.k) * (256 - v.k), h.k * (256 - v.k), (256 - h.k) * v.k, h.k * v.k};
+      uint32_t c = 0;
+      for (int s = 0; s < 32; s += 8) {
+        uint32_t sum = 1 << 15;
+        for (int i = 0; i < 4; i++) sum += (p[i] >> s & 255) * k[i];
+        c |= (sum >> 16) << s;
+      }
+      *out++ = c;
+    }
+  }
+  *toAt = o;
+}
 
 static void takePicture(const Job& j) {
   void* mem = nullptr;
@@ -350,12 +410,17 @@ static void takePicture(const Job& j) {
   AHardwareBuffer_unlock(j.ahb, nullptr);
   std::lock_guard<std::mutex> lk(gMu);
   if (gCursor.canvas != j.ref.canvas) return;  // meanwhile it is gone
-  const Box& was = gPicture.at;
-  const bool changed =
-      gPicture.side != n || was.l != at.l || was.t != at.t || was.r != at.r || was.b != at.b || gPicture.px != px;
-  std::swap(gPicture.px, px);
-  gPicture.side = n;
-  gPicture.at = at;
+  auto& p = gPicture;
+  const Box& was = p.ownAt;
+  const bool changed = p.side != j.shown || p.ownSide != n || was.l != at.l || was.t != at.t || was.r != at.r ||
+                       was.b != at.b || p.own != px;
+  if (changed) {
+    std::swap(p.own, px);
+    p.ownSide = n;
+    p.ownAt = at;
+    p.side = j.shown;
+    enlarge(p.own, n, at, j.shown, &p.px, &p.at);
+  }
   paint(changed);
 }
 
@@ -385,10 +450,12 @@ static void pictureThread() {
 // JS thread, a frame with the cursor in it. What it returns takes the fence of the frame's drawing (any thread).
 std::function<void(int fence)> cursorPicture(
     const CompRef& ref, void* ahb, int side, int transform, int windowW, int windowH) {
+  int shown = side;
   {
     std::lock_guard<std::mutex> lk(gMu);
+    if (!transform) shown = std::max(1l, lroundf(gCursor.size * gCursor.density));  // else it was made for the panel
     const Way w = way();
-    if (gCursor.canvas >= 0 && w != Way::page) makeRoom(side, transform, windowW, windowH, w == Way::turns);
+    if (gCursor.canvas >= 0 && w != Way::page) makeRoom(transform, windowW, windowH, w == Way::turns);
   }
   AHardwareBuffer_acquire((AHardwareBuffer*)ahb);
   return [=](int fence) {
@@ -396,7 +463,7 @@ std::function<void(int fence)> cursorPicture(
     std::call_once(once, [] { std::thread(pictureThread).detach(); });
     std::lock_guard<std::mutex> lk(gJobMu);
     // GL rows are stored bottom first; one that was turned for the panel lies the way it is shown
-    gJobs.push_back({ref, (AHardwareBuffer*)ahb, side, fence, !transform});
+    gJobs.push_back({ref, (AHardwareBuffer*)ahb, side, fence, shown, !transform});
     gJobCv.notify_one();
   };
 }
