@@ -19,7 +19,7 @@ def line(points, fill, width): d.line([(x * K, y * K) for x, y in points], fill=
 def bar(x, y, w, h, fill): d.rounded_rectangle([x * K, y * K, (x + w) * K, (y + h) * K], 4 * K, fill=fill, corners=(False, True, True, False))
 
 x = PAD
-for name, c in (('指', INK), ('これまで', OLD), ('v1.1.0', NEW)):
+for name, c in (('指', INK), ('これまで', OLD), ('v1.1.6', NEW)):
     line([(x, 62), (x + 44, 62)], c, 8); x = text(x + 56, 73, name, 32) + 44
 for n, v in enumerate(D['devices']):
     x0 = PAD + n * (W - 2 * PAD - COL); x1 = x0 + COL
@@ -32,7 +32,7 @@ for n, v in enumerate(D['devices']):
     Y = lambda p: top + (hi - p) / (hi - lo) * (bottom - top)
     for s, c in (('finger', INK), ('old', OLD), ('new', NEW)): line([(X(m), Y(p)) for m, p in t[s] if t0 <= m <= t1], c, 4)
     text(x0, 640, 'CPU', 32, bold=True)
-    left = x0 + 190; k = (COL - 190 - 70) / 10; y = 672
+    left = x0 + 190; k = (COL - 190 - 70) / 10.5; y = 672
     for name, (old, new) in zip(D['scenes'], v['cpu']):
         text(x0, y + 35, name, 28)
         for i, (value, c) in enumerate(((old, OLD), (new, NEW))):
