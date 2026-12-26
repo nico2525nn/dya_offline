@@ -38,12 +38,19 @@ final class DiskFiles {
         write(f, text.getBytes(StandardCharsets.UTF_8));
     }
 
+    /** With the folders it is in, and their names on the disk. */
+    private static void makeFolder(File dir) throws IOException {
+        if (dir.isDirectory()) return;
+        File parent = dir.getParentFile();
+        if (parent != null) makeFolder(parent);
+        if (!dir.mkdir() && !dir.isDirectory()) throw new IOException("cannot create " + dir);   // in this order: another thread may make it
+        if (parent != null) syncFolder(parent);
+    }
+
     /** On the disk when it returns: what comes after cannot get there before it. */
     static void write(File f, byte[] data) throws IOException {
         File parent = f.getParentFile();
-        if (parent != null && !parent.mkdirs() && !parent.isDirectory()) {   // in this order: another thread may make it
-            throw new IOException("cannot create " + parent);
-        }
+        if (parent != null) makeFolder(parent);
         try (FileOutputStream out = new FileOutputStream(f)) {
             out.write(data);
             out.getFD().sync();

@@ -117,8 +117,6 @@ void gfxDestroy() {
 
 EGLDisplay gfxDisplay() { return gDisplay; }
 
-EGLContext gfxContext() { return gContext; }
-
 // ---------------------------------------------------------------- canvases
 
 // AHardwareBuffer-backed show buffers (SurfaceControl presentation)

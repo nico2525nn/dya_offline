@@ -218,7 +218,6 @@ void compDrawInline(const CompFrame& f);
 void compStop();
 void compSetWindow(ANativeWindow* win);
 bool compHasWindow();
-void compWindowSize(int* w, int* h);
 void compSubmit(CompFrame&& f);
 std::vector<CompDone> compTakeDone(bool wait);
 void compPushDone(CompDone&& d);  // any thread (SurfaceControl completion callbacks)
@@ -244,7 +243,6 @@ void releaseDoneWait();                          // blocks until the compositor 
 bool gfxScBuffers();                             // show buffers are AHardwareBuffers now
 void gfxSetScBuffers(bool on);                   // takes effect for buffers allocated afterwards
 EGLDisplay gfxDisplay();
-EGLContext gfxContext();
 bool gfxRgbxOpaque();
 
 // gl_binding.cc, gl_state.cc

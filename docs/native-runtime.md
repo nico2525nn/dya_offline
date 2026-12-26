@@ -116,7 +116,7 @@ Under `android/app/src/main`:
   `DiskFiles`.
 
 `tools/test.sh` runs what can be tested without a device: the patches, the prelude's networking,
-cookies and input in Node, three.js' replacements against three.js itself (matrices, order, outdated draws: `three_test.js`, with
+cookies and input in Node, three.js' replacements against three.js itself (matrices, order, bones, players, outdated draws: `three_test.js`, with
 a GL that does nothing), the bat cursor's way to its own canvas and its arithmetic, what 2D canvases draw again and image rows with the host's C++ compiler, and the network
 policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, and the pixel comparison below, before a release.
 

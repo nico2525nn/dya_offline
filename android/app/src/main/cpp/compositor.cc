@@ -13,6 +13,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "runtime.h"
 #include "measure.h"
@@ -36,9 +37,18 @@ static struct {
   EGLSurface idle = EGL_NO_SURFACE;  // current while there is no window
   EGLSurface win = EGL_NO_SURFACE;
   int w = 0, h = 0;  // of win
+} gDraw;
+
+// Draws a texture into a rectangle. One for each context: vertex arrays are not shared.
+struct Painter {
   GLuint prog = 0, vao = 0, vbo = 0;
   GLint uOpaque = -1;
-} gDraw;
+
+  void use();  // makes it first if need be
+};
+
+static Painter gOnWindow;  // like gDraw
+static Painter gOnCanvas;  // compDrawTurned: always the JS thread's context
 
 // What the threads tell each other, all of it under mu.
 static struct {
@@ -48,27 +58,33 @@ static struct {
   bool quit = false;
   bool hasFrame = false;
   CompFrame frame;
-  std::deque<CompDone> back;  // buffers nobody shows any more
-  bool newWindow = false;     // `window` is to be taken; the caller waits
-  ANativeWindow* window = nullptr;
+  std::deque<CompDone> back;        // buffers nobody shows any more
+  ANativeWindow* window = nullptr;  // to be taken (nullptr: none any more), if `asked` is ahead of `taken`
+  int asked = 0, taken = 0;         // how many times a window was set; the caller waits
   bool hasWindow = false;
-  int w = 0, h = 0;
   CompStats stats;
 } gShared;
 
 // ---- drawing (compositor context)
-static void setupGL() {
-  gDraw.prog = compileProgram(
+void Painter::use() {
+  if (prog) {
+    glUseProgram(prog);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    return;
+  }
+  prog = compileProgram(
       "#version 300 es\nlayout(location=0) in vec2 aPos; layout(location=1) in vec2 aUV; out vec2 vUV;\n"
       "void main(){ vUV = aUV; gl_Position = vec4(aPos, 0.0, 1.0); }\n",
       "#version 300 es\nprecision highp float; in vec2 vUV; uniform sampler2D uTex; uniform float uOpaque; out vec4 "
       "o;\n"
       "void main(){ vec4 c = texture(uTex, vUV); if (uOpaque > 0.5) c.a = 1.0; o = c; }\n");
-  gDraw.uOpaque = glGetUniformLocation(gDraw.prog, "uOpaque");
-  glGenVertexArrays(1, &gDraw.vao);
-  glGenBuffers(1, &gDraw.vbo);
-  glBindVertexArray(gDraw.vao);
-  glBindBuffer(GL_ARRAY_BUFFER, gDraw.vbo);
+  uOpaque = glGetUniformLocation(prog, "uOpaque");
+  glUseProgram(prog);
+  glGenVertexArrays(1, &vao);
+  glGenBuffers(1, &vbo);
+  glBindVertexArray(vao);
+  glBindBuffer(GL_ARRAY_BUFFER, vbo);
   glEnableVertexAttribArray(0);
   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (void*)0);
   glEnableVertexAttribArray(1);
@@ -87,9 +103,7 @@ static void draw(const CompFrame& f) {
   glEnable(GL_BLEND);
   glBlendEquation(GL_FUNC_ADD);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);  // premultiplied source-over
-  glUseProgram(gDraw.prog);
-  glBindVertexArray(gDraw.vao);
-  glBindBuffer(GL_ARRAY_BUFFER, gDraw.vbo);
+  gOnWindow.use();
   glActiveTexture(GL_TEXTURE0);
   for (auto& l : f.layers) {
     // canvas textures are stored bottom row first; layer rect in window pixels, y down
@@ -98,7 +112,7 @@ static void draw(const CompFrame& f) {
     float v[16] = {x0, y0, 0, 1, x1, y0, 1, 1, x0, y1, 0, 0, x1, y1, 1, 0};
     glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STREAM_DRAW);
     glBindTexture(GL_TEXTURE_2D, l.tex);
-    glUniform1f(gDraw.uOpaque, l.opaque ? 1.0f : 0.0f);
+    glUniform1f(gOnWindow.uOpaque, l.opaque ? 1.0f : 0.0f);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   }
 }
@@ -106,19 +120,16 @@ static void draw(const CompFrame& f) {
 // The canvas is stretched like the display would do it, and its picture is stored turned by the inverse of the
 // transform it will be shown with.
 void compDrawTurned(GLuint tex, GLuint fbo, int w, int h, int transform, const int (*areas)[4], int n) {
-  if (!gDraw.prog) setupGL();
   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
   const GLenum old = GL_COLOR_ATTACHMENT0;
   if (n < 0) glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &old);
   glViewport(0, 0, w, h);
   for (GLenum cap : {GL_SCISSOR_TEST, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_CULL_FACE, GL_BLEND}) glDisable(cap);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-  glUseProgram(gDraw.prog);
-  glBindVertexArray(gDraw.vao);
-  glBindBuffer(GL_ARRAY_BUFFER, gDraw.vbo);
+  gOnCanvas.use();
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, tex);
-  glUniform1f(gDraw.uOpaque, 0.0f);
+  glUniform1f(gOnCanvas.uOpaque, 0.0f);
   float v[16];
   for (int i = 0; i < 4; i++) {
     const float x = i & 1, y = i >> 1;  // of the buffer, from the first row in memory
@@ -162,29 +173,23 @@ static void takeWindow(ANativeWindow* win) {
   eglSwapInterval(d.dpy, 0);  // frames are paced by Choreographer on the JS thread
 }
 
-static void windowTaken() {  // under gShared.mu
-  gShared.hasWindow = gDraw.win != EGL_NO_SURFACE;
-  gShared.w = gDraw.w;
-  gShared.h = gDraw.h;
-}
-
 static void run() {
   pthread_setname_np(pthread_self(), "dya-compositor");
   gTid = gettid();
   eglMakeCurrent(gDraw.dpy, gDraw.idle, gDraw.idle, gDraw.ctx);
-  setupGL();
   std::unique_lock<std::mutex> lk(gShared.mu);
   while (true) {
-    gShared.work.wait(lk, [] { return gShared.quit || gShared.newWindow || gShared.hasFrame; });
+    gShared.work.wait(lk, [] { return gShared.quit || gShared.asked != gShared.taken || gShared.hasFrame; });
     if (gShared.quit) break;
-    if (gShared.newWindow) {
-      ANativeWindow* win = gShared.window;
+    if (gShared.asked != gShared.taken) {
+      ANativeWindow* win = std::exchange(gShared.window, nullptr);
+      const int which = gShared.asked;  // the caller may give up waiting and set another one meanwhile
       lk.unlock();
       takeWindow(win);
       if (win) ANativeWindow_release(win);
       lk.lock();
-      windowTaken();
-      gShared.newWindow = false;
+      gShared.hasWindow = gDraw.win != EGL_NO_SURFACE;
+      gShared.taken = which;
       gShared.done.notify_all();
       continue;
     }
@@ -214,6 +219,7 @@ static void run() {
 bool compInline() { return gInline; }
 
 bool compStart(EGLDisplay dpy, EGLConfig cfg, EGLContext share, EGLSurface sharePbuffer, bool inlineMode) {
+  gOnWindow = gOnCanvas = {};  // what they had went with the last contexts
   gDraw.dpy = dpy;
   gDraw.cfg = cfg;
   gInline = inlineMode;
@@ -246,7 +252,6 @@ void compStop() {
     if (gDraw.win != EGL_NO_SURFACE) eglDestroySurface(gDraw.dpy, gDraw.win);
     gDraw.win = EGL_NO_SURFACE;
     gShared.hasWindow = false;
-    gDraw.prog = gDraw.vao = gDraw.vbo = 0;
     gDraw.ctx = EGL_NO_CONTEXT;
     return;
   }
@@ -262,6 +267,9 @@ void compStop() {
   eglDestroyContext(gDraw.dpy, gDraw.ctx);
   gDraw.win = gDraw.idle = EGL_NO_SURFACE;
   gDraw.ctx = EGL_NO_CONTEXT;
+  if (gShared.window) ANativeWindow_release(gShared.window);
+  gShared.window = nullptr;
+  gShared.taken = gShared.asked;
   gShared.hasWindow = false;
   if (gShared.hasFrame) {
     gShared.hasFrame = false;
@@ -275,15 +283,16 @@ void compSetWindow(ANativeWindow* win) {
   if (gInline) {
     takeWindow(win);
     std::lock_guard<std::mutex> lk(gShared.mu);
-    windowTaken();
+    gShared.hasWindow = gDraw.win != EGL_NO_SURFACE;
     return;
   }
   if (win) ANativeWindow_acquire(win);
   std::unique_lock<std::mutex> lk(gShared.mu);
+  if (gShared.window) ANativeWindow_release(gShared.window);  // nobody came to take it
   gShared.window = win;
-  gShared.newWindow = true;
+  const int which = ++gShared.asked;
   gShared.work.notify_all();
-  gShared.done.wait_for(lk, std::chrono::seconds(1), [] { return !gShared.newWindow; });
+  gShared.done.wait_for(lk, std::chrono::seconds(1), [which] { return gShared.taken >= which; });
 }
 
 bool compHasWindow() {
@@ -291,17 +300,10 @@ bool compHasWindow() {
   return gShared.hasWindow;
 }
 
-void compWindowSize(int* w, int* h) {
-  std::lock_guard<std::mutex> lk(gShared.mu);
-  *w = gShared.hasWindow ? gShared.w : 0;
-  *h = gShared.hasWindow ? gShared.h : 0;
-}
-
 // Inline mode: draw the layers and swap on the calling (JS) thread.
 void compDrawInline(const CompFrame& f) {
   if (gDraw.win == EGL_NO_SURFACE) return;
   double t0 = monoMs();
-  if (!gDraw.prog) setupGL();
   diagQueryBegin(2);
   draw(f);
   glBindVertexArray(0);

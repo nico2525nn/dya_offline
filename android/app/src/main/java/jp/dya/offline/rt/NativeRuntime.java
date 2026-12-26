@@ -134,7 +134,7 @@ public final class NativeRuntime {
         await(done, 1);
     }
 
-    /** How the display's panel is turned against the picture (0: not, or not known): present.cc's layerTurn. */
+    /** How the display's panel is turned against the picture (0: not, or not known): present.cc's gPanelTurn. */
     private int panelTurn() {
         AttachedSurfaceControl root = Build.VERSION.SDK_INT >= 32 ? view.getRootSurfaceControl() : null;
         return root != null ? root.getBufferTransformHint() : 0;
