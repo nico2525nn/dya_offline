@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Measurement lab: a deterministic game session in the native runtime of a debuggable build.
 
-The stored copy of m.html on the device gets lab_early.js as its first script (seeded Math.random,
+The stored copy of m.html on the device gets lab_early.js as its first script until the page has loaded (seeded Math.random,
 no animation frames until the game has loaded); lab.js then replaces the clocks with a virtual one
 (60 Hz: 17, 17, 16 ms) and runs one game step per vsync, with touches at fixed steps. Two runs of the
 same build give the same pixels and matrices (see px.py). $HOUR (default 16) is the time of day for the page: the
@@ -10,7 +10,7 @@ game has four stadiums, from 5, 10, 15 and 20 o'clock. Nothing here goes into th
 Used by px.py and perf.py; outputs go to $LAB_OUT (default build/lab). Device: $D (default the emulator),
 debug socket forwarded to $PORT. When the site has a newer game than the stored copy, the app's update
 dialog can cover the page: run offline, or with the stored copy up to date."""
-import json, socket, subprocess, sys, tempfile, time, os
+import atexit, json, socket, subprocess, sys, tempfile, time, os
 D = os.environ.get('D', 'emulator-5554'); PORT = int(os.environ.get('PORT', '9334'))
 S = os.path.dirname(os.path.abspath(__file__))
 OUT = os.environ.get('LAB_OUT') or os.path.join(S, '..', '..', 'build', 'lab')
@@ -33,6 +33,9 @@ def early():
     sh = ("cd files/site/game && cp /data/local/tmp/lab_early.js lab_early.js && "
           "(grep -q lab_early.js m.html || sed -i 's|<script src=\"images/three.min.js\">|<script src=\"lab_early.js\"></script><script src=\"images/three.min.js\">|' m.html) && grep -c lab_early.js m.html")
     return adb('shell', 'run-as', 'jp.dya.offline', 'sh', '-c', '"' + sh.replace('"', '\\"') + '"').strip()
+def late():
+    """takes it out again, as soon as the page has it: left there, every later start of a debuggable build is black for a minute"""
+    adb('shell', '''run-as jp.dya.offline sh -c 'cd files/site/game && sed -i "s|<script src=\\"lab_early.js\\"></script>||" m.html; rm -f lab_early.js' ''')
 def wait_title(early_ready):
     for i in range(120):
         time.sleep(1)
@@ -51,6 +54,7 @@ def start(apk, extra=()):
         if not wait_title(False): sys.exit('first start: title not reached')
     adb('shell', 'am', 'force-stop', 'jp.dya.offline')
     if os.environ.get('EARLY', '1') == '1':
+        atexit.register(late)
         if early() != '1': sys.exit('could not add lab_early.js')
     adb('logcat', '-c')
     adb('shell', 'am', 'start', '-n', 'jp.dya.offline/.MainActivity', '--es', 'engine', 'native', *extra)
@@ -61,6 +65,7 @@ def start(apk, extra=()):
             if js('typeof run_mode!=="undefined" && typeof renderer!=="undefined" && (typeof __labEarly==="undefined" ? run_mode===1 : __labEarly.loaded) ? "y" : "n"') == 'y': break
         except Exception: pass
     else: sys.exit('title not reached')
+    late()
     time.sleep(3)   # images still decoding
     if os.environ.get('DIAG'): print('diag', js('JSON.stringify(__host.diag(%s))' % os.environ['DIAG']))   # debuggable builds with __host.diag
     return js(open(S + '/lab.js').read())
