@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Showing the page: one animation frame per Choreographer callback (pacing), and handing the visible
 // canvases to the window (SurfaceControl layers, inline composition, or the compositor thread).
-#include <dlfcn.h>
-
 #include <algorithm>
 #include <cmath>
 
@@ -17,16 +15,6 @@ static double gLastVsync = 0, gLastRun = 0;
 static std::atomic<double> gVsyncMs{0};  // the UI thread asks too
 static bool gLastDrew = false;
 static bool gCompositeRequested = false;
-
-// pacing 2: the window's content is 60 Hz (the display may then run at 60 Hz); otherwise no preference
-void applyFrameRate() {
-  if (!gWindow) return;
-  typedef int32_t (*SetFrameRate)(ANativeWindow*, float, int8_t);
-  static SetFrameRate fn = (SetFrameRate)dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate");
-  if (!fn) return;
-  int r = fn(gWindow, gDiag.pacing == 2 ? 60.f : 0.f, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
-  if (gDebugLog) LOGI("frame rate request %s: %d", gDiag.pacing == 2 ? "60" : "none", r);
-}
 
 // What the window shows where the canvases are composed here: the same again is not drawn again.
 struct Shown {
@@ -73,7 +61,7 @@ static void attachWindow() {
 // every frame); 2D canvases keep their contents (only their presentation copies change).
 void applySc() {
   forgetTimes();
-  bool want = gDiag.sc == 1 && scSupported() && gfxRgbxOpaque();
+  bool want = gDiag.sc && scSupported() && gfxRgbxOpaque();
   scSetWindow(nullptr);
   releaseDone(compTakeDone(false));
   if (want != gfxScBuffers()) {
@@ -99,8 +87,6 @@ void presentDisplay(double hz) { gVsyncMs = hz > 20 ? 1000 / hz : 0; }
 // for the 3D scene but not for a translucent layer above it: SurfaceFlinger then draws both together with the
 // GPU for every frame. A 2D canvas is turned and scaled here instead, only when it changed.
 static int gPanelTurn = 0;  // the transform of a buffer that reaches the panel as it is
-
-static int layerTurn() { return gDiag.scTurn >= 0 ? gDiag.scTurn : gPanelTurn; }
 
 static int gWindowSize[3];
 
@@ -132,14 +118,12 @@ void presentSetWindow(ANativeWindow* win, ANativeWindow* layers, int turn) {
     scSetWindow(nullptr);
     releaseDone(compTakeDone(false));
   }
-  glq::finish(false);  // the GL thread is done with the old window
   if (!win) compSetWindow(nullptr);
   if (gWindow) ANativeWindow_release(gWindow);
   if (gLayersWindow) ANativeWindow_release(gLayersWindow);
   gLayersWindow = layers;
-  gWindow = win;  // kept for the frame rate request and SurfaceControl
+  gWindow = win;  // kept for SurfaceControl
   if (win) attachWindow();
-  applyFrameRate();
   gRt->dirty = true;
   if (win) composite();
 }
@@ -191,8 +175,8 @@ static void presentLayers(CompFrame& f) {
     if (!c || c->kind == CanvasKind::None || l.w <= 0 || l.h <= 0) continue;
     const bool opaque = c->kind == CanvasKind::WebGL && c->opaque;  // alpha:false
     Turn turn;
-    if (scActive() && c->kind == CanvasKind::C2D && layerTurn()) {
-      turn.transform = layerTurn();
+    if (scActive() && c->kind == CanvasKind::C2D && gPanelTurn) {
+      turn.transform = gPanelTurn;
       turn.w = lroundf((l.x + l.w) * d) - lroundf(l.x * d);  // the frame scPresent gives it
       turn.h = lroundf((l.y + l.h) * d) - lroundf(l.y * d);
       if (isCursor) turn.w = turn.h = lroundf(l.w * d);
@@ -281,9 +265,9 @@ bool runFrame(double ts) {
     }
   }
   gLastVsync = ts;
-  bool skip = gDiag.pacing == 1 && gVsyncMs > 0 && gVsyncMs < 10 && gLastRun > 0 && ts - gLastRun < gVsyncMs * 1.5;
-  if (gDiag.pacing == 3 && gLastDrew && gVsyncMs > 0 && gVsyncMs < 8.5 && ts - gLastRun < gVsyncMs * 1.5) skip = true;
-  if (skip) {
+  // Pacing: no frame on the vsync right after one that drew, when two vsyncs fit in the page's own frame step
+  // (displays at about 118 Hz or more). Otherwise the page would draw at 8 and 25 ms in turn.
+  if (gLastDrew && gVsyncMs > 0 && gVsyncMs < 8.5 && ts - gLastRun < gVsyncMs * 1.5) {
     double ts0 = monoMs();
     gStats.paced++;  // this vsync gets no animation frame; anything already changed is still shown
     gCompositeRequested = false;
@@ -321,7 +305,6 @@ bool runFrame(double ts) {
   diagQueryEnd();
   double w2 = monoMs();
   if (gRt->dirty) composite();  // the only place frames are composited (once per vsync)
-  glq::frameEnd();
   double c3 = cpuMs();
   if (drew) {
     gDiagStats.frames++;

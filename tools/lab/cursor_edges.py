@@ -108,7 +108,7 @@ if __name__ == '__main__':
         for batter, lr in (('left', 2), ('right', 1)):
             js(f'for (var t = 0; t < 2; t++) for (var i = 0; i < 9; i++) bt_pd[t][i][13] = {lr}; batter_lr = {lr}; "ok"'); time.sleep(.6)
             for way in WAYS:
-                js('__host.diag({cursorFront: %d}); "ok"' % way)
+                js('__host.diag({cursorWay: %d}); "ok"' % way)
                 for corner in ((-1, -1), (1, 1)): good &= look(panel, way, batter, *corner)
         errors = js('JSON.stringify(__rt.errors)')
         if errors != '[]': good = False; print('WRONG  errors in the page:', errors[:300])

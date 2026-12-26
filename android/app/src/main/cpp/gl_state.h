@@ -168,7 +168,7 @@ inline void drew(WebGL* g) {
 inline void checkDs(WebGL* g, const Fixed& state) {
   if (g->canvas->dsInvalid && !g->framebuffer && (state.caps[CAP_DEPTH] || state.caps[CAP_STENCIL])) {
     if (!gDiagStats.unsafe++) LOGW("depth used after it was discarded: kept from now on");
-    gDiag.invalidate = false;
+    gDiscardDepth = false;
     g->canvas->dsInvalid = false;
   }
 }

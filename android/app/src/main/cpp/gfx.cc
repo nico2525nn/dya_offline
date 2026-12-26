@@ -161,19 +161,16 @@ static void waitFenceFd(int fd) {
   }
   imageFns();
   if (pCreateSync && pWaitSync) {
-    // (on the GL thread when GL runs there: the wait goes into its context)
-    GLQ({
-      const EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fd, EGL_NONE};
-      EGLSyncKHR s = pCreateSync(gDisplay, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs);  // owns fd now
-      if (s != EGL_NO_SYNC_KHR) {
-        pWaitSync(gDisplay, s, 0);
-        pDestroySync(gDisplay, s);
-      } else {
-        pollfd q = {fd, POLLIN, 0};
-        poll(&q, 1, 1000);
-        close(fd);
-      }
-    });
+    const EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fd, EGL_NONE};
+    EGLSyncKHR s = pCreateSync(gDisplay, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs);  // owns fd now
+    if (s != EGL_NO_SYNC_KHR) {
+      pWaitSync(gDisplay, s, 0);
+      pDestroySync(gDisplay, s);
+    } else {
+      pollfd q = {fd, POLLIN, 0};
+      poll(&q, 1, 1000);
+      close(fd);
+    }
     return;
   }
   poll(&p, 1, 1000);
@@ -196,7 +193,6 @@ void releaseDone(std::vector<CompDone>&& done) {
 }
 
 void releaseDoneWait() {
-  glq::flush();  // a transaction recorded for the GL thread may be what gives buffers back
   auto d = compTakeDone(true);
   if (d.empty() && scActive()) {
     scForceOldest();
@@ -251,7 +247,7 @@ bool gfxRgbxOpaque() {
     GLuint tex = 0, fbo = 0;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
-    GLQ(pImageTargetTexture(GL_TEXTURE_2D, (GLeglImageOES)img));
+    pImageTargetTexture(GL_TEXTURE_2D, (GLeglImageOES)img);
     glGenFramebuffers(1, &fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
@@ -264,7 +260,6 @@ bool gfxRgbxOpaque() {
     ok = px[3] == 255 ? 1 : 0;
     glDeleteFramebuffers(1, &fbo);
     glDeleteTextures(1, &tex);
-    glq::finish(false);
     pDestroyImage(gDisplay, img);
     LOGI("RGBX hardware buffers read back alpha %d: %s", px[3], ok ? "opaque" : "not opaque (no SurfaceControl)");
     if (!earlyDir().empty()) writeWhole(kept, driver + (ok ? "1" : "0"), "", 0);
@@ -312,7 +307,7 @@ static void allocShow(Canvas* c, ShowBuf& b, bool depthStencil, int w = 0, int h
       EGLImageKHR img =
           pCreateImage(gDisplay, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, pGetNativeClientBuffer(ahb), attrs);
       if (img != EGL_NO_IMAGE_KHR) {
-        GLQ(pImageTargetTexture(GL_TEXTURE_2D, (GLeglImageOES)img));
+        pImageTargetTexture(GL_TEXTURE_2D, (GLeglImageOES)img);
         b.ahb = ahb;
         b.img = img;
       } else {
@@ -552,7 +547,7 @@ static GLuint msFramebuffer(Canvas* c, GLuint tex) {
   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
   if (msrtt()) {
     int ns = kSamples;
-    GLQ(pFramebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0, ns));
+    pFramebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0, ns);
   } else {
     glGenRenderbuffers(1, &c->msColor);
     glBindRenderbuffer(GL_RENDERBUFFER, c->msColor);
@@ -583,7 +578,7 @@ static void attachStencil(Canvas* c) {
     glGenRenderbuffers(1, &stencil);
     glBindRenderbuffer(GL_RENDERBUFFER, stencil);
     if (msrtt())
-      GLQ(pRenderbufferStorageMultisample(GL_RENDERBUFFER, ns, GL_STENCIL_INDEX8, w, h));
+      pRenderbufferStorageMultisample(GL_RENDERBUFFER, ns, GL_STENCIL_INDEX8, w, h);
     else
       glRenderbufferStorageMultisample(GL_RENDERBUFFER, ns, GL_STENCIL_INDEX8, w, h);
   }
@@ -638,7 +633,7 @@ bool canvasInParts() { return msrtt(); }
 // frame). Mali-G57: the same time, and more jobs for the driver.
 static bool patchHelps() {
   static const bool adreno = strstr((const char*)glGetString(GL_RENDERER), "Adreno");
-  return gDiag.patch < 0 ? adreno : gDiag.patch;
+  return adreno;
 }
 
 GLuint patchTarget(Canvas* c, bool stencil) {
@@ -707,7 +702,7 @@ void patchCopy(Canvas* c, int buf, const int (*areas)[4], size_t n) {
   for (size_t i = 0; i < n; i++) {
     const int x0 = areas[i][0], x1 = areas[i][2], y0 = c->h - areas[i][3], y1 = c->h - areas[i][1];
     if (copyImage)
-      GLQ(copyImage(gPatch.tex, GL_TEXTURE_2D, 0, x0, y0, 0, tex, GL_TEXTURE_2D, 0, x0, y0, 0, x1 - x0, y1 - y0, 1));
+      copyImage(gPatch.tex, GL_TEXTURE_2D, 0, x0, y0, 0, tex, GL_TEXTURE_2D, 0, x0, y0, 0, x1 - x0, y1 - y0, 1);
     else
       glBlitFramebuffer(x0, y0, x1, y1, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
   }

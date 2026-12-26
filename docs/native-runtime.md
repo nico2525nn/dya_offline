@@ -97,8 +97,8 @@ Under `android/app/src/main`:
   `runtime.h`. WebGL: `gl_binding.cc` and
   `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`), `gl_replay.cc` (draws repeated). Canvas 2D: `canvas2d.cc`
   (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`) and `c2d_list.h` (what a canvas shows, and
-  what of it changed). Memory: `images.cc` over `pixels.h`, `canvas_sleep.cc`, `settle.cc`; see "Memory" below. `glq.h` is generated
-  (`tools/glqgen.py`); the rest is formatted with `clang-format` (`cpp/.clang-format`).
+  what of it changed). Memory: `images.cc` over `pixels.h`, `canvas_sleep.cc`, `settle.cc`; see "Memory" below. All of it is formatted
+  with `clang-format` (`cpp/.clang-format`).
 - `java/.../rt/`: `NativeRuntime` (threads, frames, input), `Host` (what native code calls; one per
   page, its threads and sockets end with it),
   `HttpRequest`, `WsClient` over `WsFrames`, `AudioDecoder`, `TextRenderer`, `Boot`, `TouchQueue`.
@@ -223,7 +223,7 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   - One buffer, written while it is shown, is only used on displays where that has been seen to work
     (`knownDisplay`: Snapdragon 888 and Helio G99, Android 13). There is no way to ask: both deny Android's
     `FRONT_BUFFER` usage and still do it, and on a Redmi Note 9T (Android 12) the cursor stood still and shook. For
-    another device: `cursorFront` 1 in a debuggable build, and look at the panel.
+    another device: `cursorWay` 1 in a debuggable build, and look at the panel.
   - Everywhere else there are two buffers with the same in them (`Way::turns`). A report goes into both, and is shown with
     the other one, once per pick-up of SurfaceFlinger (`loopPickUp`). Where the display controller reads the layer
     itself this should be as quick as one buffer, and where the GPU puts the layers together it is a new picture each
@@ -446,9 +446,9 @@ other. The cursor has to lie within half a game px (`off`) and shake no more tha
 Of the 5 to 7 ms, 4 are the mean age of the newest report. For the cursor that is drawn directly the numbers are
 computed: the time of a refresh is measured (present fences), but that the display reads the buffer at that time, half a
 scan later in the middle of the screen, is how such hardware works and has not been seen by a camera.
-`'a={}' 'b={"cursorFront":0}'` compares the two in one build.
+`'a={}' 'b={"cursorWay":0}'` compares the two in one build.
 
-The slow cores (`"affinity":2`) stand in for a cheap phone: about 10 ms of CPU a frame. Tried there
+The slow cores (`"slowCores":true`) stand in for a cheap phone: about 10 ms of CPU a frame. Tried there
 without effect on the lag: GL on its own thread, no frame timeline, swapping instead of
 SurfaceControl, discarding depth, one vertex buffer.
 

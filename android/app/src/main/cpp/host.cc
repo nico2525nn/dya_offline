@@ -52,7 +52,6 @@ static std::string readAsset(AAssetManager* am, const char* path) {
 void afterTask() {
   gRt->iso->PerformMicrotaskCheckpoint();
   while (v8::platform::PumpMessageLoop(gPlatform.get(), gRt->iso)) {}
-  glq::flush();  // GL thread: what the task recorded starts now
 }
 
 // ---------------------------------------------------------------- JNI
@@ -73,10 +72,6 @@ static v8::Global<v8::Script> gPrelude;  // from nPrepare to nCreate
 
 // Frees everything nPrepare and nCreate made (also after it failed half way).
 static void destroyRuntime(JNIEnv* e) {
-  if (gDiag.glThread) {
-    glq::stop();
-    gDiag.glThread = false;
-  }
   loopStop();
   presentReset();
   adpfClose();
@@ -185,7 +180,7 @@ JNIEXPORT jboolean JNICALL RTFN(nPrepare)(JNIEnv* e, jclass, jobject assets, jst
   bool well = earlyBegin(fromJ(e, keepDir) + "/start");
   if (!startV8(am, v8Workers)) return JNI_FALSE;
   bootMark("V8 ready");
-  thrSet(0, gettid());  // now: V8's own threads, made above, are not to take its place on the fast cores
+  thrSet(gettid());  // now: V8's own threads, made above, are not to take its place on the fast cores
   gRt = new Runtime();
   gRt->vm = gVm;
   gRt->density = density;
@@ -230,7 +225,7 @@ JNIEXPORT jboolean JNICALL RTFN(nPrepare)(JNIEnv* e, jclass, jobject assets, jst
   bootMark("GL ready");
   // SurfaceControl presentation (default): hardware-buffer canvases where the device can show them
   presentDisplay(hz);
-  gfxSetScBuffers(gDiag.sc == 1 && scSupported() && gfxRgbxOpaque());
+  gfxSetScBuffers(gDiag.sc && scSupported() && gfxRgbxOpaque());
   bootMark("prepared");
   return JNI_TRUE;
 }

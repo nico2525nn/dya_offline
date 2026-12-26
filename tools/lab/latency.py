@@ -17,7 +17,7 @@ batches them, 1: as they happen; without it as shipped) and "load" (ms of extra 
   STAY=1 ...     the game is at bat already
   SWING=2 ...    swings per second (1), or SWING=strokes: quick moves and stops; NOISE=.0002: the panel trembles
   SETTLE=5 ...   seconds between switching and measuring (the late start needs a few)
-'{"affinity":2}' keeps the runtime on the slow cores: roughly a much slower phone"""
+'{"slowCores":true}' keeps the runtime on the slow cores: roughly a much slower phone"""
 import json, os, random, socket, subprocess, sys, time, math, statistics as st, bisect
 D = os.environ['D']; PORT = int(os.environ.get('PORT', '9365'))
 HZ = float(os.environ.get('SWING', '1.0').replace('strokes', '1')); RATE = int(os.environ.get('TOUCH_MS', '4')); SETTLE = float(os.environ.get('SETTLE', '.3')); FINGER = os.environ.get('FINGER') == '1'

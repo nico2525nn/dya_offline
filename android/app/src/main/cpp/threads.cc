@@ -1,23 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Thread placement: CPU affinity (gDiag.affinity) of the runtime's own threads
-// (the JS thread and the GL thread), and a native ADPF session (APerformanceHint, API 33+).
+// Thread placement: CPU affinity of the JS thread, and a native ADPF session (APerformanceHint, API 33+).
 #include <dlfcn.h>
 #include <sched.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
-#include <mutex>
 
 #include "rt.h"
 
 namespace rt {
 
-static std::mutex gMu;
-static std::vector<int> gTids;  // JS thread first, then the GL thread (and the compositor)
-static int gAffApplied = 0;
+static std::atomic<int> gTid{0};  // the JS thread
 
 // The fastest cluster(s): every core whose top clock is above the slowest core's top clock. Empty
 // (nothing is pinned) when that cannot be told: a core's clock unreadable, every core the same,
@@ -58,99 +55,54 @@ static const cpu_set_t& bigCores(int* n) {
   return s;
 }
 
+enum class Cores { any, fast, slow };
+
 // Pins tid to the fast cores (the kernel keeps it within the app's cpuset; when those cores are not
 // allowed the call fails and nothing changes). Hot-unplugged cores: the scheduler moves the thread
 // elsewhere by itself (it does not stall); clocks lowered for heat simply apply.
-static void pin(int tid, bool on, bool slow = false) {
+static void pin(int tid, Cores where) {
   int n = 0;
   const cpu_set_t& big = bigCores(&n);
   if (n == 0) return;
   cpu_set_t s;
-  if (on)
-    s = big;
-  else {
-    CPU_ZERO(&s);
-    for (int c = 0; c < 64; c++) CPU_SET(c, &s);
-  }
-  if (slow) {
-    CPU_ZERO(&s);
-    for (int c = 0; c < sysconf(_SC_NPROCESSORS_CONF); c++)
-      if (!CPU_ISSET(c, &big)) CPU_SET(c, &s);
-  }
+  CPU_ZERO(&s);
+  const int all = where == Cores::slow ? sysconf(_SC_NPROCESSORS_CONF) : 64;
+  for (int c = 0; c < all; c++)
+    if (where == Cores::any || !!CPU_ISSET(c, &big) == (where == Cores::fast)) CPU_SET(c, &s);
   sched_setaffinity(tid, sizeof s, &s);  // a failure leaves the thread as it was
 }
 
-void thrAnyCore() { pin(gettid(), false); }
-
-static void applyLocked() {
-  for (int tid : gTids) {
-    if (tid <= 0) continue;
-    if (gDiag.affinity == 1)
-      pin(tid, true);
-    else if (gDiag.affinity == 2)
-      pin(tid, true, true);
-    else if (gAffApplied != 0)
-      pin(tid, false);
-  }
-  gAffApplied = gDiag.affinity;
-}
-
-// Android resets a thread's CPU mask when the app's cpuset changes (background and back): pinned
-// threads that can run on other cores again are pinned again (called every couple of seconds).
-void thrRefresh() {
-  if (gDiag.affinity != 1) return;
-  std::lock_guard<std::mutex> lk(gMu);
-  int n = 0;
-  const cpu_set_t& big = bigCores(&n);
-  if (n == 0) return;
-  for (int tid : gTids) {
-    if (tid <= 0) continue;
-    cpu_set_t cur;
-    CPU_ZERO(&cur);
-    if (sched_getaffinity(tid, sizeof cur, &cur) != 0) continue;
-    bool outside = false;
-    for (int c = 0; c < 64; c++)
-      if (CPU_ISSET(c, &cur) && !CPU_ISSET(c, &big)) {
-        outside = true;
-        break;
-      }
-    if (outside) pin(tid, true);
-  }
-}
-
-void thrSet(int slot, int tid) {
-  std::lock_guard<std::mutex> lk(gMu);
-  if ((int)gTids.size() <= slot) gTids.resize(slot + 1, 0);
-  gTids[slot] = tid;
-  applyLocked();
-}
+void thrAnyCore() { pin(gettid(), Cores::any); }
 
 void thrApply() {
-  std::lock_guard<std::mutex> lk(gMu);
-  applyLocked();
+  if (gTid) pin(gTid, gDiag.slowCores ? Cores::slow : Cores::fast);
 }
 
-std::vector<int> thrTids() {
-  std::lock_guard<std::mutex> lk(gMu);
-  std::vector<int> v;
-  for (int t : gTids)
-    if (t > 0) v.push_back(t);
-  return v;
+void thrSet(int tid) {
+  gTid = tid;
+  thrApply();
+}
+
+// Android resets a thread's CPU mask when the app's cpuset changes (background and back): where it can run on other
+// cores again it is pinned again (called every couple of seconds).
+void thrRefresh() {
+  if (gDiag.slowCores || !gTid) return;
+  int n = 0;
+  const cpu_set_t& big = bigCores(&n);
+  cpu_set_t cur;
+  CPU_ZERO(&cur);
+  if (n == 0 || sched_getaffinity(gTid, sizeof cur, &cur) != 0) return;
+  for (int c = 0; c < 64; c++)
+    if (CPU_ISSET(c, &cur) && !CPU_ISSET(c, &big)) return pin(gTid, Cores::fast);
 }
 
 std::string thrDescribe() {
-  std::lock_guard<std::mutex> lk(gMu);
-  std::string s;
-  for (int t : gTids) {
-    if (t <= 0) continue;
-    cpu_set_t c;
-    CPU_ZERO(&c);
-    sched_getaffinity(t, sizeof c, &c);
-    char b[96];
-    snprintf(b, sizeof b, "%s%d:nice%d:cpus%d", s.empty() ? "" : " ", t, getpriority(PRIO_PROCESS, t), CPU_COUNT(&c));
-    s += b;
-  }
-  return s;
+  cpu_set_t c;
+  CPU_ZERO(&c);
+  sched_getaffinity(gTid, sizeof c, &c);
+  char b[96];
+  snprintf(b, sizeof b, "%d:nice%d:cpus%d", gTid.load(), getpriority(PRIO_PROCESS, gTid), CPU_COUNT(&c));
+  return b;
 }
 
 // ---- ADPF (native session)
@@ -162,7 +114,7 @@ static int (*pUpdate)(PHS*, int64_t) = nullptr;
 static int (*pReport)(PHS*, int64_t) = nullptr;
 static void (*pClose)(PHS*) = nullptr;
 static PHS* gSession = nullptr;
-static std::vector<int> gSessionTids;
+static int gSessionTid = 0;
 static int64_t gTarget = 0;
 static double gReports = 0;
 
@@ -186,7 +138,7 @@ static bool adpfFns() {
 void adpfClose() {
   if (gSession) pClose(gSession);
   gSession = nullptr;
-  gSessionTids.clear();
+  gSessionTid = 0;
 }
 
 // One vsync's work on the JS thread (ms) against the time between two. Where the native API is missing (API 31 and 32)
@@ -194,20 +146,19 @@ void adpfClose() {
 void adpfFrame(double workMs, double vsyncMs) {
   static bool refused = false;
   if (refused || !adpfFns() || vsyncMs <= 0) return;
-  std::vector<int> tids = thrTids();
+  const int32_t tid = gTid;
   const int64_t target = (int64_t)(vsyncMs * 1e6);
-  if (!gSession || tids != gSessionTids) {
+  if (!gSession || tid != gSessionTid) {
     adpfClose();
-    std::vector<int32_t> t32(tids.begin(), tids.end());
     PHM* m = pGetManager();
     if (!m) return;
-    gSession = pCreate(m, t32.data(), t32.size(), target);
+    gSession = pCreate(m, &tid, 1, target);
     if (!gSession) {
       LOGW("APerformanceHint_createSession failed");
       refused = true;
       return;
     }
-    gSessionTids = tids;
+    gSessionTid = tid;
     gTarget = target;
   }
   if (std::abs(target - gTarget) > 200000) {

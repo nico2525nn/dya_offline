@@ -86,7 +86,6 @@ static void takePixels() {
 
 void sleepTick() {
   canvasStencilTick();
-  if (!gDiag.sleep) return;
   Canvas* next = nullptr;
   for (auto& kv : gRt->canvases) {
     Canvas* c = kv.second.get();
@@ -98,7 +97,7 @@ void sleepTick() {
       next = c;  // (drawn for a texture that is not made yet: it would be woken soon)
   }
   if (!gJob) {
-    if (next && glq::direct()) startReading(*next);
+    if (next) startReading(*next);
   } else if (gJob->read)
     takePixels();
   else if (gJob->done) {

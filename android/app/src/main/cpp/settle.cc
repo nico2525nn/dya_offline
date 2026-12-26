@@ -22,12 +22,11 @@ void settle(double now) {
   if (gLoaded == 0 || now - gLoaded < kQuietMs) return;
   gLoaded = 0;
   if (gDebugLog) LOGI("settling");
-  if (gDiag.settle & 1) gRt->iso->MemoryPressureNotification(v8::MemoryPressureLevel::kModerate);  // no pause
-  if (gDiag.settle & 2) callHost("collectGarbage", "()V");
-  int what = gDiag.settle;
-  std::thread([what] {
+  gRt->iso->MemoryPressureNotification(v8::MemoryPressureLevel::kModerate);  // no pause
+  callHost("collectGarbage", "()V");
+  std::thread([] {
     sleep(1);  // after the collections
-    if (what & 4) mallopt(-101 /* M_PURGE, API 28; ignored before */, 0);
+    mallopt(-101 /* M_PURGE, API 28; ignored before */, 0);
   }).detach();
 }
 

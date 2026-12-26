@@ -5,7 +5,6 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <android/log.h>
-#include "glq.h"
 #include <android/native_window.h>
 #include <android/rect.h>
 #include <jni.h>
@@ -140,7 +139,7 @@ struct Canvas {
   int back = 0, shown = -1;
   bool presentDirty = true;  // WebGL: drawn since the last presentation
   bool needClear = false;    // WebGL: the drawing buffer is to be cleared before its next use (done lazily)
-  bool dsInvalid = false;    // WebGL: depth/stencil discarded (gDiag.invalidate) since the last clear of them
+  bool dsInvalid = false;    // WebGL: depth/stencil discarded (webglLeaving) since the last clear of them
   bool unmade = false;       // WebGL: the drawing buffer has no storage yet (canvasMake)
   void* ctx = nullptr;       // Canvas2D* or WebGL*
 };
@@ -293,7 +292,8 @@ void webglDestroy(void* g);           // a WebGL canvas' context state, when the
 void webglBeginCanvasUse(Canvas* c);  // rebind the drawing buffer if WebGL had it bound
 void glStateLost();                   // after the runtime drew with its own GL state
 void webglReset();
-void webglLeaving();  // the 3D scene of this frame is done (gDiag.invalidate)
+void webglLeaving();        // the 3D scene of this frame is done
+extern bool gDiscardDepth;  // its depth is not kept then; until a page needs it after all
 
 // canvas2d.cc
 void installCanvas2D(v8::Isolate* iso, v8::Local<v8::Object> host);
@@ -340,46 +340,24 @@ void setFn(v8::Isolate* iso, v8::Local<v8::Object> obj, const char* name, v8::Fu
     v8::Local<v8::Value> data = {});
 void markDirty();  // something visible changed; composite at the end of this task
 
-// Switches for measuring on a device (set by __host.diag() in debuggable builds; release builds
-// keep the defaults). The first group only measures; the second group are candidate changes.
+// Switches for measuring and testing on a device (__host.diag() in debuggable builds; release builds keep the
+// defaults). A change that is tried out does not stay here: it becomes how things are, or goes.
 struct Diag {
-  bool lateStart = true;   // frames wait for newer touches while there is time (latestart.cc)
   bool frameLog = false;   // when frames start, are submitted and are shown (framelog.cc)
   bool query = false;      // GPU time of each stage with GL_TIME_ELAPSED queries
-  int patch = -1;          // small changes of 2D canvases drawn beside them (patchTarget): -1 where it helps, 0, 1
   bool c2dVerify = false;  // 2D canvases redrawn in parts are drawn again as a whole and compared (c2dWrong)
-  bool invalidate = true;  // depth/stencil of a finished 3D scene is not written to memory (webglLeaving)
-  // Frame pacing: 0 a frame (requestAnimationFrame) on every vsync; 1 on every second vsync of a
-  // display at 100 Hz or more; 2 the window asks for 60 Hz (ANativeWindow_setFrameRate, API 30+);
-  // 3 no frame on the vsync right after a frame that drew, when two vsyncs fit in the page's own
-  //   frame step (displays at about 118 Hz or more); otherwise every vsync
-  int pacing = 3;  // default since 0.3.1
-  // Presentation: 0 the runtime composes the canvases into the window and swaps; 1 SurfaceControl
-  // layers (API 29+; the display scales and blends, no composite pass); falls back to 0 if unsupported
-  int sc = 1;       // default since 0.3.1; unsupported devices keep composing (see applySc)
-  int scTurn = -1;  // 2D layers turned to the panel's own orientation: -1 as the display says, 0 no, 3, 4, 7 this one
-  bool scFail = false;  // pretend SurfaceControl cannot be made (tests the fallback)
-  // the bat cursor (cursor.cc): 0 with the frame, 1 in a buffer that is written while it is shown, 2 in two of them,
-  // -1 as the device can and the player wants
-  int cursorFront = -1;
-  // Threads, affinity 1: only the fastest cores (cpuinfo_max_freq above the slowest core's), 2: only the slowest
-  // (measurement)
-  int affinity = 1;  // default since 0.3.1 (nothing is pinned where fast cores cannot be told)
-  // Memory: what is given back after loading (settle.cc), bits: V8, Java, malloc; unused 2D canvases give their
-  // textures back (canvas_sleep.cc)
-  int settle = 7;
-  bool sleep = true;
-  // GL on its own thread: the JS thread records GL calls into a command buffer (glq.cc)
-  bool glThread = false;
+  bool sc = true;          // SurfaceControl layers where the device can; false: composed here, as elsewhere
+  bool scFail = false;     // pretend SurfaceControl cannot be made (tests the fallback)
+  bool slowCores = false;  // the runtime's threads only on the slow cores (stands in for a cheap phone)
+  int cursorWay = -1;      // the bat cursor: Way in cursor.cc, -1 as the device can and the player wants
 };
 
 extern Diag gDiag;
 // threads.cc
-void thrSet(int slot, int tid);  // 0: JS thread, 1: GL thread, 2: compositor (0 tid: gone)
+void thrSet(int tid);  // the JS thread
 void thrApply();
-void thrAnyCore();  // for a thread made by a pinned one, which inherits its cores
+void thrAnyCore();  // for a thread made by the pinned one, which inherits its cores
 void thrRefresh();  // pins again what the system unpinned (affinity)
-std::vector<int> thrTids();
 std::string thrDescribe();
 void adpfFrame(double workMs, double vsyncMs);  // each vsync's work on the JS thread
 void adpfClose();

@@ -40,7 +40,7 @@ static double gLastVsync = 0, gWait = 0;  // of the last frame the page ran
 // ms: frames further apart than kSlowest are not a steady animation, and none are closer than kFastest
 static constexpr double kFastest = 2, kSlowest = 40;
 
-// A frame runs the page: the touches so far are for it. (Not on a vsync that is left out, see gDiag.pacing.)
+// A frame runs the page: the touches so far are for it. (Not on a vsync that is left out, see runFrame.)
 void loopLook(double vsync) {
   double interval = vsync - gLastVsync;
   gLastVsync = gVsyncSeen = vsync;

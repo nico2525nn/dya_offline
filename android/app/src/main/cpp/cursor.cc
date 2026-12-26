@@ -72,13 +72,13 @@ static bool knownDisplay() {
   return known;
 }
 
-enum class Way { page, front, turns };  // gDiag.cursorFront has these numbers
+enum class Way { page, front, turns };  // gDiag.cursorWay has these numbers
 
 static std::atomic<bool> gPlain{false};  // the player wants it as the game has it
 
 static Way way() {
   if (gPlain || gCannot || !scActive()) return Way::page;
-  if (gDiag.cursorFront >= 0) return (Way)std::min(gDiag.cursorFront, 2);
+  if (gDiag.cursorWay >= 0) return (Way)std::min(gDiag.cursorWay, 2);
   return knownDisplay() ? Way::front : Way::turns;
 }
 

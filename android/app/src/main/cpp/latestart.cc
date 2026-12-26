@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Starting a frame as late as it can afford (gDiag.lateStart, SurfaceControl presentation). SurfaceFlinger
+// Starting a frame as late as it can afford (SurfaceControl presentation). SurfaceFlinger
 // picks buffers up once per vsync period, at a fixed point of it. A frame that is ready just after that
 // point lies around until the next one, on a slow phone for most of a period; that time is better spent
 // before the frame, which is then drawn from newer touches. Both sides are measured: at which point
@@ -46,7 +46,7 @@ struct Working {
   int logId;
 };
 
-static std::mutex gMu;  // the JS thread, the GL thread and SurfaceFlinger's callbacks
+static std::mutex gMu;  // the JS thread and SurfaceFlinger's callbacks
 static std::deque<Working> gWorking;
 static std::deque<double> gReady;                    // ms from the planned start to the end of the GPU's work
 static std::deque<double> gBusy;                     // ms the JS thread worked
@@ -157,7 +157,7 @@ double lateWait(double period) {
     gWorking.pop_front();
   }
   hurryLocked();
-  if (!gDiag.lateStart || period < kMinPeriod || gReady.size() < kEnough || gLatch.size() < kEnough) return gWait = 0;
+  if (period < kMinPeriod || gReady.size() < kEnough || gLatch.size() < kEnough) return gWait = 0;
   if (quantile(gBusy, .5) > kBusy) return gWait = 0;
   // The pick-ups are a period apart; the one to aim for is the first that most frames make anyway. Frames
   // that end right at one do not change the aim back and forth: every change costs seconds of growing.

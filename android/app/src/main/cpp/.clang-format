@@ -1,4 +1,4 @@
-# clang-format -i *.cc *.h (glq.h is generated: tools/glqgen.py)
+# clang-format -i *.cc *.h
 BasedOnStyle: Google
 Standard: c++20
 ColumnLimit: 120

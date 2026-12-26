@@ -97,7 +97,6 @@ void composite();
 void requestComposite();         // something visible changed outside an animation frame
 void presentDisplay(double hz);  // what the system says before the first frames tell
 void applySc();                  // after gDiag.sc / scFail changed
-void applyFrameRate();           // after gDiag.pacing changed
 bool runFrame(double ts);        // one vsync's frame at time ts (CLOCK_MONOTONIC ms); true: another is wanted
 
 // ---- frameloop.cc: vsyncs on the JS thread

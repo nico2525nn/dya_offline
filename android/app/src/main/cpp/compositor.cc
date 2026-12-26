@@ -269,7 +269,6 @@ void compStop() {
 void compSetWindow(ANativeWindow* win) {
   if (gInline) {
     eglMakeCurrent(gDpy, gPbA, gPbA, gCtx);
-    glq::finish(false);  // (GL thread) the old window is no longer current there
     if (gWin != EGL_NO_SURFACE) {
       eglDestroySurface(gDpy, gWin);
       gWin = EGL_NO_SURFACE;

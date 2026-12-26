@@ -251,7 +251,7 @@ static void handThread() {
   }
 }
 
-// t is taken over, fence is not. Always from the thread that has the frame's GL.
+// t is taken over, fence is not. JS thread.
 static void handOver(STx* t, int fence) {
   {
     std::lock_guard<std::mutex> lk(gHandMu);
@@ -345,7 +345,6 @@ bool scCanScale() { return scSupported() && F.setScale; }
 
 bool scSetWindow(ANativeWindow* win, int stretched) {
   cursorSurfaceGone();
-  glq::finish(false);  // transactions still recorded for the GL thread go first
   handedOver();
   gFrontMoves = false;
   if (gParent) {
@@ -414,7 +413,7 @@ void scOutdateFence() {
 
 void scEarlyFlush() {
   scOutdateFence();
-  if (glq::direct() && pCreateSync && pDupFence)
+  if (pCreateSync && pDupFence)
     gEarlyFence = frameFence();
   else
     glFlush();
@@ -463,7 +462,6 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, std::function
       now.push_back(l.ref);  // still on screen: the surface keeps its reference
     else {
       tx();
-      AHardwareBuffer_acquire((AHardwareBuffer*)l.ahb);  // until the transaction holds it
       bufs.push_back({k.sc, (AHardwareBuffer*)l.ahb});
       if (k.has) p->entries.push_back({k.sc, k.cur});
       k.cur = l.ref;
@@ -505,26 +503,16 @@ std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, std::function
       std::lock_guard<std::mutex> lk(gMu);
       gInFlight.push_back(p);
     }
-    // after the frame's GL work: on the GL thread when GL runs there
-    int64_t vsync = gVsyncId;
-    auto apply = [t, p, vsync, early = std::exchange(gEarlyFence, -1), bufs = std::move(bufs), then = std::move(then)] {
-      int fence = early >= 0 ? early : bufs.empty() && !then ? -1 : frameFence();
-      for (auto& b : bufs) {
-        F.setBuffer(t, b.sc, b.ahb, fence >= 0 ? dup(fence) : -1);
-        AHardwareBuffer_release(b.ahb);
-      }
-      if (then) then(fence >= 0 ? dup(fence) : -1);
-      if (vsync > 0 && F.setFrameTimeline) F.setFrameTimeline(t, vsync);
-      F.setOnComplete(t, p, onComplete);
-      const double planned = p->planned;  // p is onComplete's from here on
-      const int logId = p->logId;
-      handOver(t, fence);
-      if (fence >= 0) lateSubmitted(fence, planned, logId);
-    };
-    if (glq::direct())
-      apply();
-    else
-      glq::push(std::move(apply));
+    const int early = std::exchange(gEarlyFence, -1);
+    const int fence = early >= 0 ? early : bufs.empty() && !then ? -1 : frameFence();
+    for (auto& b : bufs) F.setBuffer(t, b.sc, b.ahb, fence >= 0 ? dup(fence) : -1);
+    if (then) then(fence >= 0 ? dup(fence) : -1);
+    if (gVsyncId > 0 && F.setFrameTimeline) F.setFrameTimeline(t, gVsyncId);
+    F.setOnComplete(t, p, onComplete);
+    const double planned = p->planned;  // p is onComplete's from here on
+    const int logId = p->logId;
+    handOver(t, fence);
+    if (fence >= 0) lateSubmitted(fence, planned, logId);
     gStats.txns++;
   } else
     delete p;
