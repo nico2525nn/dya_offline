@@ -513,6 +513,10 @@ extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nPlainCur
   gPlain = plain;
 }
 
+extern "C" JNIEXPORT jint JNICALL Java_jp_dya_offline_rt_NativeRuntime_nCursorReader(JNIEnv*, jclass) {
+  return scFrontReader();
+}
+
 // UI thread: where the first finger is (CSS px), and what tells it from others.
 extern "C" JNIEXPORT void JNICALL Java_jp_dya_offline_rt_NativeRuntime_nFinger(
     JNIEnv*, jclass, jlong downTime, jint id, jfloat x, jfloat y) {

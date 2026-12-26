@@ -233,10 +233,16 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
     again, and Android 12 then reuses what the GPU made of it (`ClientCompositionRequestCache`, `HwcBufferCache`). The
     vendor's kernel has the display's own shortcut for unchanged buffers switched off (`OVL_SBCH`, mt6853.dts).
     How quick it is depends on whether the display controller reads the cursor's layer or the GPU puts it into a picture
-    first. So the layer has the window's pixels one for one (`enlarge` in `cursor.cc`): the page draws 2D with 2 pixels
-    per CSS px, and the 2.225 of the Xperia or 2.75 of a Redmi made it a layer to be scaled, which controllers can do
-    for few layers or none. `dumpsys SurfaceFlinger` tells (Comp Type, Source Crop against Disp Frame). On the Xperia
-    it was read directly either way, the emulator uses the GPU for everything: what it wins on a Redmi is not measured.
+    first: then nothing written into a buffer shows before it is sent again, `delay` is about 40 ms instead of 7. So the
+    layer has the window's pixels one for one (`enlarge` in `cursor.cc`): the page draws 2D with 2 pixels per CSS px, and
+    the 2.225 of the Xperia or 2.75 of a Redmi made it a layer to be scaled. The tablet shows what that does on MediaTek
+    hardware once it is turned to its panel's own direction, as a phone always is (`cmd window fixed-to-user-rotation
+    enabled`, `user-rotation lock 1`): 1.1.4's cursor went through the GPU (CLIENT in `dumpsys SurfaceFlinger`) in 23 of 25
+    looks, with one buffer it would have stood still like the Redmi's; one for one it is read directly in all of them.
+    The Redmi itself has not been looked at. The settings say which way it is on a device (`scFrontReader`): the fences
+    the buffers come back with are the display's, or only the GPU's.
+    Tried and left out: the 2D canvas stored upright and scaled, so that no layer needs the GPU there. The 3D scene is
+    shown no earlier (47.6 ms), the CPU has 8 % more to do, and a scaled cursor still goes through the GPU.
   - SurfaceFlinger takes a process' transactions in order and holds one back while the GPU still draws its buffers. So
     while the cursor has transactions of its own, a frame is handed over when the GPU is done with it (`handOver`).
     Same emulator, GPU slowed down to a frame every 50 ms: `held` 32 instead of 46 to 53 ms.

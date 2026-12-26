@@ -468,13 +468,19 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
 
     private boolean plainCursor() { return prefs().getBoolean(PREF_PLAIN_CURSOR, false); }
 
+    /** For a look from afar at devices that cannot be measured: which way the cursor takes there. */
+    private static String cursorReader(boolean nativeOn) {
+        int reader = nativeOn ? NativeRuntime.nCursorReader() : 0;
+        return reader == 1 ? "・直接表示" : reader == 2 ? "・GPU合成" : "";
+    }
+
     private void showSettings() {
         if (!canShowDialog()) return;
         String update = UpdatePrompt.available(prefs()) ? "データ更新（公式サイトに新しい版があります）" : "データ更新";
         boolean nativeOn = nativeEngine();
         String engine = "実行エンジン: " + (nativeOn ? "ネイティブ（標準）" : "WebView（予備）") + " → 切り替える";
         boolean plain = plainCursor();
-        String cursor = "バットのカーソル: " + (plain ? "ゲーム画面と一緒（予備）" : "最速（標準）") + " → 切り替える";
+        String cursor = "バットのカーソル: " + (plain ? "ゲーム画面と一緒（予備）" : "最速（標準" + cursorReader(nativeOn) + "）") + " → 切り替える";
         String[] items = nativeOn ? new String[] {update, engine, cursor}
                 : NativeRuntime.available() ? new String[] {update, engine} : new String[] {update};
         new AlertDialog.Builder(this)

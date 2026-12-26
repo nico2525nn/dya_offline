@@ -411,6 +411,8 @@ public final class NativeRuntime {
     static native void nNap();
     /** The bat cursor is drawn with the frame, as the game has it. At any time. */
     public static native void nPlainCursor(boolean plain);
+    /** Since the finger last moved the bat: 1 the display reads the cursor itself, 2 the GPU puts it into a picture first (slower), 0 not known. */
+    public static native int nCursorReader();
     /** UI thread: where the first finger is (CSS px); the cursor is drawn there at once. */
     static native void nFinger(long downTime, int id, float x, float y);
     /** Whether Java holds an ADPF session that wants each frame's work. */

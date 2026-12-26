@@ -272,6 +272,7 @@ bool scFrontPlace(void* ahb, const ARect& at, int bw, int bh, int transform);
 // It once more, with this buffer. logId: what cursorLogShown gets (gDiag.frameLog)
 void scFrontShow(void* ahb, int logId);
 void scFrontHide();
+int scFrontReader();  // 1: the display reads the cursor's buffer, 2: the GPU does first, 0: not known yet
 void scSetVsync(int64_t id, double time);  // the frame's vsync: id (0: none) and time (ms)
 
 void scEarlyFlush();    // the GPU starts on what was drawn so far, which may be all of the frame
