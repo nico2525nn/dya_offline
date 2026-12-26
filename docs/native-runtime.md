@@ -171,6 +171,20 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
 - The two 2048 x 2048 pictures of the 3D models go to GL while the title is up (`uploadAhead` in `74-three.js`), not in a
   match's first frame and when the first ball is hit, 20 to 25 ms each on the Xperia. Tried and not kept: `renderer.compile` at
   the title too (90 ms there for 8 ms less later), and drawing near objects first (the GPU's time stays 1.59 ms a frame).
+- A match's first frame has most of three.js to do for the first time, in code V8 has not compiled yet. `rehearse` in
+  `74-three.js` draws one object of each kind while the title or the menus are up, without writing a pixel. That frame, ms:
+
+  | | before | now |
+  |---|---|---|
+  | Xperia, first match after an install or update | 130 | 33 |
+  | Xperia, later starts | 65 | 33 |
+  | tablet in the ways of Android 12, first match | 205 | 66 |
+  | tablet in the ways of Android 12, later starts | 88 | 66 |
+
+  What is left is mostly the players' pictures, painted when the match begins. three.js draws in the order its programs were
+  made in, so the ones made here are numbered when the page first uses them; `px.py` finds the same pixels.
+- Tried and left out: with two cursor buffers (Android 12 and earlier), one transaction per pick-up instead of one per touch
+  report. A third of the transactions, but no less work for SurfaceFlinger, no less lag and no fewer late frames.
 - When a ball is hit, the game works out its whole flight in one frame and asks three.js at every step for the height of the
   stadium below: up to about a hundred rays, each tried with all of the stadium's triangles. `74-rays.js` hands three.js only the
   triangles that lie under the ray (a grid over x and z, built while the title is up); the test itself, and so every hit, is

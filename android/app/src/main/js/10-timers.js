@@ -67,7 +67,7 @@ function pageLoaded() {
   var keep = function () { if (H.keepCode(false)) addTimer(keep, 100, [], false); };
   addTimer(keep, 2000, [], false);
   // what the first match can have done for it (74-three.js, 74-rays.js)
-  var ahead = function () { try { if (uploadAhead !== null && uploadAhead() || raysAhead()) addTimer(ahead, 150, [], false); } catch (e) { reportError(e); } };
+  var ahead = function () { try { if (uploadAhead !== null && uploadAhead() || rehearse !== null && rehearse() || raysAhead()) addTimer(ahead, 150, [], false); } catch (e) { reportError(e); } };
   addTimer(ahead, 300, [], false);
 }
 function runFrame(ts) {
