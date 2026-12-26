@@ -156,7 +156,7 @@ final class GameWebView {
 
     /** Serves a stored file. Nothing under dya.jp is ever fetched over the network here. */
     private WebResourceResponse serve(NetPolicy.Route route) {
-        File file = StoredFiles.find(SiteSync.siteDir(activity), route);
+        File file = StoredFiles.find(SiteCopy.siteDir(activity), route);
         if (file == null) return empty(404);
         String mime = StoredFiles.mimeTypeFor(route.path);
         Map<String, String> headers = headers();

@@ -37,10 +37,10 @@ final class UpdateCheck {
      * is current or there is no way to tell.
      */
     static String newerVersion(Context c) throws IOException {
-        JSONObject ready = SiteSync.readyInfo(c);
+        JSONObject ready = SiteCopy.readyInfo(c);
         if (ready == null) return null;
         byte[] page = fetchPage(SiteSync.GAME_BASE + PAGE);
-        String pageSha = SiteSync.sha256(page);
+        String pageSha = DiskFiles.sha256(page);
         JSONObject origin = ready.optJSONObject("origin");
         if (origin != null && origin.has("pageSha256")) {
             if (!pageSha.equals(origin.optString("pageSha256"))) return pageSha;
@@ -52,7 +52,7 @@ final class UpdateCheck {
         }
         // A copy fetched before the fingerprint was kept: compare the dya.js?v= of the two pages.
         String remote = scriptVersion(new String(page, StandardCharsets.UTF_8));
-        String local = scriptVersion(SiteSync.readFile(new File(SiteSync.gameDir(c), PAGE)));
+        String local = scriptVersion(DiskFiles.readText(new File(SiteCopy.gameDir(c), PAGE)));
         if (remote == null || local == null || remote.equals(local)) return null;
         return pageSha;
     }

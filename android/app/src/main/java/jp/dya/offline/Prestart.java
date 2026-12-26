@@ -35,7 +35,7 @@ final class Prestart {
     /** UI thread, once per process. */
     static void begin(Context app) {
         // both at once: what every page needs, and whether and with what this one can start
-        NativeRuntime rt = runtime = new NativeRuntime(app, SiteSync.siteDir(app).getPath());
+        NativeRuntime rt = runtime = new NativeRuntime(app, SiteCopy.siteDir(app).getPath());
         boolean debuggable = (app.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         rt.prepare(debuggable, 0);
         FutureTask<Boolean> check = plain = new FutureTask<>(() -> isPlain(app));
@@ -54,7 +54,7 @@ final class Prestart {
 
     private static boolean isPlain(Context app) throws IOException, JSONException {
         SharedPreferences prefs = app.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
-        boolean plain = "native".equals(prefs.getString(MainActivity.PREF_ENGINE, "native")) && SiteSync.isInstalled(app)
+        boolean plain = "native".equals(prefs.getString(MainActivity.PREF_ENGINE, "native")) && SiteCopy.isInstalled(app)
                 && Boot.withoutWebView(app);
         BootTrace.mark("files checked");
         return plain;

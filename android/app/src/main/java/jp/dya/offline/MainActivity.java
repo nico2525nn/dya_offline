@@ -199,13 +199,13 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
 
     private void showSyncError(Exception e) {
         String reason = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-        if (e instanceof SiteSync.UnreadableException) {
+        if (e instanceof SiteCopy.UnreadableException) {
             panel().showUnreadable(reason);
             return;
         }
         // a changed site (a patch anchor gone, a file renamed) needs a new app version; retrying will not help
         boolean siteChanged = e instanceof PatchEngine.PatchException || e instanceof Downloads.FatalDownloadException;
-        panel().showFetchError(siteChanged, SiteSync.hasData(this), reason);
+        panel().showFetchError(siteChanged, SiteCopy.hasData(this), reason);
     }
 
     private void keepData() {
@@ -313,7 +313,7 @@ public class MainActivity extends Activity implements NativeRuntime.Shell, GameW
         stopNative();
         manualInWebView = false;
         closeWeb();
-        NativeRuntime rt = new NativeRuntime(this, SiteSync.siteDir(this).getPath());
+        NativeRuntime rt = new NativeRuntime(this, SiteCopy.siteDir(this).getPath());
         Boot boot = new Boot(this, isOnline(), debuggable, url, runtimeDiag);
         rt.prepare(debuggable, boot.v8Workers);
         rt.start(boot);

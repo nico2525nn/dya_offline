@@ -29,7 +29,7 @@ public final class SiteSyncTest {
         if (!cond) throw new AssertionError(what);
     }
 
-    private static String text(String name) throws IOException { return SiteSync.readFile(new File(site, name)); }
+    private static String text(String name) throws IOException { return DiskFiles.readText(new File(site, name)); }
 
     private static void write(String name, String text) throws IOException {
         Files.write(new File(site, name).toPath(), text.getBytes(StandardCharsets.UTF_8));
@@ -55,7 +55,7 @@ public final class SiteSyncTest {
     private static int start(boolean force) throws Exception {
         int before = Downloads.runs;
         SiteSync.prepare(c, force, (done, total) -> { });
-        ok(SiteSync.isInstalled(c) && !new File(c.files, "site.tmp").exists() && !new File(c.files, "site.old").exists(), "installed, and nothing left over");
+        ok(SiteCopy.isInstalled(c) && !new File(c.files, "site.tmp").exists() && !new File(c.files, "site.old").exists(), "installed, and nothing left over");
         return Downloads.runs - before;
     }
 
@@ -66,18 +66,18 @@ public final class SiteSyncTest {
         c.assets.files.put("setup/manual-files.txt", "index.html\n");
         for (String n : new String[] {"m.html", "dya.js", "socket.js"}) Downloads.site.put(GAME + n, n + " DAY");
         Downloads.site.put(MANUAL + "index.html", "manual DAY");
-        site = SiteSync.siteDir(c);
+        site = SiteCopy.siteDir(c);
         try {
             app(1, "m.html", "dya.js");
             ok(start(false) == 1 && start(false) == 0, "fetched once");
             ok(text("game/dya.js").equals("dya.js night 1") && text("game/socket.js").equals("socket.js DAY") && text("manual/index.html").equals("manual DAY"), "patched");
-            String origin = SiteSync.readyInfo(c).optJSONObject("origin").toString();
+            String origin = SiteCopy.readyInfo(c).optJSONObject("origin").toString();
             ok(origin.contains("etag of dya.js DAY"), "what the site served: " + origin);
 
             Downloads.online = false;
             app(2, "m.html", "dya.js");
             ok(start(false) == 0 && text("game/dya.js").equals("dya.js night 2"), "patched again without the site");
-            ok(SiteSync.readyInfo(c).optJSONObject("origin").toString().equals(origin), "it is still the copy of then");
+            ok(SiteCopy.readyInfo(c).optJSONObject("origin").toString().equals(origin), "it is still the copy of then");
             app(3, "m.html", "socket.js");
             ok(start(false) == 0 && text("game/dya.js").equals("dya.js DAY") && text("game/socket.js").equals("socket.js night 3"), "other files are patched");
             app(4, "m.html", "dya.js");
@@ -110,7 +110,7 @@ public final class SiteSyncTest {
                     killed = true;
                 }
                 Os.onSync = () -> { };
-                if (stop == 1) ok(killed && !SiteSync.isInstalled(c), "killed before it was done");
+                if (stop == 1) ok(killed && !SiteCopy.isInstalled(c), "killed before it was done");
                 ok(start(false) == 0, "killed at " + stop + ": finished without the site");
                 Map<String, String> five = copy();
                 if (killed) five.remove(new File(site, "original/dya.js").toString());   // may be left: it is what the site had
@@ -122,7 +122,7 @@ public final class SiteSyncTest {
             }
             app(5, "m.html", "dya.js");
             start(true);
-            ok(site.renameTo(new File(c.files, "site.old")) && !SiteSync.isInstalled(c), "killed in the middle of the swap");
+            ok(site.renameTo(new File(c.files, "site.old")) && !SiteCopy.isInstalled(c), "killed in the middle of the swap");
             ok(start(false) == 0 && text("game/m.html").equals("m.html night 5"), "it is finished");
 
             // whatever is missing or damaged is fetched
@@ -135,7 +135,7 @@ public final class SiteSyncTest {
                 ok(start(false) == 1 && !text(gone).isEmpty() && text("game/m.html").equals("m.html night " + v), "with an empty " + gone);
                 v++;
             }
-            JSONObject old = SiteSync.readyInfo(c);
+            JSONObject old = SiteCopy.readyInfo(c);
             old.remove("originals");
             write("ready.json", old.toString());
             app(20, "m.html", "dya.js");
@@ -150,7 +150,7 @@ public final class SiteSyncTest {
                 start(false);
                 ok(false, "offline");
             } catch (IOException e) {
-                ok(e.getMessage().equals("offline") && copy().equals(last) && SiteSync.hasData(c), "offline: the copy stays");
+                ok(e.getMessage().equals("offline") && copy().equals(last) && SiteCopy.hasData(c), "offline: the copy stays");
             }
             Downloads.online = true;
             ok(start(false) == 1 && text("game/dya.js").equals("dya.js new night 21"), "the newer game");
