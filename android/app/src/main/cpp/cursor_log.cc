@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "runtime.h"
+#include "measure.h"
+#include "latestart.h"
 
 namespace rt {
 

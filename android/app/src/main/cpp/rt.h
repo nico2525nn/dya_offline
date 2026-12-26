@@ -238,6 +238,7 @@ struct Turn {
 
 GLuint canvasPresent(Canvas* c, std::vector<CompRef>* refs, const Turn& turn);  // texture to show (0 if none)
 void canvasRelease(Canvas* c, const CompRef& r);
+void canvasEnsureCleared(Canvas* c);
 void releaseDone(std::vector<CompDone>&& done);  // GPU waits for the fences, then the buffers are free
 void releaseDoneWait();                          // blocks until the compositor or SurfaceFlinger frees a buffer
 bool gfxScBuffers();                             // show buffers are AHardwareBuffers now
@@ -245,45 +246,6 @@ void gfxSetScBuffers(bool on);                   // takes effect for buffers all
 EGLDisplay gfxDisplay();
 EGLContext gfxContext();
 bool gfxRgbxOpaque();
-
-// sc.cc: presentation through SurfaceControl (API 29+): each layer is a child surface with the
-// canvas' buffer; SurfaceFlinger / the display composes them (no composite pass, no swap).
-struct ScLayer {
-  CompRef ref;
-  void* ahb;
-  int bw, bh;
-  float x, y, w, h;
-  bool opaque;
-  int transform;
-};
-
-bool scSupported();
-bool scActive();  // a SurfaceControl tree exists for the window
-// Creates (or with nullptr tears down) the tree. stretched: win shows its buffers so much larger, which must not
-// happen to the layers.
-bool scSetWindow(ANativeWindow* win, int stretched = 1);
-bool scCanScale();
-// Shows the layers (refs are taken over); returns refs that can be released now (already shown).
-// then: gets a fence of the frame's GL work of its own (-1: it is done), on the thread that hands the frame over.
-std::vector<CompRef> scPresent(const std::vector<ScLayer>& layers, std::function<void(int fence)> then = nullptr);
-// The cursor's layer above all others (cursor.cc), at: window px.
-bool scFrontPlace(void* ahb, const ARect& at, int bw, int bh, int transform);
-// It once more, with this buffer. logId: what cursorLogShown gets (gDiag.frameLog)
-void scFrontShow(void* ahb, int logId);
-void scFrontHide();
-int scFrontReader();  // 1: the display reads the cursor's buffer, 2: the GPU does first, 0: not known yet
-void scSetVsync(int64_t id, double time);  // the frame's vsync: id (0: none) and time (ms)
-
-void scEarlyFlush();    // the GPU starts on what was drawn so far, which may be all of the frame
-void scOutdateFence();  // something the frame shows is drawn after that
-
-struct ScStats {
-  double txns = 0, buffers = 0, ms = 0, releaseWaits = 0, fenceWaits = 0;
-};
-
-ScStats scStats(bool reset);
-void scForceOldest();  // a completion that does not come: its buffers are taken back
-void canvasEnsureCleared(Canvas* c);
 
 // gl_binding.cc, gl_state.cc
 void installWebGL(v8::Isolate* iso, v8::Local<v8::Object> host);
@@ -339,79 +301,5 @@ v8::Local<v8::String> v8str(v8::Isolate* iso, const char* s);
 void setFn(v8::Isolate* iso, v8::Local<v8::Object> obj, const char* name, v8::FunctionCallback cb,
     v8::Local<v8::Value> data = {});
 void markDirty();  // something visible changed; composite at the end of this task
-
-// Switches for measuring and testing on a device (__host.diag() in debuggable builds; release builds keep the
-// defaults). A change that is tried out does not stay here: it becomes how things are, or goes.
-struct Diag {
-  bool frameLog = false;   // when frames start, are submitted and are shown (framelog.cc)
-  bool query = false;      // GPU time of each stage with GL_TIME_ELAPSED queries
-  bool c2dVerify = false;  // 2D canvases redrawn in parts are drawn again as a whole and compared (c2dWrong)
-  bool sc = true;          // SurfaceControl layers where the device can; false: composed here, as elsewhere
-  bool scFail = false;     // pretend SurfaceControl cannot be made (tests the fallback)
-  bool slowCores = false;  // the runtime's threads only on the slow cores (stands in for a cheap phone)
-  int cursorWay = -1;      // the bat cursor: Way in cursor.cc, -1 as the device can and the player wants
-};
-
-extern Diag gDiag;
-// threads.cc
-void thrSet(int tid);  // the JS thread
-void thrApply();
-void thrAnyCore();  // for a thread made by the pinned one, which inherits its cores
-void thrRefresh();  // pins again what the system unpinned (affinity)
-std::string thrDescribe();
-void adpfFrame(double workMs, double vsyncMs);  // each vsync's work on the JS thread
-void adpfClose();
-double adpfReports();
-
-struct DiagStats {
-  double frames = 0, jsMs = 0, compMs = 0, swapMs = 0, gpuDrawMs = 0, gpu2dMs = 0, gpuCompMs = 0, gpuFrames = 0,
-         invalidated = 0, unsafe = 0, c2dDraws = 0, c2dPixels = 0, c2dWrong = 0, unchanged = 0;
-};
-
-void diagQueryBegin(int stage);  // 0: the frame's WebGL drawing, 1: a 2D canvas, 2: composition
-void diagQueryEnd();
-// framelog.cc (gDiag.frameLog)
-void flogBegin(double vsync, double start);
-int flogSubmit();                                           // the frame's id for what follows (0: not logging)
-void flogReady(int id, double ms);                          // the GPU was done with it
-void flogPresentFence(int id, int fd);                      // takes the fd over
-void flogReset();                                           // another window
-void flogSwap(EGLDisplay dpy, EGLSurface surface, int id);  // before eglSwapBuffers
-extern DiagStats gDiagStats;
-
-// cursor.cc: the bat cursor, which follows the finger between the frames
-struct Layer;
-bool cursorLayer(Layer* l);  // what the page draws it on, CSS px; false: none now
-std::function<void(int fence)> cursorPicture(
-    const CompRef& ref, void* ahb, int side, int transform, int windowW, int windowH);
-bool cursorFollows();  // it is on the screen and moves with a finger, at each report
-void cursorReset();
-void cursorSurfaceGone();
-void cursorCannot(const char* why);
-void H_cursor(const v8::FunctionCallbackInfo<v8::Value>& a);
-// cursor_log.cc (gDiag.frameLog)
-constexpr int kCursorNoLog = -1, kCursorRefresh = -2;
-void cursorLogDrawn(double t, float x, float y, double took);
-int cursorLogMove(float x, float y);            // the id of the transaction that shows it there
-void cursorLogShown(int id, int presentFence);  // takes the fence over, any thread. id also kCursorRefresh
-void H_cursorLog(const v8::FunctionCallbackInfo<v8::Value>& a);
-
-// boottrace.cc: the timeline of the start (off unless asked for)
-bool bootTraceOn();
-void bootMark(const char* what, const char* arg = "");
-
-// latestart.cc
-double fenceSignalMs(int fd, int timeoutMs);  // when the sync fence signalled (CLOCK_MONOTONIC), 0: not yet
-void lateReset();                             // other frames, other times
-void lateBegin(double vsync, double start);   // a frame starts
-void lateEnd(double end, bool drew);
-void lateVsync(double interval, double period);
-double latePlanned();                                        // when the current frame was to start; < 0: none
-void lateSubmitted(int fenceFd, double planned, int logId);  // its GPU work; takes the fd over
-void lateLatched(double vsync, double latch);                // SurfaceFlinger picked it up
-bool lateHurry();                // the GPU should have the 3D scene before the 2D canvases are done
-double lateWait(double period);  // ms the next frame can wait after its vsync
-double latePickUp();             // ms from a frame's vsync to when SurfaceFlinger takes its buffers, < 0: not known
-std::string lateState();         // measurement
 
 }  // namespace rt

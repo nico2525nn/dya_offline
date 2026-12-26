@@ -2,6 +2,7 @@
 // Conversions between C++, V8 and JNI, and calls into the prelude's __rt object.
 #include "early.h"
 #include "runtime.h"
+#include "measure.h"
 
 namespace rt {
 

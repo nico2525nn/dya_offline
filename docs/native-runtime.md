@@ -57,9 +57,10 @@ online lobby). Only the members below were touched.
   committed). Without that build, the APK build falls back to the older prebuilt V8 10.0.139.9
   (v8-android-buildscripts, fetched by tools/fetch_v8.sh); the host code builds with both.
 - **New patches** (another `patchVersion`) are applied to the stored copy: only the files that have patches, or had some, are
-  written, beside the old ones and then put in their place, `ready.json` last (`patchInPlace` in `SiteSync.java`). Killed in
+  written, beside the old ones and then put in their place, `ready.json` last (`patchInPlace` in `SiteRepatch.java`). Killed in
   between, the next start does it once more from `original/`; `SiteSyncTest` ends it after each step. 75 instead of 190 ms
-  with a release build, which wrote all 143 files again.
+  with a release build, which wrote all 143 files again. Patches that changed under an old number would reach nobody:
+  `tools/patches.lock` has the hash they had, and `tools/test.sh` fails (`check_patch_version.js`, `--accept` after raising it).
 - **The start** begins with the process, not with the window (`Prestart`): `nPrepare` makes everything that
   does not depend on the page (V8, the context with the prelude, EGL), `nCreate`/`nStart` begin the page as
   soon as its data is there, and the window joins later. What the next start can use is kept in
@@ -89,12 +90,18 @@ Under `android/app/src/main`:
 
 - `js/NN-*.js`: the prelude, a file per browser area. They share one function scope and are put
   together in name order by `tools/prelude.sh` when the APK is built (line numbers in stack traces
-  are those of its output).
+  are those of its output). What replaces parts of three.js: `73-mixer.js` (animations), `74-rays.js` and `74-three*.js`:
+  `-objects` (matrices), `-players` (who may be out of the picture), `-view` (the camera), `-list` (what is drawn, in which
+  order), `-notes` (what kept draws were made from), `-bones`, `-ahead` (done while the title is up), and `74-three.js`, which
+  makes a frame of them.
 - `cpp/`: `host.cc` (life cycle, JNI entry points), `host_fns.cc` (the `__host` functions),
-  `host_diag.cc` (measurements), `js_util.cc` (conversions, calls into the prelude), `present.cc`
+  `js_util.cc` (conversions, calls into the prelude), `present.cc`
   (frames, pacing, composition), `frameloop.cc` (vsyncs), `latestart.cc` (when frames start),
-  `framelog.cc` and `cursor_log.cc` (when frames and the cursor are shown), shared through
-  `runtime.h`. WebGL: `gl_binding.cc` and
+  shared through `runtime.h`. The display: `sc.cc` (the canvases' SurfaceControl layers), `sc_front.cc` (the cursor's),
+  `sc_api.cc` (Android's functions for that), `compositor.cc` (without them). The bat cursor: `cursor.cc` over
+  `cursor_core.h`, which is only arithmetic and tested without a device; which way a device gets is decided there and
+  nowhere else (`cursorWay`). Measuring: `measure.h`, `host_diag.cc`, `framelog.cc`, `cursor_log.cc`, `boottrace.cc`.
+  WebGL: `gl_binding.cc` and
   `gl_{state,validate,texture,uniform,query}.cc` (`gl_state.h`), `gl_replay.cc` (draws repeated). Canvas 2D: `canvas2d.cc`
   (bindings) over `c2d_{style,path,text,draw}.cc` (`c2d.h`) and `c2d_list.h` (what a canvas shows, and
   what of it changed). Memory: `images.cc` over `pixels.h`, `canvas_sleep.cc`, `settle.cc`; see "Memory" below. All of it is formatted
@@ -104,10 +111,13 @@ Under `android/app/src/main`:
   `HttpRequest`, `WsClient` over `WsFrames`, `AudioDecoder`, `TextRenderer`, `Boot`, `TouchQueue`.
 - `java/.../`: `GameSurface` is the Activity's window as the game's surface, `PageWindow` the window over it
   for the setup panel and the WebView (made when needed). `MainActivity` puts `SetupPanel`, `GameWebView`, `UpdatePrompt`, `ShareLinks` and
-  the engines together; `NetPolicy` and `StoredFiles` are used by both engines.
+  the engines together; `NetPolicy` and `StoredFiles` are used by both engines. The game's files: `SiteSync` (a run) over
+  `SiteSpec` (what to fetch, the patches), `Downloads`, `PatchEngine`, `SiteCopy` (the installed copy and the swap), `SiteRepatch` and
+  `DiskFiles`.
 
 `tools/test.sh` runs what can be tested without a device: the patches, the prelude's networking,
-cookies and input in Node, the bat cursor's way to its own canvas, what 2D canvases draw again and image rows with the host's C++ compiler, and the network
+cookies and input in Node, three.js' replacements against three.js itself (matrices, order, outdated draws: `three_test.js`, with
+a GL that does nothing), the bat cursor's way to its own canvas and its arithmetic, what 2D canvases draw again and image rows with the host's C++ compiler, and the network
 policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, and the pixel comparison below, before a release.
 
 ### Threads and frames
@@ -124,7 +134,7 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
   `73-mixer.js` does the same for animations: an action finds its place among the key times once for
   all its 70 tracks. Players out of the picture (10 of 13 at bat) get their bones turned only when somebody looks: the
   camera sees where they could reach, the page asks for an object by name, a ray is cast. Which animations may wait and
-  what is made good afterwards is decided in `73-mixer.js`, who is in the picture in `74-three.js`. Everything drawn or
+  what is made good afterwards is decided in `73-mixer.js`, who is in the picture in `74-three-players.js`. Everything drawn or
   read has the same matrices as in three.js, bit for bit.
 - Composition depends on the GPU (chosen from `GL_RENDERER` at start):
   - **SurfaceControl layers (`sc.cc`)**: Android 10 and later. Each canvas' buffer goes to SurfaceFlinger as
@@ -168,11 +178,11 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
 - With SurfaceControl the GPU gets the 3D scene as soon as the page goes on to 2D (`drew` in `c2d_draw.cc`), not at the
   frame's end. Not where frames are ready long before SurfaceFlinger picks them up anyway (`hurryLocked`): the second
   submission is a tenth of a frame's CPU work.
-- The two 2048 x 2048 pictures of the 3D models go to GL while the title is up (`uploadAhead` in `74-three.js`), not in a
+- The two 2048 x 2048 pictures of the 3D models go to GL while the title is up (`uploadAhead` in `74-three-ahead.js`), not in a
   match's first frame and when the first ball is hit, 20 to 25 ms each on the Xperia. Tried and not kept: `renderer.compile` at
   the title too (90 ms there for 8 ms less later), and drawing near objects first (the GPU's time stays 1.59 ms a frame).
 - A match's first frame has most of three.js to do for the first time, in code V8 has not compiled yet. `rehearse` in
-  `74-three.js` draws one object of each kind while the title or the menus are up, without writing a pixel. That frame, ms:
+  `74-three-ahead.js` draws one object of each kind while the title or the menus are up, without writing a pixel. That frame, ms:
 
   | | before | now |
   |---|---|---|
@@ -221,10 +231,10 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
     brackets close, so its contents may change. In play `cursorChecked` compares where the page puts the cursor with
     where `cursor.cc` would have, and gives up when that goes on being wrong.
   - One buffer, written while it is shown, is only used on displays where that has been seen to work
-    (`knownDisplay`: Snapdragon 888 and Helio G99, Android 13). There is no way to ask: both deny Android's
+    (`looksAgain`: Snapdragon 888 and Helio G99, Android 13). There is no way to ask: both deny Android's
     `FRONT_BUFFER` usage and still do it, and on a Redmi Note 9T (Android 12) the cursor stood still and shook. For
     another device: `cursorWay` 1 in a debuggable build, and look at the panel.
-  - Everywhere else there are two buffers with the same in them (`Way::turns`). A report goes into both, and is shown with
+  - Everywhere else there are two buffers with the same in them (`CursorWay::turns`). A report goes into both, and is shown with
     the other one, once per pick-up of SurfaceFlinger (`loopPickUp`). Where the display controller reads the layer
     itself this should be as quick as one buffer, and where the GPU puts the layers together it is a new picture each
     time: 23 instead of 55 ms on an Android 12 emulator (SwiftShader). Its player says that it works on the Redmi; how
@@ -234,7 +244,7 @@ policy, path checks, HTTP, WebSocket frames and touch order on the JVM. Run it, 
     vendor's kernel has the display's own shortcut for unchanged buffers switched off (`OVL_SBCH`, mt6853.dts).
     How quick it is depends on whether the display controller reads the cursor's layer or the GPU puts it into a picture
     first: then nothing written into a buffer shows before it is sent again, `delay` is about 40 ms instead of 7. So the
-    layer has the window's pixels one for one (`enlarge` in `cursor.cc`): the page draws 2D with 2 pixels per CSS px, and
+    layer has the window's pixels one for one (`enlarge` in `cursor_core.h`): the page draws 2D with 2 pixels per CSS px, and
     the 2.225 of the Xperia or 2.75 of a Redmi made it a layer to be scaled. The tablet shows what that does on MediaTek
     hardware once it is turned to its panel's own direction, as a phone always is (`cmd window fixed-to-user-rotation
     enabled`, `user-rotation lock 1`): 1.1.4's cursor went through the GPU (CLIENT in `dumpsys SurfaceFlinger`) in 23 of 25

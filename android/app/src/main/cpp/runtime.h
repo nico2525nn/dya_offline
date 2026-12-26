@@ -79,15 +79,6 @@ void settleReset();
 void installDiagFns(v8::Isolate* iso, v8::Local<v8::Object> host);
 void diagReset();
 
-struct Stats {
-  double paced = 0, empty = 0, frames = 0, composites = 0, frameMs = 0, compositeMs = 0, cpuFrame = 0, cpuJs = 0,
-         cpuComposite = 0, cpuMicro = 0, renderFrames = 0, cpuRender = 0, slow8 = 0, slow12 = 0, wallMax = 0,
-         canvasSize = 0, canvasSameSize = 0;
-  double lagHist[200] = {0};  // frame start after the vsync, 0.5 ms bins
-};
-
-extern Stats gStats;
-
 // ---- present.cc: frames, pacing, compositing
 // Takes over the references; win nullptr: the surface goes. layers: where SurfaceControls go, nullptr: into win.
 // turn: the display's buffer transform hint.

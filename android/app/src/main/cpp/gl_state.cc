@@ -2,6 +2,7 @@
 // The WebGL contexts' shadow state: created and dropped with their canvas, put back into GL after
 // the runtime (Canvas2D drawing, compositing) used it for itself.
 #include "gl_state.h"
+#include "measure.h"
 
 namespace rt::webgl {
 

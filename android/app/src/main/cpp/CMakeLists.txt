@@ -15,7 +15,7 @@ add_library(dyart SHARED
   present.cc frameloop.cc latestart.cc cursor.cc cursor_log.cc framelog.cc                         # frames
   gl_binding.cc gl_state.cc gl_validate.cc gl_texture.cc gl_uniform.cc gl_query.cc gl_replay.cc programs.cc  # WebGL
   canvas2d.cc c2d_style.cc c2d_path.cc c2d_text.cc c2d_draw.cc                       # Canvas 2D
-  images.cc settle.cc canvas_sleep.cc gfx.cc compositor.cc sc.cc audio.cc threads.cc)
+  images.cc settle.cc canvas_sleep.cc gfx.cc compositor.cc sc.cc sc_api.cc sc_front.cc audio.cc threads.cc)
 target_include_directories(dyart PRIVATE ${V8_DIR}/include)
 target_compile_options(dyart PRIVATE -Wall -Wno-unused-parameter -fvisibility=hidden -O2)
 

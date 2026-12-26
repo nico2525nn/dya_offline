@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "rt.h"
+#include "measure.h"
 
 namespace rt {
 

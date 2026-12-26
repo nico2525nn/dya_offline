@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "rt.h"
+#include "measure.h"
 
 namespace rt {
 

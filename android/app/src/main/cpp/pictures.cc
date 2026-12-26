@@ -18,6 +18,7 @@
 #include "early.h"
 #include "pixels.h"
 #include "runtime.h"
+#include "measure.h"
 
 namespace rt {
 

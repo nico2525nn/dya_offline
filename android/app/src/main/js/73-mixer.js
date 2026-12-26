@@ -9,7 +9,7 @@
 // At bat three of the thirteen players are in the picture. The others' actions go on (time, weight, end), but
 // their bones are only turned when the player comes into the picture or the page looks at one of them, which it
 // does through getObjectByName. The bones then are what they would have been, and so are the world matrices: those
-// of the last frame that was rendered (74-three.js).
+// of the last frame that was rendered (74-three-objects.js).
 var laterPlayers = true;   // false: not this version of the game (editScript)
 
 // An animated object and its mixer.
@@ -20,9 +20,9 @@ function Player(mixer) {
   this.behind = false;                         // the world matrices of its parts are not those of the last picture
   this.noted = false; this.notes = [];         // what the actions were at the last picture, if the bones are not
   this.touched = false;                        // the page turned a bone: three.js lets that be as long as the action's value stays
-  this.reach = -1; this.limits = null; this.first = 0; this.end = 0;   // 74-three.js
+  this.reach = -1; this.limits = null; this.first = 0; this.end = 0;   // 74-three-objects.js
 }
-var players = [];                              // of the scene (74-three.js)
+var players = [];                              // of the scene (74-three-objects.js)
 var playersMade = 0, worldsOf = null;
 function playerOf(o) { for (; o; o = o.parent) if (o.__dyaPlayer !== undefined) return o.__dyaPlayer; return null; }
 

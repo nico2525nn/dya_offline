@@ -11,6 +11,8 @@
 
 #include "early.h"
 #include "runtime.h"
+#include "measure.h"
+#include "cursor.h"
 
 namespace rt {
 

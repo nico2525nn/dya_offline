@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "rt.h"
+#include "measure.h"
 
 namespace rt::webgl {
 

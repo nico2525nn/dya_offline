@@ -15,6 +15,8 @@
 #include "early.h"
 #include "rt.h"
 #include "runtime.h"
+#include "measure.h"
+#include "sc.h"
 #include <EGL/eglext.h>
 #include <GLES2/gl2ext.h>
 

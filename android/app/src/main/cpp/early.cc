@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "early.h"
+#include "threads.h"
 
 #include <dirent.h>
 #include <fcntl.h>

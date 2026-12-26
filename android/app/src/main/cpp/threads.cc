@@ -11,6 +11,8 @@
 #include <cstdio>
 
 #include "rt.h"
+#include "measure.h"
+#include "threads.h"
 
 namespace rt {
 

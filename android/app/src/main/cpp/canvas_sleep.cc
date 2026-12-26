@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "runtime.h"
+#include "threads.h"
 
 namespace rt {
 

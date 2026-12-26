@@ -17,6 +17,8 @@
 #include <mutex>
 
 #include "rt.h"
+#include "measure.h"
+#include "latestart.h"
 
 namespace rt {
 

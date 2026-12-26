@@ -12,6 +12,9 @@
 #include <cmath>
 
 #include "runtime.h"
+#include "latestart.h"
+#include "cursor.h"
+#include "sc.h"
 
 namespace rt {
 

@@ -11,6 +11,9 @@
 #include <cstring>
 
 #include "c2d.h"
+#include "measure.h"
+#include "latestart.h"
+#include "sc.h"
 
 namespace rt::c2d {
 
